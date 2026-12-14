@@ -1,5 +1,6 @@
 /* Codex Prism Dock · GPL-3.0-only · 2026-12-14
  * Only trusted paths go into SVG. Filenames and labels are always text nodes. */
+const isMacPlatform = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 const paths = {
   appearance:'M12 3a9 9 0 1 0 0 18c1.7 0 2.1-1.4 1.3-2.6-1.1-1.7.1-3.5 2.2-3.5H18a3 3 0 0 0 3-3C21 7 17 3 12 3ZM7.4 11h.1m2.4-3.8h.1m4.2.1h.1m2.8 3.2h.1',
   wallpaper:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM3 16l5-5 5 5 3-3 5 5M14.5 8a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0Z',
@@ -132,7 +133,7 @@ function nativeExportCard(ui) {
       manual.value=code;
       manual.hidden=false;
       manual.focus(); manual.select();
-      ui.toast(text('按 Ctrl+C 复制已选中的主题码','Press Ctrl+C to copy the selected theme'));
+      ui.toast(text(isMacPlatform?'按 ⌘C 复制已选中的主题码':'按 Ctrl+C 复制已选中的主题码',isMacPlatform?'Press ⌘C to copy the selected theme':'Press Ctrl+C to copy the selected theme'));
     }
   },icon('copy',15),title);
   group.append(el('div','cp-export-line',sample,copy),
@@ -225,11 +226,11 @@ function wallpaperView(ui) {
       : thumbs[key] || (!media.mime.startsWith('video/') && paper.getPreviewUrl(key));
     const tile = el('div',featured ? 'scene-tile featured-video' : 'scene-tile');
     const apply = () => {
-      const recent = [key,...wp.recent.filter(x=>x!==key)].slice(0,12);
-      if (featured && selected && !paper.getPreviewUrl(key)) {
-        if (!ui.busy && sendHost({type:'requestSync'})) ui.loading();
+      if (selected) {
+        update({enabled:false});
         return;
       }
+      const recent = [key,...wp.recent.filter(x=>x!==key)].slice(0,12);
       if (media && !paper.getPreviewUrl(key)) ui.loading();
       patchConfig({enabled:true,wallpaper:{enabled:true,scene:scene?key:'',recent,
         ...(media && {...media,kind:media.mime.startsWith('video/')?'video':'image'})}});
@@ -238,11 +239,12 @@ function wallpaperView(ui) {
     if (thumb) {preview.src=thumb; preview.alt='';}
     const pick = pressed(button('preview',name,apply,preview,
       el('span','scene-name',name),selected && el('span','checked',icon('check',13))),selected);
+    const toggleHint = selected ? text(' · 再次点击取消',' · Click again to turn off') : '';
     if (featured) {
       pick.append(el('span','scene-video-label',icon('play',12),text('视频','Video'),' · 0:12'));
-      pick.title=name+' · 1080p60';
+      pick.title=name+' · 1080p60'+toggleHint;
       pick.setAttribute('aria-description',text('演示同款视频壁纸，12 秒循环','Video wallpaper from the demo, 12-second loop'));
-    } else pick.title=name;
+    } else pick.title=name+toggleHint;
     const like = pressed(action('heart',(fav?text('取消收藏 ','Unsave '):text('收藏 ','Save '))+name,
       ()=> update({favorites:fav?wp.favorites.filter(f=>f!==key):[key,...wp.favorites]})),fav);
     tile.append(pick,like);
@@ -298,7 +300,9 @@ function motionView(ui) {
     input.maxLength=80;
     input.onkeydown = e => { if (e.key==='Enter') input.blur(); };
     input.onchange = () => patchConfig({[key]:input.value.replace(/[\u0000-\u001f\u007f;"'<>\\]/g,'').trim()||'default'});
-    const choices = key==='codeFont' ? ['Cascadia Code','Consolas','JetBrains Mono'] : ['Segoe UI Variable Text','Microsoft YaHei UI','Inter'];
+    const choices = key==='codeFont'
+      ? (isMacPlatform ? ['SF Mono','JetBrains Mono','Menlo'] : ['Cascadia Code','Consolas','JetBrains Mono'])
+      : (isMacPlatform ? ['SF Pro Text','PingFang SC','Inter'] : ['Segoe UI Variable Text','Microsoft YaHei UI','Inter']);
     return card(heading(label),preview,input,el('div','wrap',...['default',...choices].map(val=>pressed(
       button('chip',val==='default'?text('默认','Default'):val,()=>patchConfig({[key]:val})),config[key]===val))));
   }
@@ -358,7 +362,7 @@ function mascotView(ui) {
   const members=petLineup(pet), all=Object.keys(names);
   const custom=text('自由编队','Custom team');
   const winter=text('全员冬装','Winter wardrobe');
-  const snow=text('打字落雪','Typing snow');
+  const snow=text('冬日雪景','Winter snow');
   const roster=el('div','roster pet-gallery');
   const outfitRow=el('div','outfit-picks');
   const pick=(kind)=>{
@@ -437,7 +441,8 @@ function mascotView(ui) {
   const wardrobe=card(
     line(winter,toggle(winter,pet.winter,v=>update({winter:v,winterPets:pet.winterPets.length?pet.winterPets:all}))),
     pet.winter && outfitRow,
-    line(snow,toggle(snow,pet.snow,v=>update({snow:v}))));
+    line(snow,toggle(snow,pet.snow,v=>update({snow:v}))),
+    note(text('输入框顶部的柔和积雪与飘雪，打字、发送或轻拂时会抖落雪雾与雪粒。','Soft snowdrift and snowfall along the input edge, shedding snowy mist and dust as you type, send or brush.')));
   wardrobe.classList.toggle('winter-wardrobe',pet.winter);
   const taskLabel=text('任务联动','Task reactions');
   const taskButtons=el('div','tricks task-previews');

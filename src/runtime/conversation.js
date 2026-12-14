@@ -29,9 +29,12 @@ function mountConversation() {
     if (resting && !streaming) {
       rim?.cancelPendingRaf();
       if (last) {cancelAnimationFrame(frameId); frameId=wakeUntil=0;}
+    } else if (!resting && sky && moving() && !paused()) {
+      wake();
     }
   });
   const pacer=createFramePacer();
+  const aura=convAuraCore.createConvAuraState();
   const glass = mountLiquidGlass(pacer,()=>typing);
   const feedback=mountTaskFeedback();
   const historyWindow=mountHistoryWindow(()=>{
@@ -113,7 +116,7 @@ function mountConversation() {
       sky.dispose(); sky = null;
       layer.querySelector('.cp-horizon')?.remove();
     }
-    sky?.resize(w, Math.min(h, home ? 540 : 340), Math.min(home ? 1 : .85, devicePixelRatio));
+    sky?.resize(w, Math.min(h, home ? 540 : 420), Math.min(home ? 1 : .85, devicePixelRatio));
     sky?.invalidate();
     if (field && gridKey !== w + '/' + h) {
       const cols = Math.ceil(w / rippleCore.RIPPLE.cellWidth), rows = Math.ceil(h / rippleCore.RIPPLE.cellHeight);
@@ -163,7 +166,7 @@ function mountConversation() {
     if(pickerOpen || away || typing) return;
     if(pendingScan) scheduleScan();
     else if(rimDirty) syncRim();
-    if(needsPaint) wake();
+    if(needsPaint || (sky && moving() && !resting)) wake();
   }
   function scroll(ev) {
     const node=ev.target;
@@ -187,33 +190,37 @@ function mountConversation() {
   function draw(now) {
     frameId = 0;
     if (disposed || !layer || doc.hidden) return;
-    const still = !moving() || !doc.hasFocus() || now >= wakeUntil;
-    const dt = now - last;
-    if (!still && dt < pacer.gap(now,'sky')) return wake();
-    last = now;
     const dark = mode() === 'dark';
+    const auraOpt = aura.optics(now, dark, home);
+    const breathing = !!sky && moving() && doc.hasFocus() && !paused() && !resting;
+    const activeFx = now < wakeUntil || streaming || auraOpt.phase !== 'idle';
+    const still = !moving() || !doc.hasFocus() || (!activeFx && !breathing);
+    const dt = now - last;
+    const minGap = activeFx ? pacer.gap(now, 'sky') : Math.max(pacer.gap(now, 'sky'), auraOpt.frameMs);
+    if (!still && last && dt < minGap) return wake();
+    last = now;
     const intensity = config.intensity / 100;
     const spectrumKey = spectrum();
-    const complete = moving() ? Math.max(0, 1-(now-finishAt)/1250) : 0;
-    const lift = streaming ? .16 : focused ? .12 : 0;
+    const lift = focused && auraOpt.phase === 'idle' ? .07 : 0;
     sky?.draw(now, {
       dark, still, conv: !home, ambientIntensity: intensity, spectrum: spectrumKey,
       wpPalette: colors.colors, wpPaletteKey: colors.colors?.join(''),
-      reach: (home ? .8 : .64) + lift, strength: (home ? .96 : .69) + lift,
-      prism: .42 + lift, surge: finishAt ? complete*.58 : 0, speed: streaming ? 1.45 : .85,
+      reach: Math.min(.98, auraOpt.reach + lift), strength: Math.min(1, auraOpt.strength + lift),
+      prism: auraOpt.prism, surge: auraOpt.surge, speed: auraOpt.speed, semantic: auraOpt.semantic,
     });
     if (glyphs) {
-      if (still && waves.active()) waves.advance(.05, 12);
-      else waves.advance(Math.min(.05,dt/1000),12);
-      const strength = still ? 0 : Math.max(0,1-(now-lastPointer)/720);
+      const glyphStill = still || !activeFx;
+      if (glyphStill && waves.active()) waves.advance(.05, 12);
+      else if (!glyphStill) waves.advance(Math.min(.05,dt/1000),12);
+      const strength = glyphStill ? 0 : Math.max(0,1-(now-lastPointer)/720);
       glyphs.draw(now, {
         dark, conv:!home, da:1, ink: dark ? [144,154,177] : [97,115,137],
-        wave:dark ? [198,219,242] : [55,112,196], fontFamily:'Consolas, monospace',
+        wave:dark ? [198,219,242] : [55,112,196], fontFamily:'"SF Mono", Menlo, Consolas, monospace',
         alphaScale:home ? .88 : .38, nebulaLiftScale:home ? 1 : .44,
         auraLiftScale:.8, prismStrength:intensity, ambientIntensity:intensity, spectrum:spectrumKey,
         aura: pointer && strength ? { ...pointer, active:true, strength:strength*intensity, radius:198 } : null,
         auraPhase:now*.0006,
-      }, still);
+      }, glyphStill);
     }
     if (!still) wake();
   }
@@ -252,7 +259,7 @@ function mountConversation() {
     const main = next?.closest('[data-app-shell-main-surface],main') || next?.closest('[data-app-shell-main-pane]');
     const same = next && composer === next;
     pendingScan=false;
-    if (composer !== next) { endTyping(); endScroll(); releaseRim(); composer = next; rimDirty=true;pickerOpen=false; }
+    if (composer !== next) { endTyping(); endScroll(); releaseRim(); composer = next; rimDirty=true;pickerOpen=false; dock?.reposition?.(); }
     if (pane !== main) { releaseSky(); pane = main; }
     const targets = new Set([...candidates, ...(pane ? [pane] : [])]);
     for (const el of observed) if (!targets.has(el)) { resize.unobserve(el); observed.delete(el); }
@@ -265,6 +272,7 @@ function mountConversation() {
     const start = same && !streaming && running;
     if (start || finished) readingClock.touch();
     streaming = running;
+    aura.sync(task.phase, performance.now());
     focused = !!composer?.contains(doc.activeElement);
     feedback.apply(composer,pane,task);
     controls.apply(composer);
@@ -274,9 +282,9 @@ function mountConversation() {
     if (start) {
       glyphs?.triggerLiftoffBurst();
       wake(1420);
-    } else if (finished && task.phase==='done') {
+    } else if (finished && (task.phase==='done' || task.phase==='error')) {
       finishAt = performance.now();
-      wake(1320);
+      wake(1450);
     }
     if (!moving()) for (const anim of active) anim.cancel();
   }
@@ -375,9 +383,10 @@ function mountConversation() {
     for(const anim of active)anim.cancel();
     if(sleeping && !disposed)feedback.suspend();else feedback.clear();
     controls.destroy();tasks.destroy();glass.destroy();
-    historyWindow.clear();releaseRim();releaseSky();
+    historyWindow.clear();releaseRim();releaseSky();aura.reset();
     composer=pane=null;streaming=pickerOpen=pendingScan=false;finishAt=0;
   }
+  let lastRefreshSig = '';
   function refresh() {
     readingClock.apply();
     if (!config.enabled || !config.inputPriority) endTyping();
@@ -390,8 +399,38 @@ function mountConversation() {
       }
       return;
     }
+    const woke = sleeping;
     if(sleeping){sleeping=false;observe();caret.apply();}
-    cancelAnimationFrame(rescanId);pacer.reset();rimDirty=true;skyKey='';scan();
+    const sig = [config.enabled, config.performanceMode, config.ambientGlow, config.ripple, motion(), mode(), palette(), spectrum()].join('/');
+    if (woke || sig !== lastRefreshSig) {
+      lastRefreshSig = sig;
+      rimDirty = true;
+      sky?.invalidate();
+      glyphs?.invalidate();
+    }
+    if (woke || !config.enabled) {
+      cancelAnimationFrame(rescanId); pacer.reset(); skyKey = ''; scan();
+    } else {
+      if (composer?.isConnected) {
+        glass.apply(composer);
+        syncRim();
+        syncSky();
+        if (sky || glyphs) wake(220);
+      }
+      scheduleScan();
+    }
+  }
+  function fastVisual(kind) {
+    if (disposed || sleeping) return;
+    if (kind === 'glass') {
+      if (composer?.isConnected) glass.apply(composer);
+    } else if (kind === 'intensity') {
+      if (!config.intensity) { releaseRim(); releaseSky(); }
+      else {
+        if (composer?.isConnected) { rimDirty = true; syncRim(); syncSky(); }
+        sky?.invalidate(); glyphs?.invalidate(); wake(180);
+      }
+    }
   }
   listen(doc,'visibilitychange',()=>{
     focusBudget();
@@ -400,7 +439,7 @@ function mountConversation() {
     else scheduleScan();
   });
   return {
-    apply:refresh, preview:feedback.preview,
+    apply:refresh, fastVisual, preview:feedback.preview,
     tintChanged() { rim?.refreshWpSpec(); sky?.invalidate(); glyphs?.invalidate(); wake(280); },
     destroy(){ readingClock.stop(); release(); },
   };

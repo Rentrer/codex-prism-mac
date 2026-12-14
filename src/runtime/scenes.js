@@ -10,14 +10,46 @@ const landscapePalettes = {
   lagoon: ['#09314e','#127f94','#9ddccb','#f5fada','#387581','#114b61','#072b43'],
 };
 const sceneCache = new Map();
-function sceneImage(id, large = false) {
-  const key = id + large;
-  if (sceneCache.has(key)) return sceneCache.get(key);
+const sceneBlobUrls = new Set();
+const scenePending = new Map();
+function clearSceneCache() {
+  for (const url of sceneBlobUrls) {
+    try { URL.revokeObjectURL(url); } catch {}
+  }
+  sceneBlobUrls.clear();
+  scenePending.clear();
+  sceneCache.clear();
+}
+let grainPattern = null;
+function getGrainPattern(g) {
+  if (grainPattern) return grainPattern;
+  const tile = doc.createElement('canvas');
+  tile.width = tile.height = 64;
+  const tc = tile.getContext('2d');
+  if (!tc) return null;
+  const img = tc.createImageData(64, 64);
+  let s = 4219;
+  for (let i = 0; i < img.data.length; i += 4) {
+    s = Math.imul(s, 1664525) + 1013904223 | 0;
+    const v = (s >>> 24) > 127 ? 255 : 0;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = v;
+    img.data[i + 3] = 7;
+  }
+  tc.putImageData(img, 0, 0);
+  grainPattern = g.createPattern(tile, 'repeat');
+  return grainPattern;
+}
+function sceneCacheKey(id, large) {
+  const hiDpi = large && (typeof devicePixelRatio === 'number' && devicePixelRatio >= 1.5);
+  return { key: id + large + (hiDpi ? '@2x' : ''), hiDpi };
+}
+function renderSceneCanvas(id, large = false) {
   const colors = landscapePalettes[id];
-  if (!colors) return '';
+  if (!colors) return null;
+  const { hiDpi } = sceneCacheKey(id, large);
   const canvas = doc.createElement('canvas');
-  const w = canvas.width = large ? 1920 : 336;
-  const h = canvas.height = large ? 1080 : 189;
+  const w = canvas.width = large ? (hiDpi ? 2560 : 1600) : 336;
+  const h = canvas.height = large ? (hiDpi ? 1440 : 900) : 189;
   const g = canvas.getContext('2d', { alpha: false });
   const night = ['moon', 'aurora', 'ember'].includes(id);
   const lake = ['aurora', 'moon', 'lagoon'].includes(id);
@@ -47,7 +79,7 @@ function sceneImage(id, large = false) {
   if (id === 'aurora') {
     g.globalCompositeOperation = 'screen';
     for (let a = 0; a < 2; a++) {
-      for (let x = 0; x < 1600; x += 2) {
+      for (let x = 0; x < 1600; x += 4) {
         const t = x / 1600;
         const b = 420 - 220*t + 98*Math.sin(t*6+1+a) + 54*Math.sin(t*10+a) + 60*a;
         const l = 136 + 186*Math.sin(t*7+1)**2 + random()*34;
@@ -55,7 +87,7 @@ function sceneImage(id, large = false) {
         const gl = g.createLinearGradient(0,b-l,0,b+60);
         gl.addColorStop(0,col+'00');gl.addColorStop(.8,col+'bb');gl.addColorStop(1,col+'00');
         g.globalAlpha = (.65 + .35*random()) * (a ? .45 : .86);
-        g.fillStyle=gl;g.fillRect(x,b-l,2.2,l+60);
+        g.fillStyle=gl;g.fillRect(x,b-l,4.4,l+60);
       }
     }
     g.globalCompositeOperation = 'source-over';g.globalAlpha = 1;
@@ -124,15 +156,59 @@ function sceneImage(id, large = false) {
     g.quadraticCurveTo(x+l*.24,y-l*.5,x+l*.93,y-l*.68);g.strokeStyle=colors[6];g.lineWidth=2;g.stroke();
   }
   if (large) {
-    const pixels=g.getImageData(0,0,w,h);
-    for(let i=0;i<pixels.data.length;i+=4) {
-      const noise=(random()-.5)*7;
-      for(let c=0;c<3;c++) pixels.data[i+c]+=noise;
+    const grain = getGrainPattern(g);
+    if (grain) {
+      g.fillStyle = grain;
+      g.fillRect(0, 0, 1600, 900);
     }
-    g.putImageData(pixels,0,0);
   }
-  const url = canvas.toDataURL('image/webp',large?.94:.88);
-  if (large) for (const k of sceneCache.keys()) if (k.endsWith('true')) sceneCache.delete(k);
-  sceneCache.set(key,url);
+  return canvas;
+}
+function sceneImage(id, large = false) {
+  const { key } = sceneCacheKey(id, large);
+  if (sceneCache.has(key)) return sceneCache.get(key);
+  const canvas = renderSceneCanvas(id, large);
+  if (!canvas) return '';
+  const url = canvas.toDataURL('image/webp', large ? .9 : .84);
+  canvas.width = canvas.height = 0;
+  sceneCache.set(key, url);
   return url;
+}
+function sceneImageAsync(id, onReady) {
+  const { key } = sceneCacheKey(id, true);
+  if (sceneCache.has(key)) return sceneCache.get(key);
+  const preview = sceneImage(id, false);
+  const listeners = scenePending.get(key);
+  if (listeners) {
+    if (onReady) listeners.push(onReady);
+    return preview;
+  }
+  const queue = onReady ? [onReady] : [];
+  scenePending.set(key, queue);
+  const finish = url => {
+    scenePending.delete(key);
+    if (!url) return;
+    sceneCache.set(key, url);
+    for (const fn of queue) try { fn(url); } catch {}
+  };
+  const schedule = win.requestAnimationFrame || (fn => setTimeout(fn, 0));
+  schedule(() => {
+    if (disposed || !scenePending.has(key)) return;
+    const canvas = renderSceneCanvas(id, true);
+    if (!canvas) return finish('');
+    if (typeof canvas.toBlob === 'function') {
+      canvas.toBlob(blob => {
+        canvas.width = canvas.height = 0;
+        if (disposed || !blob) return finish('');
+        const url = URL.createObjectURL(blob);
+        sceneBlobUrls.add(url);
+        finish(url);
+      }, 'image/webp', .88);
+    } else {
+      const url = canvas.toDataURL('image/webp', .9);
+      canvas.width = canvas.height = 0;
+      finish(url);
+    }
+  });
+  return preview;
 }

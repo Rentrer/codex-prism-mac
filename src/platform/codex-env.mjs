@@ -406,7 +406,9 @@ export async function launchCodexWithCdp({ port = 0, restart = false, homeDir = 
     return { ok: false, error: pkg?.error || 'Codex app not found' };
   }
 
-  const active = await discoverActiveCodexEndpoint({ verifyProcessOwner: true, homeDir });
+  const active = pkg.cdpPorts.length > 0
+    ? await discoverActiveCodexEndpoint({ verifyProcessOwner: true, homeDir })
+    : { reachable: false };
   if (active.reachable) {
     try {
       execFileSync(OPEN_BIN, ['-a', pkg.bundlePath], { stdio: 'ignore', timeout: 5000 });
@@ -456,20 +458,24 @@ export async function launchCodexWithCdp({ port = 0, restart = false, homeDir = 
     { stdio: 'ignore', timeout: 10000 }
   );
 
-  // Wait up to 15s for the CDP endpoint to come online
+  // Wait up to 15s for the CDP endpoint to come online (fast 100ms loopback check,
+  // then verify process ownership once the socket responds).
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
-    const ep = await verifyLoopbackEndpoint(targetPort, '', { verifyProcessOwner: true, homeDir });
-    if (ep) {
-      return {
-        ok: true,
-        launched: true,
-        port: ep.port,
-        wsPath: ep.wsPath,
-        bundlePath: pkg.bundlePath,
-      };
+    const fastEp = await verifyLoopbackEndpoint(targetPort, '', { verifyProcessOwner: false, homeDir });
+    if (fastEp) {
+      const ep = await verifyLoopbackEndpoint(targetPort, fastEp.wsPath, { verifyProcessOwner: true, homeDir });
+      if (ep) {
+        return {
+          ok: true,
+          launched: true,
+          port: ep.port,
+          wsPath: ep.wsPath,
+          bundlePath: pkg.bundlePath,
+        };
+      }
     }
-    await new Promise((r) => setTimeout(r, 300));
+    await new Promise((r) => setTimeout(r, 100));
   }
 
   return {

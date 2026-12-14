@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appendLog, atomicWriteFileSync, ensureDataDirs, getPaths } from '../config/store.mjs';
+import { readExistingDaemonPid } from '../daemon/daemon.mjs';
 import { CODEX_BUNDLE_ID, launchCodexWithCdp, probeCodexPackageSync } from './codex-env.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -121,9 +122,9 @@ function createLauncherAppBundle({ appPath, nodeExe, cliPath, codexBundlePath })
   <key>CFBundleIdentifier</key>
   <string>com.codex-prism.launcher</string>
   <key>CFBundleVersion</key>
-  <string>0.2.1</string>
+  <string>0.2.2</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.2.1</string>
+  <string>0.2.2</string>
   <key>CFBundleExecutable</key>
   <string>CodexPrismLauncher</string>
   <key>CFBundlePackageType</key>
@@ -263,6 +264,13 @@ export function uninstallEntrypoints({ purge = false } = {}, homeDir = os.homedi
 
 export function startDaemonDetached(homeDir = os.homedir()) {
   ensureDataDirs(homeDir);
+  const existingPid = readExistingDaemonPid(homeDir);
+  if (existingPid) {
+    try {
+      process.kill(existingPid, 'SIGUSR1');
+      return;
+    } catch {}
+  }
   const plistPath = getLaunchAgentPath(homeDir);
   const domain = getGuiDomain();
   if (fs.existsSync(plistPath)) {
@@ -280,6 +288,7 @@ export function startDaemonDetached(homeDir = os.homedir()) {
 }
 
 export async function launchCodexAndEnsureDaemon(homeDir = os.homedir(), { restart = false, port = 0 } = {}) {
+  startDaemonDetached(homeDir);
   const launchRes = await launchCodexWithCdp({ homeDir, restart, port });
   startDaemonDetached(homeDir);
   return launchRes;

@@ -33,13 +33,13 @@ Download and extract the repository, then open [native-themes.html](./native-the
 
 In the full version, **Look → Native theme export** controls the copy action. It exports a single theme on demand, including eligible local font names and a sampled accent if available. No wallpaper files, paths, messages, scripts or account data are included. Fonts must already be installed. Save your old theme code first and check the import preview, as the client may change its sharing format.
 
-Full Prism runs scripts through a local debugging interface. It is unofficial and cannot guarantee compliance with all account terms or zero risk. To keep colors alone, export them, uninstall as described below, fully quit the app from the tray, reopen it from its official shortcut and import the theme. Hiding the panel or disabling effects does not close an existing debugging port. Native themes do not install wallpaper, pets or animations.
+Full Prism runs scripts through a local debugging interface. It is unofficial and cannot guarantee compliance with all account terms or zero risk. To keep colors alone, export them, uninstall as described below, fully quit the app (`⌘Q`), reopen it from `/Applications`, and import the theme. Hiding the panel or disabling effects does not close an existing debugging port. Native themes do not install wallpaper, pets or animations.
 
 ## Prism Spectrum, the video wallpaper from the demo
 
 [![Blue and violet light trails in Prism Spectrum](./assets/spectrum/preview.jpg)](https://raw.githubusercontent.com/XiGuaOhh/codex-prism/main/assets/spectrum/Prism-Spectrum.mp4)
 
-Press **Alt + Shift + P**, open **Gallery → Scenes**, and select **Prism Spectrum** at the top. It plays silently offline and leaves all 16 local import slots available. Prism buffers the start of the next loop in advance for continuous motion.
+Press **`⌥ + ⇧ + P`** (`Option + Shift + P`), open **Gallery → Scenes**, and select **Prism Spectrum** at the top (click a selected wallpaper again to turn it off). It plays silently offline and leaves all 16 local import slots available. Prism buffers the start of the next loop in advance for continuous motion.
 
 [Download the seamless loop (MP4, 1920 × 1080, 60 fps, 12 seconds, about 18 MB)](https://raw.githubusercontent.com/XiGuaOhh/codex-prism/main/assets/spectrum/Prism-Spectrum.mp4). On older versions, use the import button in **Gallery** to open the file.
 
@@ -47,7 +47,7 @@ To match the demo, choose **Obsidian**, enable **Wallpaper colors**, and set Ref
 
 ## Appearance and controls
 
-Use **Alt + Shift + P** or the title bar prism. Drag the left edge to resize the drawer from 380 to 560 px, or double-click to restore 424 px. Pinning reserves room for the conversation when the window is wide enough. Press **1–5** while the drawer has focus or **Esc** to close it. Right-click a tab to hide it. Use Undo or System to restore it.
+Use **`⌥ + ⇧ + P`** (`Option + Shift + P`) or the title bar prism. Drag the left edge to resize the drawer from 380 to 560 px, or double-click to restore 424 px. Pinning reserves room for the conversation when the window is wide enough. Press **1–5** while the drawer has focus or **Esc** to close it. Right-click a tab to hide it. Use Undo or System to restore it.
 
 | Tab | Features |
 | --- | --- |
@@ -57,16 +57,16 @@ Use **Alt + Shift + P** or the title bar prism. Drag the left edge to resize the
 | Pets | The cat and Clawd pair is the default. Turn on Custom team and click portraits to choose 1–4 companions. Drag names or press the arrow keys to reorder. Click a name to lead task reactions. Turn the switch off to restore Solo, Pair or All. Winter wardrobe lets you dress each pet individually. Typing snow has its own switch. Try dragging, holding, stacking, miniature crabs, 11 time-based ornaments and the discovery log. |
 | System | Enable Prism, choose language, restore hidden tabs, support the project or reset appearance without losing the gallery and favorites. |
 
-Under **System → Support Codex Prism**, [GitHub Star](https://github.com/XiGuaOhh/codex-prism) opens the repository so you can star it yourself. Choose **Sponsor** to show the bundled WeChat or Alipay code and scan it with your phone. The codes stay hidden by default. Prism does not handle payments or record donations.
+Under **System → Support & credits**, [GitHub Star](https://github.com/Rentrer/codex-prism-mac) opens the repository along with links to upstream projects [XiGuaOhh/codex-prism](https://github.com/XiGuaOhh/codex-prism) and [RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism).
 
-Imported copies and thumbnails stay under `%USERPROFILE%\.codex-prism\wallpapers`. Removing an import deletes its managed copy and retains source files and migrated backups. Discovery progress uses Prism-specific local storage keys. Wallpaper starts off. Use the compatibility probe below to check anchors after a host update.
+Imported copies and thumbnails stay under `~/.codex-prism/wallpapers`. Removing an import deletes its managed copy and retains source files and migrated backups. Discovery progress uses Prism-specific local storage keys. Wallpaper starts off; clicking an active wallpaper tile again turns it off. Use the compatibility probe below to check anchors after a host update.
 
 ## Runtime
 
 - **Zero-Modification Architecture (Survives Codex Updates)**:
-  - Never touches `WindowsApps` binaries, `app.asar`, auth credentials, or Codex internal SQLite databases.
-  - Dynamically resolves the latest `OpenAI.Codex` MSIX `PackageFamilyName` and `DevToolsActivePort` at runtime via Windows `IActivationManager` (`--remote-debugging-port=0 --remote-debugging-address=127.0.0.1`).
-  - Registers a lightweight user-level Scheduled Task (`CodexPrismDaemon`) + Start Menu shortcut `Codex (Prism)` + silent VBScript launchers, while keeping an untouched fallback `LaunchOfficialCodex.cmd`.
+  - Never touches `/Applications/ChatGPT.app` / `Codex.app`, `app.asar`, code signatures, auth credentials, or Codex internal SQLite databases.
+  - Dynamically discovers the official macOS bundle (`CFBundleIdentifier == "com.openai.codex"`), launches with loopback CDP (`--remote-debugging-address=127.0.0.1 --remote-debugging-port=<port>`), and verifies port ownership via `lsof` + `ps`.
+  - Installs a native Spotlight-searchable `~/Applications/Codex (Prism).app` launcher and a user-level `LaunchAgent` (`~/Library/LaunchAgents/com.codex-prism.daemon.plist`), while keeping an untouched fallback `~/.codex-prism/LaunchOfficialCodex.command`.
   - Automatically skips Codex's built-in `/avatar-overlay`, `pet`, and `extension` windows.
 
 ---
@@ -88,7 +88,7 @@ Color sampling uses a local 40 × 28 thumbnail or one decoded video frame. The r
 
 ## Task feedback and rendering
 
-Open **Alt + Shift + P → Motion**. Each of the seven switches below starts on and saves independently. The Coding, Tests and Approval buttons preview the effects locally without running a command, sending a message or approving a request.
+Open **`⌥ + ⇧ + P` → Motion**. Each of the seven switches below starts on and saves independently. The Coding, Tests and Approval buttons preview the effects locally without running a command, sending a message or approving a request.
 
 | Task feedback | Behavior |
 | --- | --- |
@@ -167,19 +167,19 @@ node bin/codex-prism.mjs uninstall --purge
 
 ## Development & Verification
 
-```powershell
-npm test         # Unit tests (schema, CDP target filter, runtime bundle syntax, privacy gate)
+```bash
+npm test            # Unit tests (schema, CDP target filter, runtime bundle syntax, privacy gate)
 npm run test:gates  # Privacy, security, and GPL-3.0 / NOTICE compliance check
-npm run probe    # Read-only Codex Desktop DOM & CSS token probe
+npm run probe       # Read-only Codex Desktop DOM & CSS token probe
 ```
 
 ### Optional browser regression tests
 
-The renderer suite uses `playwright-core` and an installed copy of Microsoft Edge. You can set `PRISM_BROWSER_PATH` to a Chromium executable. Tests use an isolated sample page and have no access to Codex conversations.
+The renderer suite uses `playwright-core` and a Chromium browser. Set `PRISM_BROWSER_PATH` (for example `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`) if Microsoft Edge is not installed. Tests use an isolated sample page and have no access to Codex conversations.
 
-```powershell
+```bash
 npm install --no-save --package-lock=false playwright-core@1.66.0
-npm run test:renderer
+PRISM_BROWSER_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run test:renderer
 ```
 
 The suite compares rendered pixels in the sidebar and transcript with and without wallpaper, checks the composer footer at two window widths, simulates Chinese composition, selection, line breaks and scrolling, and checks attachments, palette changes, glass and task reactions.
@@ -189,5 +189,5 @@ The suite compares rendered pixels in the sidebar and transcript with and withou
 ## Security & Privacy Boundaries
 
 - **Manual update requests** use HTTPS to GitHub and its release asset hosts. GitHub receives ordinary connection data such as the IP address. Requests contain no chats, configuration, wallpapers, account credentials or device identifiers. Prism adds no remote analytics or telemetry and leaves official Codex binaries and application requests unchanged.
-- **Loopback CDP Allowlist**: Communicates only with verified official `OpenAI.Codex` loopback endpoints using standard `Page.*` and `Runtime.*` inspection/injection methods.
-- **Clean Repo Separation**: User config and imported wallpapers live exclusively in `%USERPROFILE%\.codex-prism\` outside the repository.
+- **Loopback CDP Allowlist**: Communicates only with verified official `com.openai.codex` loopback endpoints using standard `Page.*` and `Runtime.*` inspection/injection methods.
+- **Clean Repo Separation**: User config and imported wallpapers live exclusively in `~/.codex-prism/` outside the repository.

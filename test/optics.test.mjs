@@ -308,3 +308,141 @@ test('all four winter sprites follow poses, preserve eyes, use real palette keys
     }
   }
 });
+
+test('winter snow scene builds tapered snowdrifts, sheds mist/dust particles on typing and stops in reduced motion',()=>{
+  const src=fs.readFileSync(new URL('../src/runtime/optics/snow-scene.js',import.meta.url),'utf8');
+  let rafId=0;
+  const rafs=new Map();
+  const fakeCtx={
+    globalAlpha:1, lineWidth:1, fillStyle:'', strokeStyle:'',
+    setTransform(){}, clearRect(){}, fillRect(){}, beginPath(){}, moveTo(){}, lineTo(){},
+    quadraticCurveTo(){}, closePath(){}, arc(){}, fill(){}, stroke(){}, drawImage(){},
+    createLinearGradient(){ return { addColorStop(){} }; },
+    createRadialGradient(){ return { addColorStop(){} }; },
+  };
+  const makeNode=(tag,id='')=>{
+    const node={
+      tag, id, className:'', attrs:{}, children:[], isConnected:true, clientWidth:736,
+      setAttribute(k,v){ this.attrs[k]=String(v); },
+      getContext(){ return fakeCtx; },
+      getBoundingClientRect(){ return { left:0, top:0, width:736, height:224 }; },
+      querySelector(sel){ return this.children.find(c=>'#'+c.id===sel) || null; },
+      insertBefore(el,ref){ const i=this.children.indexOf(ref); if(i>=0)this.children.splice(i,0,el); else this.children.push(el); el.parent=this; },
+      append(el){ this.children.push(el); el.parent=this; },
+      remove(){ this.isConnected=false; if(this.parent)this.parent.children=this.parent.children.filter(c=>c!==this); },
+    };
+    return node;
+  };
+  const win={
+    devicePixelRatio:2,
+    getComputedStyle(){ return { borderTopLeftRadius:'18px' }; },
+    requestAnimationFrame(fn){ const id=++rafId; rafs.set(id,fn); return id; },
+    cancelAnimationFrame(id){ rafs.delete(id); },
+  };
+  const doc={ createElement:tag=>makeNode(tag) };
+  const core=vm.runInNewContext(src+'\nsnowSceneCore',{window:win,document:doc,performance});
+
+  const profile=core.buildSnowProfile(246,18,3);
+  assert.equal(profile.length,246);
+  assert.equal(profile[0],0);
+  assert.equal(profile[245],0);
+  const mid=profile.slice(20,226);
+  assert.ok(Math.max(...mid)<=16 && Math.min(...mid)>=4);
+
+  const host=makeNode('div');
+  const stage=makeNode('div','codex-prism-mascot-host');
+  host.append(stage);
+  const composer=makeNode('div');
+  const scene=core.createSnowScene(host,composer,{win,doc,moving:true,dark:true,paused:false});
+  assert.equal(host.children[0],scene.canvas);
+  assert.equal(scene.canvas.id,'codex-prism-snow-scene');
+  assert.equal(scene.getStats().active,true);
+  assert.ok(scene.getStats().flakes>=30);
+
+  scene.onType(220,true);
+  assert.ok(scene.getStats().shed>=10 && scene.getStats().puffs>=6);
+  scene.onBurst();
+  assert.ok(scene.getStats().particles>=30);
+
+  scene.setPaused(true);
+  assert.equal(scene.getStats().active,false);
+  assert.equal(rafs.size,0);
+  scene.setPaused(false);
+  assert.equal(scene.getStats().active,true);
+
+  scene.update({moving:false});
+  assert.equal(scene.getStats().active,false);
+  assert.equal(scene.getStats().particles,0);
+  assert.equal(rafs.size,0);
+
+  scene.destroy();
+  assert.equal(scene.canvas.isConnected,false);
+  assert.equal(host.children.length,1);
+});
+
+test('built-in landscape scenes cache large plates across switches without pixel readback stalls',()=>{
+  const src=fs.readFileSync(new URL('../src/runtime/scenes.js',import.meta.url),'utf8');
+  let renders=0, readbacks=0;
+  const fakeCtx={
+    globalAlpha:1, globalCompositeOperation:'source-over', fillStyle:'', strokeStyle:'', lineWidth:1,
+    scale(){}, fillRect(){}, beginPath(){}, moveTo(){}, lineTo(){}, quadraticCurveTo(){}, closePath(){}, arc(){}, fill(){}, stroke(){},
+    createLinearGradient(){ return { addColorStop(){} }; },
+    createRadialGradient(){ return { addColorStop(){} }; },
+    createImageData(w,h){ return { data:new Uint8ClampedArray(w*h*4) }; },
+    putImageData(){},
+    getImageData(){ readbacks++; return { data:new Uint8ClampedArray(16) }; },
+    createPattern(){ return 'grain'; },
+  };
+  const doc={
+    createElement(){
+      return {
+        width:0, height:0,
+        getContext(){ return fakeCtx; },
+        toDataURL(){ renders++; return 'data:image/webp;base64,ok-'+renders; },
+      };
+    },
+  };
+  const ctx=vm.createContext({doc,catalogs:{scenes:SCENES}});
+  vm.runInContext(src,ctx);
+  const a1=vm.runInContext('sceneImage("aurora",true)',ctx);
+  const e1=vm.runInContext('sceneImage("ember",true)',ctx);
+  const a2=vm.runInContext('sceneImage("aurora",true)',ctx);
+  assert.equal(a1,a2);
+  assert.notEqual(a1,e1);
+  assert.equal(renders,2);
+  assert.equal(readbacks,0);
+});
+
+test('conversation aurora state machine breathes calmly on idle, surges on streaming and signals completion or error',()=>{
+  const src=fs.readFileSync(new URL('../src/runtime/optics/conv-aura.js',import.meta.url),'utf8');
+  const core=vm.runInNewContext(src+'\nconvAuraCore',{});
+  const aura=core.createConvAuraState();
+
+  const idleA=aura.optics(1000,true,false);
+  const idleB=aura.optics(2600,true,false);
+  assert.equal(idleA.phase,'idle');
+  assert.equal(idleA.frameMs,core.IDLE_FRAME_MS);
+  assert.notEqual(idleA.strength,idleB.strength);
+  assert.ok(idleA.prism>=0.7 && idleA.reach>=0.7);
+
+  aura.sync('working',5000);
+  const start=aura.optics(5300,true,false);
+  assert.equal(start.phase,'start');
+  assert.ok(start.surge>0.2 && start.speed>1.4);
+
+  const run=aura.optics(6500,true,false);
+  assert.equal(run.phase,'running');
+  assert.ok(run.strength>idleA.strength);
+
+  aura.sync('done',22000);
+  const longDone=aura.optics(22300,true,false);
+  assert.equal(longDone.phase,'long-task-complete');
+  assert.equal(longDone.semantic,'long-task-complete');
+
+  assert.equal(aura.optics(24000,true,false).phase,'idle');
+
+  aura.sync('error',25000);
+  const err=aura.optics(25200,true,false);
+  assert.equal(err.phase,'error-halted');
+  assert.equal(err.semantic,'error-halted');
+});

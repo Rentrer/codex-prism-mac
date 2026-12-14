@@ -102,6 +102,7 @@ function viewPreferences() {
       // Do not undo ordinary settings changed since the last host sync.
       config=receive({...config,mascot:{...config.mascot,winter:host.mascot.winter}});
     }
+    lastAppliedJson = JSON.stringify(config);
     applyAll();
   });
   return {receive,save,reset};
@@ -109,12 +110,71 @@ function viewPreferences() {
 const preferences=viewPreferences();
 config=preferences.receive(initial);
 
+let themeSwitchTimer = 0;
+function isSliderOnlyPatch(patch) {
+  const topKeys = Object.keys(patch || {});
+  if (!topKeys.length) return false;
+  for (const k of topKeys) {
+    if (k === 'intensity' || k === 'glassStrength') continue;
+    if (k === 'wallpaper' && patch.wallpaper) {
+      const wpKeys = Object.keys(patch.wallpaper);
+      if (wpKeys.length && wpKeys.every(w => ['dim','blur','panelAlpha','bubbleAlpha','convOverlay'].includes(w))) continue;
+    }
+    return false;
+  }
+  return true;
+}
+function isThemeSwitchPatch(patch) {
+  return !!(patch && (Object.hasOwn(patch, 'themeMode') || Object.hasOwn(patch, 'darkPalette') || Object.hasOwn(patch, 'lightPreset')));
+}
+function applySliderFast(patch) {
+  if (disposed) return;
+  if (Object.hasOwn(patch, 'intensity')) {
+    setAttr(de, 'data-codex-prism-glow', config.enabled ? +(config.ambientGlow && config.intensity > 0) : null);
+    styleVar('intensity', config.intensity / 100);
+    effects?.fastVisual?.('intensity');
+  }
+  if (Object.hasOwn(patch, 'glassStrength')) {
+    effects?.fastVisual?.('glass');
+  }
+  if (patch.wallpaper) paper.apply(config);
+}
+function runWithThemeTransition(fn) {
+  if (disposed || !moving() || config.performanceMode || doc.hidden || typeof doc.startViewTransition !== 'function') {
+    fn();
+    return;
+  }
+  clearTimeout(themeSwitchTimer);
+  setAttr(de, 'data-codex-prism-switching', '1');
+  const finish = () => {
+    clearTimeout(themeSwitchTimer);
+    themeSwitchTimer = 0;
+    if (!disposed) de.removeAttribute('data-codex-prism-switching');
+  };
+  let vt;
+  try { vt = doc.startViewTransition(fn); } catch { finish(); fn(); return; }
+  if (vt?.finished?.finally) vt.finished.finally(finish);
+  themeSwitchTimer = setTimeout(finish, 480);
+}
+let lastAppliedJson = '';
 function patchConfig(patch, save = true) {
+  const prevTheme = mode(), prevSkin = palette();
   config = { ...config, ...patch,
     wallpaper: { ...config.wallpaper, ...patch.wallpaper },
     mascot: { ...config.mascot, ...patch.mascot },
   };
-  applyAll(save);
+  if (!save && isSliderOnlyPatch(patch)) {
+    lastAppliedJson = JSON.stringify(config);
+    applySliderFast(patch);
+    return;
+  }
+  const themeChanged = isThemeSwitchPatch(patch) && (prevTheme !== mode() || prevSkin !== palette());
+  const commit = () => {
+    lastAppliedJson = JSON.stringify(config);
+    applyAll(save);
+  };
+  if (themeChanged) runWithThemeTransition(commit);
+  else commit();
   if (save) preferences.save(patch);
 }
 
@@ -147,6 +207,7 @@ function applyAll(refreshDock = true) {
 function dispose() {
   if (disposed) return;
   disposed = true;
+  clearTimeout(themeSwitchTimer); themeSwitchTimer = 0;
   lifetime.abort();
   for (const object of [dock, effects, mascot, caret, colors, paper]) {
     try { object?.destroy(); } catch (error) { console.warn('Prism cleanup', error.name); }
@@ -188,8 +249,11 @@ function boot() {
     win.__codexPrismApplyHostState = (next, includesMedia) => {
       if (disposed || !next) return false;
       const { _revision, _thumbs, ...settings } = next;
+      const thumbsChanged = !!_thumbs && JSON.stringify(_thumbs) !== JSON.stringify(thumbs);
       if (_thumbs) thumbs = _thumbs;
-      config = preferences.receive(settings);
+      const merged = preferences.receive(settings);
+      const nextJson = JSON.stringify(merged);
+      config = merged;
       win.__codexPrismStateRevision = String(_revision || '');
       if (includesMedia) {
         const parts = win.__codexPrismIncomingMedia;
@@ -201,7 +265,10 @@ function boot() {
         ), { type: mime }) : null;
         paper.setMediaBlob(decode(parts), mime, config, parts?.index, decode(parts?.low));
       }
-      applyAll();
+      if (includesMedia || nextJson !== lastAppliedJson || thumbsChanged) {
+        lastAppliedJson = nextJson;
+        applyAll();
+      }
       const wp = config.wallpaper;
       if (includesMedia && config.enabled && wp.enabled && !wp.scene &&
           wp.file === catalogs.spectrum.file && !paper.getPreviewUrl(wp.file)) {
@@ -211,6 +278,7 @@ function boot() {
     };
     win.__codexPrismMediaError = reason => dock.mediaError(reason);
     win.__codexPrismUpdateState = dock.updateState;
+    lastAppliedJson = JSON.stringify(config);
     applyAll();
     win.__codexPrismInstance = instance;
     win.__codexPrismVersion = VERSION;

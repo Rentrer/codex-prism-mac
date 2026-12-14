@@ -1,13 +1,16 @@
-/* Codex Prism — Optical surfaces. GPL-3.0-only · 2026-12-14.
- * Palette values, caret and pixel stage adapted from RMvdesi/obsidian-prism. */
+/* Codex Prism — Optical surfaces & macOS Codex theme bridge. GPL-3.0-only · 2026-12-14.
+ * Palette values, OKLCH surface ladder, caret and pixel stage adapted from RMvdesi/obsidian-prism. */
 html[data-codex-prism-enabled="1"] {
   --cp-bg: #0e0e11;
   --cp-side: #09090b;
   --cp-card: #18191e;
   --cp-ink: #f1f2f5;
   --cp-tint: #76bdea;
+  --cp-on-tint: #0d1117;
   --cp-line: rgb(225 233 255 / 9%);
-  --cp-shade: rgb(0 0 0 / 26%);
+  --cp-line-strong: rgb(225 233 255 / 16%);
+  --cp-line-subtle: rgb(225 233 255 / 5%);
+  --cp-shade: rgb(0 0 0 / 28%);
   --cp-sheen: rgb(255 255 255 / 9%);
   --cp-duration: 215ms;
   --cp-radius: 18px;
@@ -18,17 +21,31 @@ html[data-codex-prism-enabled="1"] {
 }
 html[data-codex-prism-skin="warm"] {
   --cp-bg:#141413; --cp-side:#10100f; --cp-card:#201f1c;
-  --cp-ink:#f5f0e6; --cp-tint:#efb77b; --cp-line:#f2d5bb20;
+  --cp-ink:#f5f0e6; --cp-tint:#efb77b; --cp-on-tint:#17130e;
+  --cp-line:rgb(242 213 187 / 12%);
+  --cp-line-strong:rgb(242 213 187 / 20%);
+  --cp-line-subtle:rgb(242 213 187 / 6%);
+  --cp-shade:rgb(0 0 0 / 32%);
+  --cp-sheen:rgb(255 245 230 / 8%);
   --cp-edge:linear-gradient(90deg,#eeb884,#de9377,#c77261);
 }
 html[data-codex-prism-theme="light"] {
-  --cp-bg:#f4f7fb; --cp-side:#e8eef6; --cp-card:#fff;
-  --cp-ink:#192237; --cp-tint:#2c6ac6; --cp-line:rgb(23 48 82 / 12%);
-  --cp-shade:rgb(30 50 82 / 9%); --cp-sheen:rgb(255 255 255 / 85%);
+  --cp-bg:#f4f7fb; --cp-side:#e8eef6; --cp-card:#ffffff;
+  --cp-ink:#192237; --cp-tint:#2c6ac6; --cp-on-tint:#ffffff;
+  --cp-line:rgb(23 48 82 / 11%);
+  --cp-line-strong:rgb(23 48 82 / 18%);
+  --cp-line-subtle:rgb(23 48 82 / 6%);
+  --cp-shade:rgb(30 50 82 / 10%);
+  --cp-sheen:rgb(255 255 255 / 85%);
 }
 html[data-codex-prism-skin="alabaster"] {
-  --cp-bg:#f6f4ee; --cp-side:#ebe6dc; --cp-ink:#28211c;
-  --cp-tint:#ae5529; --cp-line:#4a2d1920;
+  --cp-bg:#f6f4ee; --cp-side:#ebe6dc; --cp-card:#fffdf8;
+  --cp-ink:#28211c; --cp-tint:#ae5529; --cp-on-tint:#fffaf5;
+  --cp-line:rgb(74 45 25 / 12%);
+  --cp-line-strong:rgb(74 45 25 / 20%);
+  --cp-line-subtle:rgb(74 45 25 / 6%);
+  --cp-shade:rgb(54 34 18 / 10%);
+  --cp-sheen:rgb(255 252 246 / 86%);
   --cp-edge:linear-gradient(90deg,#fabe64,#e88151,#b47863);
 }
 html[data-codex-prism-skin="host"] {
@@ -43,58 +60,282 @@ html[data-codex-prism-corners="soft"] { --cp-radius:24px; --codex-corner-radius-
 html[data-codex-prism-corners="sharp"] { --cp-radius:10px; --codex-corner-radius-scale:.72!important; }
 html[data-codex-prism-motion="off"] { --cp-duration:0ms; }
 html[data-codex-prism-motion="reduced"] { --cp-duration:90ms; }
-html[data-codex-prism-theme="dark"]:not([data-codex-prism-skin="host"]) { color-scheme:dark!important; }
-html[data-codex-prism-theme="light"]:not([data-codex-prism-skin="host"]) { color-scheme:light!important; }
 
-/* Scope semantic overrides to Prism while leaving native settings untouched. */
+/* Polarity lock: align color-scheme, --theme-variant, and Codex's inverted gray ladder
+   so cross-polarity combinations (e.g. Light Codex + Dark Prism or vice versa) never
+   leak white popovers, white code blocks, or dark-on-dark icons. */
+html[data-codex-prism-enabled="1"][data-codex-prism-theme="dark"]:not([data-codex-prism-skin="host"]) {
+  color-scheme:dark!important;
+  --theme-variant:dark!important;
+  --user-message-background-luminance:0.06!important;
+  --app-color-background-button-primary:var(--cp-ink)!important;
+  --app-color-text-button-primary:var(--cp-bg)!important;
+  --color-text-primary-solid:var(--cp-bg)!important;
+  --color-text-neutral-solid:var(--cp-bg)!important;
+  --color-text-accent-solid:var(--cp-bg)!important;
+  --color-text-accent-action:var(--cp-bg)!important;
+  --color-text-inverse:var(--cp-bg)!important;
+  --color-background-tooltip:var(--cp-raised)!important;
+  --tooltip-background-color:var(--cp-raised)!important;
+  --color-text-tooltip:var(--cp-ink)!important;
+  --tooltip-text-color:var(--cp-ink)!important;
+  --shadow-hairline-color:rgb(255 255 255 / 12%)!important;
+  --gray-0:var(--cp-side)!important;
+  --gray-25:color-mix(in srgb,var(--cp-ink) 2%,var(--cp-side))!important;
+  --gray-50:var(--cp-bg)!important;
+  --gray-75:color-mix(in srgb,var(--cp-ink) 3%,var(--cp-bg))!important;
+  --gray-100:var(--cp-card)!important;
+  --gray-150:color-mix(in srgb,var(--cp-ink) 5%,var(--cp-card))!important;
+  --gray-200:color-mix(in srgb,var(--cp-ink) 9%,var(--cp-card))!important;
+  --gray-250:color-mix(in srgb,var(--cp-ink) 13%,var(--cp-card))!important;
+  --gray-300:color-mix(in srgb,var(--cp-ink) 18%,var(--cp-card))!important;
+  --gray-350:color-mix(in srgb,var(--cp-ink) 24%,var(--cp-card))!important;
+  --gray-400:color-mix(in srgb,var(--cp-ink) 32%,var(--cp-bg))!important;
+  --gray-450:color-mix(in srgb,var(--cp-ink) 40%,var(--cp-bg))!important;
+  --gray-500:color-mix(in srgb,var(--cp-ink) 48%,var(--cp-bg))!important;
+  --gray-550:color-mix(in srgb,var(--cp-ink) 56%,var(--cp-bg))!important;
+  --gray-600:color-mix(in srgb,var(--cp-ink) 64%,var(--cp-bg))!important;
+  --gray-650:color-mix(in srgb,var(--cp-ink) 72%,var(--cp-bg))!important;
+  --gray-700:color-mix(in srgb,var(--cp-ink) 78%,var(--cp-bg))!important;
+  --gray-750:color-mix(in srgb,var(--cp-ink) 84%,var(--cp-bg))!important;
+  --gray-800:color-mix(in srgb,var(--cp-ink) 88%,var(--cp-bg))!important;
+  --gray-850:color-mix(in srgb,var(--cp-ink) 92%,var(--cp-bg))!important;
+  --gray-900:color-mix(in srgb,var(--cp-ink) 95%,var(--cp-bg))!important;
+  --gray-925:color-mix(in srgb,var(--cp-ink) 97%,var(--cp-bg))!important;
+  --gray-950:var(--cp-ink)!important;
+  --gray-975:var(--cp-ink)!important;
+  --gray-1000:var(--cp-ink)!important;
+}
+html[data-codex-prism-enabled="1"][data-codex-prism-theme="light"]:not([data-codex-prism-skin="host"]) {
+  color-scheme:light!important;
+  --theme-variant:light!important;
+  --user-message-background-luminance:0.88!important;
+  --app-color-background-button-primary:var(--cp-ink)!important;
+  --app-color-text-button-primary:var(--cp-card)!important;
+  --color-text-primary-solid:var(--cp-card)!important;
+  --color-text-neutral-solid:var(--cp-card)!important;
+  --color-text-accent-solid:var(--cp-card)!important;
+  --color-text-accent-action:var(--cp-card)!important;
+  --color-text-inverse:var(--cp-card)!important;
+  --color-background-tooltip:var(--cp-ink)!important;
+  --tooltip-background-color:var(--cp-ink)!important;
+  --color-text-tooltip:var(--cp-card)!important;
+  --tooltip-text-color:var(--cp-card)!important;
+  --shadow-hairline-color:rgb(23 48 82 / 11%)!important;
+  --gray-0:var(--cp-card)!important;
+  --gray-25:color-mix(in srgb,var(--cp-ink) 2%,var(--cp-card))!important;
+  --gray-50:var(--cp-bg)!important;
+  --gray-75:color-mix(in srgb,var(--cp-ink) 4%,var(--cp-bg))!important;
+  --gray-100:var(--cp-side)!important;
+  --gray-150:color-mix(in srgb,var(--cp-ink) 8%,var(--cp-side))!important;
+  --gray-200:color-mix(in srgb,var(--cp-ink) 14%,var(--cp-bg))!important;
+  --gray-250:color-mix(in srgb,var(--cp-ink) 20%,var(--cp-bg))!important;
+  --gray-300:color-mix(in srgb,var(--cp-ink) 26%,var(--cp-bg))!important;
+  --gray-350:color-mix(in srgb,var(--cp-ink) 32%,var(--cp-bg))!important;
+  --gray-400:color-mix(in srgb,var(--cp-ink) 40%,var(--cp-bg))!important;
+  --gray-450:color-mix(in srgb,var(--cp-ink) 48%,var(--cp-bg))!important;
+  --gray-500:color-mix(in srgb,var(--cp-ink) 56%,var(--cp-bg))!important;
+  --gray-550:color-mix(in srgb,var(--cp-ink) 64%,var(--cp-bg))!important;
+  --gray-600:color-mix(in srgb,var(--cp-ink) 72%,var(--cp-bg))!important;
+  --gray-650:color-mix(in srgb,var(--cp-ink) 78%,var(--cp-bg))!important;
+  --gray-700:color-mix(in srgb,var(--cp-ink) 84%,var(--cp-bg))!important;
+  --gray-750:color-mix(in srgb,var(--cp-ink) 88%,var(--cp-bg))!important;
+  --gray-800:color-mix(in srgb,var(--cp-ink) 92%,var(--cp-bg))!important;
+  --gray-850:color-mix(in srgb,var(--cp-ink) 95%,var(--cp-bg))!important;
+  --gray-900:var(--cp-ink)!important;
+  --gray-925:var(--cp-ink)!important;
+  --gray-950:var(--cp-ink)!important;
+  --gray-975:var(--cp-ink)!important;
+  --gray-1000:var(--cp-ink)!important;
+}
+
+/* Scope full semantic overrides to Prism while leaving native host settings untouched. */
 html[data-codex-prism-enabled="1"]:not([data-codex-prism-skin="host"]) {
-  --cp-muted: color-mix(in srgb,var(--cp-ink) 69%,var(--cp-bg));
-  --cp-dim: color-mix(in srgb,var(--cp-ink) 54%,var(--cp-bg));
+  --cp-muted: color-mix(in srgb,var(--cp-ink) 70%,var(--cp-bg));
+  --cp-dim: color-mix(in srgb,var(--cp-ink) 52%,var(--cp-bg));
   --cp-hover: color-mix(in srgb,var(--cp-ink) 7%,transparent);
+  --cp-active: color-mix(in srgb,var(--cp-ink) 12%,transparent);
   --cp-raised: color-mix(in srgb,var(--cp-ink) 5%,var(--cp-card));
+  --cp-surface-3: color-mix(in srgb,var(--cp-ink) 9%,var(--cp-bg));
+  --cp-tint-soft: color-mix(in srgb,var(--cp-tint) 15%,transparent);
+  --cp-code-bg: color-mix(in srgb,var(--cp-ink) 4%,var(--cp-card));
+
+  /* Core base & accent */
   --codex-base-surface:var(--cp-bg)!important;
   --codex-base-ink:var(--cp-ink)!important;
   --codex-base-accent:var(--cp-tint)!important;
   --codex-titlebar-tint:var(--cp-side)!important;
   --codex-diffs-surface:var(--cp-bg)!important;
+  --codex-theme-accent-color:var(--cp-tint)!important;
+  --codex-theme-accent-text:var(--cp-tint)!important;
+  --codex-theme-accent-icon:var(--cp-tint)!important;
+  --codex-theme-accent-background-subtle:var(--cp-tint-soft)!important;
+  --codex-theme-accent-background-hover:color-mix(in srgb,var(--cp-tint) 22%,transparent)!important;
+  --codex-theme-accent-background-pressed:color-mix(in srgb,var(--cp-tint) 28%,transparent)!important;
+
+  /* Surfaces & opaque popovers/controls */
   --color-surface:var(--cp-bg)!important;
   --color-surface-canvas:var(--cp-bg)!important;
   --color-surface-secondary:var(--cp-raised)!important;
-  --color-surface-tertiary:color-mix(in srgb,var(--cp-ink) 10%,var(--cp-bg))!important;
+  --color-surface-tertiary:var(--cp-surface-3)!important;
   --color-surface-elevated:var(--cp-card)!important;
   --color-surface-elevated-secondary:var(--cp-raised)!important;
   --color-surface-card:var(--cp-card)!important;
-  --color-text:var(--cp-ink)!important;
-  --color-text-emphasis:var(--cp-ink)!important;
-  --color-text-primary:var(--cp-ink)!important;
-  --color-text-secondary:var(--cp-muted)!important;
-  --color-text-tertiary:var(--cp-dim)!important;
-  --color-token-text-primary:var(--cp-ink)!important;
-  --color-token-text-secondary:var(--cp-muted)!important;
-  --app-color-text-foreground:var(--cp-ink)!important;
-  --app-color-text-foreground-secondary:var(--cp-muted)!important;
-  --app-color-text-foreground-tertiary:var(--cp-dim)!important;
-  --app-color-foreground-application-menu:var(--cp-ink)!important;
-  --color-border:var(--cp-line)!important;
-  --color-secondary-ghost-hover:var(--cp-hover)!important;
+  --chat-background-color:var(--cp-bg)!important;
+  --smoothing-background-color:var(--cp-bg)!important;
+  --codeblock-background-color:var(--cp-code-bg)!important;
   --app-color-background-surface:var(--cp-bg)!important;
   --app-color-background-surface-under:var(--cp-side)!important;
   --app-color-background-card:var(--cp-card)!important;
   --app-color-background-control:var(--cp-raised)!important;
   --app-color-background-elevated-primary:var(--cp-card)!important;
+  --app-color-background-elevated-primary-opaque:var(--cp-card)!important;
   --app-color-background-elevated-secondary:var(--cp-raised)!important;
+  --app-color-background-elevated-secondary-opaque:var(--cp-raised)!important;
+  --app-color-background-elevated-tertiary-opaque:var(--cp-surface-3)!important;
   --app-color-background-editor-opaque:var(--cp-card)!important;
+  --app-color-background-application-menu:var(--cp-card)!important;
+  --app-color-background-shell:var(--cp-side)!important;
+  --color-background-control-opaque:var(--cp-card)!important;
+  --color-background-callout-surface:var(--cp-card)!important;
   --color-background-panel:var(--cp-side)!important;
   --color-background-composer-surface:var(--cp-panel)!important;
   --color-background-composer-action-bar:var(--cp-panel)!important;
+  --color-background-composer-primary:var(--cp-tint)!important;
+  --color-text-composer-primary:var(--cp-on-tint)!important;
+  --composer-background-color:var(--cp-panel)!important;
   --composer-layout-surface-background:var(--cp-panel)!important;
+  --color-background-mode-toggle-track:var(--cp-surface-3)!important;
+  --color-background-mode-toggle-selected:var(--cp-card)!important;
+  --color-background-user-message:var(--cp-bubble)!important;
+  --color-background-user-message-compact:var(--cp-bubble)!important;
+  --color-background-text-selection:color-mix(in srgb,var(--cp-tint) 32%,transparent)!important;
+  --color-background-attribution-highlight:color-mix(in srgb,var(--cp-tint) 28%,transparent)!important;
+  --color-token-main-surface-primary:var(--cp-bg)!important;
+  --color-token-side-bar-background:var(--cp-side)!important;
+  --color-token-bg-primary:var(--cp-side)!important;
+  --color-token-bg-secondary:color-mix(in srgb,var(--cp-side) 92%,transparent)!important;
+  --color-token-bg-tertiary:color-mix(in srgb,var(--cp-side) 85%,transparent)!important;
+  --color-token-dropdown-background:var(--cp-card)!important;
+  --color-token-text-code-block-background:var(--cp-code-bg)!important;
+  --color-codex-application-menu:var(--cp-card)!important;
+  --color-codex-application-menu-selection:var(--cp-hover)!important;
+  --color-codex-editor-inline-code-background:var(--cp-raised)!important;
+  --color-codex-terminal-background:var(--cp-bg)!important;
+  --color-codex-terminal-foreground:var(--cp-ink)!important;
+  --menu-background-color:color-mix(in srgb,var(--cp-card) 94%,transparent)!important;
+  --menu-item-background-color:var(--cp-hover)!important;
+
+  /* macOS App Shell & Codex native wallpaper-tint tokens */
+  --app-shell-page-window-fill:var(--cp-side)!important;
+  --app-shell-sidebar-docked-background:var(--cp-side)!important;
+  --app-shell-sidebar-popover-background:var(--cp-card)!important;
+  --app-shell-sidebar-popover-border:var(--cp-line)!important;
+  --app-shell-sidebar-divider:var(--cp-line)!important;
+  --wallpaper-chrome-fill:var(--cp-side)!important;
+  --wallpaper-sidebar-text:var(--cp-ink)!important;
+  --wallpaper-rail-icon-color:var(--cp-muted)!important;
+  --startup-default-sidebar-fill:var(--cp-side)!important;
+  --startup-default-window-fill:var(--cp-bg)!important;
+
+  /* Text & Icons */
+  --color-text:var(--cp-ink)!important;
+  --color-text-emphasis:var(--cp-ink)!important;
+  --color-text-primary:var(--cp-ink)!important;
+  --color-text-secondary:var(--cp-muted)!important;
+  --color-text-tertiary:var(--cp-dim)!important;
+  --color-text-prose:var(--cp-ink)!important;
+  --color-text-user-message:var(--cp-ink)!important;
+  --user-message-text-color:var(--cp-ink)!important;
+  --color-text-mode-toggle-inactive:var(--cp-muted)!important;
+  --color-token-foreground:var(--cp-ink)!important;
+  --color-token-dropdown-foreground:var(--cp-ink)!important;
+  --color-token-text-primary:var(--cp-ink)!important;
+  --color-token-text-secondary:var(--cp-muted)!important;
+  --color-token-text-tertiary:var(--cp-dim)!important;
+  --color-token-text-link-foreground:var(--cp-tint)!important;
+  --legacy-accent-link:var(--cp-tint)!important;
+  --app-color-text-foreground:var(--cp-ink)!important;
+  --app-color-text-foreground-secondary:var(--cp-muted)!important;
+  --app-color-text-foreground-tertiary:var(--cp-dim)!important;
+  --app-color-text-secondary:var(--cp-muted)!important;
+  --app-color-text-accent:var(--cp-tint)!important;
+  --app-color-text-on-accent:var(--cp-on-tint)!important;
+  --app-color-text-button-secondary:var(--cp-ink)!important;
+  --app-color-text-button-tertiary:var(--cp-dim)!important;
+  --app-color-foreground-application-menu:var(--cp-ink)!important;
+  --app-color-icon-primary:var(--cp-ink)!important;
+  --app-color-icon-secondary:var(--cp-muted)!important;
+  --app-color-icon-tertiary:var(--cp-dim)!important;
+  --app-color-icon-accent:var(--cp-tint)!important;
+  --color-codex-icon:var(--cp-ink)!important;
+  --color-codex-icon-active:var(--cp-ink)!important;
+  --input-text-color:var(--cp-ink)!important;
+  --input-placeholder-text-color:var(--cp-dim)!important;
+
+  /* Borders, Interactive Controls, Hovers & Scrollbars */
+  --color-border:var(--cp-line)!important;
+  --color-border-strong:var(--cp-line-strong)!important;
+  --color-border-subtle:var(--cp-line-subtle)!important;
+  --color-border-overlay:var(--cp-line)!important;
+  --color-border-primary-outline:var(--cp-line-strong)!important;
+  --color-border-secondary-outline:var(--cp-line-strong)!important;
+  --color-border-accent-outline:var(--cp-line-strong)!important;
+  --color-border-mode-toggle-selected:var(--cp-line)!important;
+  --app-color-border:var(--cp-line)!important;
+  --app-color-border-heavy:var(--cp-line-strong)!important;
+  --app-color-border-light:var(--cp-line-subtle)!important;
+  --app-color-border-focus:var(--cp-tint)!important;
+  --app-color-border-application-menu-separator:var(--cp-line-strong)!important;
+  --color-token-border:var(--cp-line)!important;
+  --color-token-border-default:var(--cp-line)!important;
+  --color-token-border-heavy:var(--cp-line-strong)!important;
+  --color-token-border-light:var(--cp-line-subtle)!important;
+  --color-token-input-border:var(--cp-line-strong)!important;
+  --input-outline-border-color:var(--cp-line-strong)!important;
+  --radio-group-indicator-border-color:var(--cp-line-strong)!important;
+  --color-secondary-ghost-hover:var(--cp-hover)!important;
+  --color-background-primary-ghost-hover:var(--cp-hover)!important;
+  --color-background-secondary-ghost-hover:var(--cp-hover)!important;
+  --color-background-accent-ghost-hover:var(--cp-hover)!important;
+  --color-background-button-outline-hover:var(--cp-hover)!important;
+  --color-background-home-suggestion-hover:var(--cp-hover)!important;
+  --color-background-primary-soft:var(--cp-raised)!important;
+  --color-background-primary-soft-hover:var(--cp-hover)!important;
+  --color-background-primary-soft-active:var(--cp-active)!important;
+  --color-background-secondary-soft:var(--cp-hover)!important;
+  --color-background-secondary-soft-alpha:var(--cp-hover)!important;
+  --color-background-secondary-soft-hover:var(--cp-active)!important;
+  --color-background-secondary-soft-active:var(--cp-active)!important;
+  --color-background-secondary-solid:var(--cp-hover)!important;
+  --color-background-secondary-solid-hover:var(--cp-active)!important;
+  --color-background-secondary-solid-active:var(--cp-active)!important;
+  --app-color-background-accent:var(--cp-tint-soft)!important;
+  --app-color-background-accent-hover:color-mix(in srgb,var(--cp-tint) 22%,transparent)!important;
+  --app-color-background-accent-active:color-mix(in srgb,var(--cp-tint) 28%,transparent)!important;
+  --app-color-background-button-primary-hover:var(--cp-active)!important;
+  --app-color-background-button-primary-active:color-mix(in srgb,var(--cp-ink) 18%,transparent)!important;
+  --app-color-background-button-secondary:var(--cp-hover)!important;
+  --app-color-background-button-secondary-hover:var(--cp-active)!important;
+  --app-color-background-button-secondary-active:color-mix(in srgb,var(--cp-ink) 16%,transparent)!important;
+  --app-color-background-button-tertiary:transparent!important;
+  --app-color-background-button-tertiary-hover:var(--cp-hover)!important;
+  --app-color-background-button-tertiary-active:var(--cp-active)!important;
+  --color-token-list-hover-background:var(--cp-hover)!important;
+  --color-token-interactive-bg-secondary-hover:var(--cp-hover)!important;
+  --color-token-interactive-bg-secondary-selected:var(--cp-active)!important;
+  --color-token-scrollbar-slider-background:color-mix(in srgb,var(--cp-ink) 16%,transparent)!important;
+  --color-token-scrollbar-slider-hover-background:color-mix(in srgb,var(--cp-ink) 26%,transparent)!important;
+  --color-token-scrollbar-slider-active-background:color-mix(in srgb,var(--cp-ink) 34%,transparent)!important;
+  --app-color-simple-scrim:color-mix(in srgb,var(--cp-ink) 10%,transparent)!important;
 }
+
 html[data-codex-prism-ui-font="1"] body {
-  font-family:var(--codex-prism-ui-font),var(--font-sans,"Microsoft YaHei UI",system-ui)!important;
-  --codex-content-font-family:var(--codex-prism-ui-font),system-ui!important;
+  font-family:var(--codex-prism-ui-font),var(--font-sans,-apple-system,"SF Pro Text","PingFang SC",system-ui)!important;
+  --codex-content-font-family:var(--codex-prism-ui-font),-apple-system,"SF Pro Text","PingFang SC",system-ui!important;
 }
 html[data-codex-prism-code-font="1"] :is(code,pre,kbd,.cm-editor,.monaco-editor) {
-  font-family:var(--codex-prism-code-font),var(--font-mono,Consolas,monospace)!important;
+  font-family:var(--codex-prism-code-font),var(--font-mono,"SF Mono",Menlo,Monaco,monospace)!important;
 }
 html[data-codex-prism-ligatures="0"] :is(pre,code) { font-variant-ligatures:none!important; }
 html[data-codex-prism-ligatures="1"] :is(pre,code) { font-variant-ligatures:common-ligatures contextual; }
@@ -103,8 +344,27 @@ header[data-codex-prism-titlebar-anchor] {
 }
 html[data-codex-prism-enabled="1"]:not([data-codex-prism-skin="host"]) #root {
   color:var(--cp-ink);
-  & [data-app-shell-frame] { background:var(--cp-side)!important; }
-  & [data-app-shell-main-surface] {
+  & [data-app-shell-frame] {
+    background:var(--cp-side)!important;
+    background-image:none!important;
+  }
+  & [data-app-shell-page-surface="true"]:not([data-app-shell-frame]) {
+    background:transparent!important;
+  }
+  /* On macOS, surface-backing spans y=0..100% behind both the titlebar and main-surface.
+     Paint the unified canvas gradient on surface-backing to avoid a seam at y=46px. */
+  & [data-app-shell-frame]:has([data-app-shell-surface-backing]) {
+    & [data-app-shell-surface-backing] {
+      background:linear-gradient(156deg,color-mix(in srgb,var(--cp-tint) 3%,transparent),transparent 44%),var(--cp-bg)!important;
+      box-shadow:-2px 0 18px var(--cp-shade),inset 0 1px var(--cp-sheen);
+    }
+    & [data-app-shell-main-surface] {
+      background:transparent!important;
+      border-color:var(--cp-line)!important;
+      box-shadow:none!important;
+    }
+  }
+  & [data-app-shell-frame]:not(:has([data-app-shell-surface-backing])) [data-app-shell-main-surface] {
     background:linear-gradient(156deg,color-mix(in srgb,var(--cp-tint) 2.5%,transparent),transparent 41%),var(--cp-bg)!important;
     border-color:var(--cp-line)!important;
     box-shadow:-2px -1px 18px var(--cp-shade),inset 0 1px var(--cp-sheen);
@@ -124,29 +384,44 @@ html[data-codex-prism-enabled="1"]:not([data-codex-prism-skin="host"]) #root {
     background:var(--cp-edge); border-radius:4px; box-shadow:0 0 8px var(--cp-stripe); pointer-events:none;
   }
   & [data-markdown-text-style] pre {
+    background:var(--cp-code-bg)!important;
     border-color:var(--cp-line)!important;
     box-shadow:inset 0 1px 0 var(--cp-sheen),0 4px 14px #0000000a;
   }
 }
 html[data-codex-prism-enabled="1"] #root [data-composer-surface-variant] {
+  --composer-layout-surface-background:transparent;
+  --composer-layout-surface-fill:transparent;
+  --composer-layout-surface-backdrop-filter:none;
+  --composer-layout-surface-shadow:none;
+  --composer-border-radius:var(--cp-radius);
   background:linear-gradient(144deg,color-mix(in srgb,var(--cp-tint) 4%,transparent),transparent 54%),var(--cp-panel)!important;
   border-color:var(--cp-line)!important;
   border-radius:var(--cp-radius)!important;
   box-shadow:inset 0 0 0 1px var(--cp-line), inset 0 1px 0 var(--cp-sheen),0 3px 7px #0000000c,0 12px 32px -8px var(--cp-shade)!important;
   transition:box-shadow var(--cp-duration) ease,border-color var(--cp-duration) ease,border-radius var(--cp-duration) ease;
+  /* Always keep the inner composer body transparent so the Prism surface/glass layer
+     remains visible even when liquid glass is off, in lightweight mode, or unfocused. */
+  & [data-composer-body] {
+    background:transparent!important;
+    box-shadow:none!important;
+    border-radius:inherit!important;
+  }
 }
 html[data-codex-prism-enabled="1"] #root [data-composer-surface-variant]:focus-within {
   box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cp-tint) 28%,var(--cp-line)),inset 0 1px 0 var(--cp-sheen),0 10px 30px -5px var(--cp-shade),0 0 26px color-mix(in srgb,var(--cp-tint) 6%,transparent)!important;
 }
 .cp-prism-rim-cv { z-index:14; border-radius:inherit; pointer-events:none; }
-html:is([data-codex-prism-bubble="aura"],[data-codex-prism-bubble="prism"]) #root :is([data-user-message-bubble],.bg-user-message) {
+html:is([data-codex-prism-bubble="aura"],[data-codex-prism-bubble="prism"]) #root :is([data-user-message-bubble],.bg-user-message,[class*="compactMessageBubble-"],[class*="accentedBubble-"]) {
   --user-message-text-color:var(--cp-ink)!important;
+  --color-text-user-message:var(--cp-ink)!important;
+  --color-background-user-message:var(--cp-bubble)!important;
   color:var(--cp-ink)!important;
   background:linear-gradient(122deg,color-mix(in srgb,var(--cp-tint) 10%,transparent),transparent 78%),var(--cp-bubble)!important;
   border-radius:var(--cp-radius)!important;
   box-shadow:inset 0 1px 0 var(--cp-sheen),inset 0 0 0 1px color-mix(in srgb,var(--cp-tint) 19%,var(--cp-line)),0 5px 18px -8px var(--cp-shade)!important;
 }
-html[data-codex-prism-bubble="aura"] #root :is([data-user-message-bubble],.bg-user-message) {
+html[data-codex-prism-bubble="aura"] #root :is([data-user-message-bubble],.bg-user-message,[class*="compactMessageBubble-"],[class*="accentedBubble-"]) {
   box-shadow:inset 0 1px 0 var(--cp-sheen),0 1px 22px color-mix(in srgb,var(--cp-tint) 13%,transparent)!important;
 }
 .cp-atmosphere {
@@ -155,73 +430,118 @@ html[data-codex-prism-bubble="aura"] #root :is([data-user-message-bubble],.bg-us
 }
 .cp-atmosphere canvas { position:absolute; left:0; width:100%; display:block; pointer-events:none; }
 .cp-atmosphere .cp-horizon {
-  bottom:0; height:min(100%,340px); opacity:.72;
+  bottom:0; height:min(100%,420px); opacity:.92;
   /* Let the glow die away before the pane clips the canvas on ultrawide windows. */
-  --cp-falloff:min(14%,190px);
-  mask-image:linear-gradient(transparent,#000 50%),
+  --cp-falloff:min(10%,140px);
+  mask-image:linear-gradient(transparent,#000 32%),
     linear-gradient(90deg,transparent,#000 var(--cp-falloff),#000 calc(100% - var(--cp-falloff)),transparent);
   mask-composite:intersect;
 }
-.cp-atmosphere[data-home="1"] .cp-horizon { height:min(100%,540px); }
+.cp-atmosphere[data-home="1"] .cp-horizon { height:min(100%,540px); opacity:.96; }
 .cp-atmosphere .cp-runes { top:0; height:100%; mask-image:linear-gradient(transparent,#000 20%,#000 82%,transparent); opacity:.48; }
 .cp-atmosphere[data-home="1"] .cp-runes { opacity:.83; }
-/* Codex decorates the *parent* of the footer with two opaque, inset strips.
-   Blur scrolling text in one full-width, feathered layer. The actual footer,
-   its hit targets and the scroll container keep their original geometry. */
+/* Codex decorates the *parent* of the footer with two opaque, inset strips and
+   shifts it horizontally by --thread-content-x when the sidebar is open. Counter-
+   offset ::before so the feathered blur spans the full pane with zero right-edge seam. */
 html[data-codex-prism-enabled="1"]:is([data-codex-prism-glow="1"],[data-codex-prism-wallpaper="1"])
 #root [data-app-action-timeline-scroll] > :has(> [data-thread-scroll-footer]) {
   &::before {
-    content:""!important; position:absolute!important; inset:-22px 0 0!important;
+    content:""!important; position:absolute!important;
+    top:-32px!important; bottom:0!important;
+    left:calc(-1 * var(--thread-content-x,0px))!important;
+    right:var(--thread-content-x,0px)!important;
     height:auto!important; width:auto!important; pointer-events:none;
     background:transparent!important; backdrop-filter:blur(9px);
-    mask-image:linear-gradient(transparent,#000 44px);
+    mask-image:linear-gradient(transparent 0%,rgb(0 0 0 / 45%) 38px,#000 68px);
   }
   &::after { content:none!important; }
 }
 #codex-prism-wallpaper-layer { position:fixed; inset:0; z-index:-2; pointer-events:none; overflow:hidden; background:var(--cp-bg); }
-.cp-wp-media {
-  position:absolute; inset:calc(var(--codex-prism-blur)*-2);
-  width:calc(100% + var(--codex-prism-blur)*4); height:calc(100% + var(--codex-prism-blur)*4);
+.cp-wp-media, .cp-wp-outgoing {
+  position:absolute; inset:0; width:100%; height:100%;
   max-width:none; object-fit:var(--codex-prism-fit); object-position:var(--codex-prism-pos);
+  filter:none;
+}
+.cp-wp-outgoing { transition:opacity 360ms ease; }
+html[data-codex-prism-wp-blur="1"] :is(.cp-wp-media,.cp-wp-outgoing) {
+  inset:calc(var(--codex-prism-blur)*-2);
+  width:calc(100% + var(--codex-prism-blur)*4); height:calc(100% + var(--codex-prism-blur)*4);
   filter:blur(var(--codex-prism-blur));
 }
 .cp-wp-dim { position:absolute; inset:0; background:var(--cp-bg); opacity:var(--codex-prism-dim); }
 html[data-codex-prism-enabled="1"][data-codex-prism-wallpaper="1"] {
   --cp-panel:color-mix(in srgb,var(--cp-card) calc(var(--codex-prism-panel-alpha)*100%),transparent);
   --cp-bubble:color-mix(in srgb,color-mix(in srgb,var(--cp-tint) 16%,var(--cp-card)) calc(var(--codex-prism-bubble-alpha)*100%),transparent);
+  --app-shell-page-window-fill:transparent!important;
+  --app-shell-sidebar-docked-background:transparent!important;
+  --wallpaper-chrome-fill:transparent!important;
   & body, & #root { background:transparent!important; }
+  /* macOS Codex renders an opaque fixed .macos-window-backdrop at z-index:-1, which
+     otherwise completely occludes #codex-prism-wallpaper-layer (z-index:-2). */
+  & .macos-window-backdrop {
+    background:transparent!important;
+    opacity:0!important;
+    visibility:hidden!important;
+  }
   & #root [data-app-shell-frame] {
-    background:linear-gradient(var(--cp-side) 0,color-mix(in srgb,var(--cp-side) 74%,transparent) 20px,transparent 52px)!important;
+    background:transparent!important;
+  }
+  & #root [data-app-shell-page-surface="true"]:not([data-app-shell-frame]) {
+    background:transparent!important;
   }
   & #root [data-app-shell-left-panel-appearance] {
     background:color-mix(in srgb,var(--cp-side) calc(var(--codex-prism-panel-alpha)*100%),transparent)!important;
-    backdrop-filter:blur(18px) saturate(1.18);
+    backdrop-filter:blur(12px) saturate(1.22);
   }
-  /* This is a sibling behind main, not an ancestor of it. Keep its outline. */
-  & #root [data-app-shell-surface-backing] { background:transparent!important; }
+  /* Clear macOS Codex's sidebar corner bleed pseudo-element so it doesn't paint an
+     unblurred double-tinted strip along the rounded main-surface edge. */
+  & #root .app-shell-left-panel::after {
+    background:transparent!important;
+  }
+  /* Unify the main pane scrim on surface-backing (spanning y=0..100%) when present,
+     controlled solely by convOverlay so 0% is truly crystal-clear with zero hidden dark fog. */
+  & #root [data-app-shell-frame]:has([data-app-shell-surface-backing]) {
+    & [data-app-shell-surface-backing] {
+      background:color-mix(in srgb,var(--cp-bg) calc(var(--codex-prism-conv-overlay)*100%),transparent)!important;
+      box-shadow:none!important;
+    }
+    & [data-app-shell-main-surface] {
+      background:transparent!important;
+    }
+  }
+  & #root [data-app-shell-frame]:not(:has([data-app-shell-surface-backing])) [data-app-shell-main-surface] {
+    background:color-mix(in srgb,var(--cp-bg) calc(var(--codex-prism-conv-overlay)*100%),transparent)!important;
+  }
   & #root [data-app-shell-main-surface] [data-app-shell-fade] {
     background:transparent!important;
     backdrop-filter:blur(7px);
     mask-image:linear-gradient(#000,transparent);
   }
-  & #root [data-app-shell-main-surface] {
-    background:linear-gradient(180deg,color-mix(in srgb,var(--cp-bg) 32%,transparent),transparent 19%,transparent 72%,color-mix(in srgb,var(--cp-bg) 20%,transparent)),color-mix(in srgb,var(--cp-bg) calc(var(--codex-prism-conv-overlay)*100%),transparent)!important;
-  }
   & #root [data-app-shell-main-surface] [data-markdown-text-style] {
     text-shadow:0 1px 4px color-mix(in srgb,var(--cp-bg) 65%,transparent);
   }
-  & #root :is([data-user-message-bubble],.bg-user-message,[data-composer-surface-variant]) { backdrop-filter:blur(17px) saturate(1.16); }
+  & #root :is([data-user-message-bubble],.bg-user-message,[class*="compactMessageBubble-"],[class*="accentedBubble-"],[data-composer-surface-variant]) { backdrop-filter:blur(14px) saturate(1.18); }
   & #root [data-thread-composer-backdrop] { --composer-surface-overlay-background:transparent; }
   & #root :is([data-markdown-text-style], [data-app-shell-titlebar], .sidebar-item) {
     --color-text-tertiary:color-mix(in srgb,var(--cp-ink) 74%,var(--cp-bg))!important;
   }
-  & .cp-atmosphere { opacity:.46; }
+  & .cp-atmosphere { opacity:.55; }
+  & .cp-atmosphere .cp-runes { opacity:.14; }
+  & .cp-atmosphere[data-home="1"] .cp-runes { opacity:.22; }
 }
-html[data-codex-prism-enabled="1"] :is([role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[role="tooltip"],[data-radix-popper-content-wrapper]) {
+html[data-codex-prism-enabled="1"]:not([data-codex-prism-skin="host"]) :is([role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[role="tooltip"],[data-radix-popper-content-wrapper]) {
   --color-surface:var(--cp-card)!important;
   --color-surface-elevated:var(--cp-card)!important;
   --color-background-panel:var(--cp-card)!important;
   --app-color-background-surface:var(--cp-card)!important;
+  --app-color-background-elevated-primary:var(--cp-card)!important;
+  --app-color-background-elevated-primary-opaque:var(--cp-card)!important;
+  --app-color-background-elevated-secondary:var(--cp-raised)!important;
+  --app-color-background-elevated-secondary-opaque:var(--cp-raised)!important;
+  --color-background-control-opaque:var(--cp-card)!important;
+  --color-token-dropdown-background:var(--cp-card)!important;
+  --menu-background-color:color-mix(in srgb,var(--cp-card) 94%,transparent)!important;
+  color:var(--cp-ink);
 }
 html[data-codex-prism-enabled="1"] :is([role="menu"],[role="listbox"]) {
   border-color:var(--cp-line)!important; box-shadow:0 12px 36px var(--cp-shade),inset 0 1px var(--cp-sheen)!important;
@@ -291,6 +611,11 @@ html[data-codex-prism-motion="ultra"] .cp-smooth-caret {
 .cp-dual-stage .cp-rig-habitat-prop { right:var(--cp-prop-inset,21px)!important; transition:right 220ms var(--codex-prism-spring); }
 .cp-dual-stage[data-size="sm"] :is(.cp-rig-mascot-canvas,.cp-rig-mini-crab-canvas,.cp-rig-habitat-prop) { scale:.8 1; }
 html:is([data-codex-prism-motion="off"],[data-codex-prism-motion="reduced"]) .cp-dual-stage * { animation:none!important; transition:none!important; }
+.cp-snow-scene {
+  position:absolute; inset-inline:0; top:-132px; height:224px; z-index:21;
+  width:100%; display:block; pointer-events:none; user-select:none;
+  -webkit-app-region:no-drag;
+}
 html:has([role="dialog"][aria-modal="true"]:not([hidden]),[role="menu"][data-state="open"]) .cp-dual-stage { visibility:hidden; }
 
 html[data-codex-prism-docked="1"] #root [data-app-shell-workspace-row] {
@@ -338,7 +663,7 @@ html[data-codex-prism-wallpaper="1"][data-codex-prism-glass="1"] #root [data-com
       linear-gradient(128deg,#ffffff9c,transparent 16%,transparent 68%,color-mix(in srgb,var(--cp-tint) 46%,transparent) 92%,#ffffff47);
   }
 }
-html[data-codex-prism-glass="1"][data-codex-prism-wallpaper="1"]:not([data-codex-prism-bubble="classic"]) #root :is([data-user-message-bubble],.bg-user-message) {
+html[data-codex-prism-glass="1"][data-codex-prism-wallpaper="1"]:not([data-codex-prism-bubble="classic"]) #root :is([data-user-message-bubble],.bg-user-message,[class*="compactMessageBubble-"],[class*="accentedBubble-"]) {
   backdrop-filter:blur(13px) saturate(1.18);
   box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cp-tint) 23%,var(--cp-line)),inset 0 1px 1px #ffffff2b,0 7px 22px -10px var(--cp-shade);
 }
@@ -350,7 +675,7 @@ html[data-codex-prism-glass="1"]:not([data-codex-prism-wallpaper="1"]) {
 /* Keep optical effects off continuously scrolling surfaces when requested.
    No changes to scrolling, keyboard handling, the editor or progress icons. */
 html[data-codex-prism-perf-mode="performance"] {
-  & #root :is([data-app-shell-left-panel-appearance],[data-app-shell-fade],[data-composer-surface-variant],[data-user-message-bubble],.bg-user-message) {
+  & #root :is([data-app-shell-left-panel-appearance],[data-app-shell-fade],[data-composer-surface-variant],[data-user-message-bubble],.bg-user-message,[class*="compactMessageBubble-"],[class*="accentedBubble-"],header[data-app-shell-titlebar]) {
     backdrop-filter:none!important;
   }
   & #root [data-composer-surface-variant] {
@@ -376,7 +701,7 @@ html[data-codex-prism-reduce-codex-motion="1"] {
     animation-duration:1ms!important; animation-delay:0s!important;
   }
   & #root [data-app-action-timeline-scroll] > :has(> [data-thread-scroll-footer])::before,
-  & #root :is([data-app-shell-fade],[data-user-message-bubble],.bg-user-message) {backdrop-filter:none!important;}
+  & #root :is([data-app-shell-fade],[data-user-message-bubble],.bg-user-message,[class*="compactMessageBubble-"],[class*="accentedBubble-"]) {backdrop-filter:none!important;}
 }
 
 #codex-prism-mascot-host[data-cp-resting] * { animation-play-state:paused!important; }
@@ -413,8 +738,8 @@ html[data-codex-prism-enabled="1"][data-codex-prism-dot-background="1"][data-cod
     }
   }
 }
-/* The global menu row and the in-chat header are different nodes. Tint the
-   frame under the top row only, leaving drag, focus and caption buttons alone. */
+/* Immersive title bar: supports both Windows [role="menubar"] and macOS native header[data-app-shell-titlebar].
+   Tint the frame/header without disturbing drag regions, traffic lights or focus rings. */
 html[data-codex-prism-enabled="1"][data-codex-prism-title-style] #root [data-app-shell-frame] {
   --cp-bar-fill:color-mix(in srgb,var(--cp-side) 36%,transparent);
   --cp-bar-edge:color-mix(in srgb,var(--cp-side) 55%,transparent);
@@ -431,23 +756,31 @@ html[data-codex-prism-enabled="1"][data-codex-prism-title-style] #root [data-app
 }
 html[data-codex-prism-wallpaper="1"][data-codex-prism-title-style] #root [data-app-shell-frame] {
   --cp-bar-base:transparent;
+  --cp-bar-edge:color-mix(in srgb,var(--cp-side) 14%,transparent);
+  --cp-bar-fill:color-mix(in srgb,var(--cp-side) 4%,transparent);
+  background:linear-gradient(to bottom,var(--cp-bar-edge) 0,var(--cp-bar-fill) 22px,transparent 52px)!important;
 }
 html[data-codex-prism-enabled="1"][data-codex-prism-title-style="clear"] #root [data-app-shell-frame] {
-  --cp-bar-edge:color-mix(in srgb,var(--cp-side) 14%,transparent);
+  --cp-bar-edge:transparent;
   --cp-bar-fill:transparent;
 }
 html[data-codex-prism-enabled="1"][data-codex-prism-title-style="mist"] #root [data-app-shell-frame] {
-  --cp-bar-edge:color-mix(in srgb,var(--cp-tint) 11%,transparent);
-  --cp-bar-fill:color-mix(in srgb,var(--cp-side) 26%,transparent);
+  --cp-bar-edge:transparent;
+  --cp-bar-fill:transparent;
   & > :is(.h-toolbar-sm,[data-app-shell-application-menu-bar]):has(> [role="menubar"]),
   & > [role="menubar"] {
-    background-color:color-mix(in srgb,var(--cp-side) 46%,transparent)!important;
+    background-color:color-mix(in srgb,var(--cp-side) 36%,transparent)!important;
     box-shadow:inset 0 -1px var(--cp-line);
     backdrop-filter:var(--cp-menu-glass,none);
   }
 }
+html[data-codex-os="darwin"][data-codex-prism-enabled="1"][data-codex-prism-title-style="mist"] #root [data-app-shell-frame] header[data-app-shell-titlebar] {
+  background-color:color-mix(in srgb,var(--cp-side) 30%,transparent)!important;
+  box-shadow:inset 0 -1px var(--cp-line);
+  backdrop-filter:var(--cp-menu-glass,none);
+}
 html[data-codex-prism-title-style="mist"][data-codex-prism-wallpaper="1"]:not([data-codex-prism-perf-mode],[data-codex-prism-win-blur]) {
-  --cp-menu-glass:blur(12px) saturate(1.14);
+  --cp-menu-glass:blur(14px) saturate(1.16);
 }
 html[data-codex-prism-title-style="veil"] #root [data-app-shell-frame] {
   & > [role="menubar"], & > :is(.h-toolbar-sm,[data-app-shell-application-menu-bar]) > [role="menubar"] {
@@ -456,6 +789,16 @@ html[data-codex-prism-title-style="veil"] #root [data-app-shell-frame] {
     &:is(:hover,:focus-within), &:has([aria-expanded="true"]) { opacity:1; }
   }
   & > :is(.h-toolbar-sm,[data-app-shell-application-menu-bar]):hover > [role="menubar"] { opacity:1; }
+}
+html[data-codex-os="darwin"][data-codex-prism-enabled="1"][data-codex-prism-title-style="veil"] #root [data-app-shell-frame] header[data-app-shell-titlebar] {
+  & :is(button,[role="button"],[data-app-shell-tab-row]) {
+    opacity:var(--cp-menu-opacity,.76);
+    transition:var(--cp-menu-transition,none);
+  }
+  &:is(:hover,:focus-within) :is(button,[role="button"],[data-app-shell-tab-row]),
+  & :is(button,[role="button"],[data-app-shell-tab-row]):is(:hover,:focus-visible,[aria-expanded="true"],[data-state="open"]) {
+    opacity:1;
+  }
 }
 @media (prefers-reduced-motion:no-preference) {
   html[data-codex-prism-title-style="veil"]:is([data-codex-prism-motion="smooth"],[data-codex-prism-motion="ultra"]):not([data-codex-prism-reduce-codex-motion]) {

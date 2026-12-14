@@ -1,5 +1,51 @@
 # 更新日志 · Changelog
 
+## [v0.2.2](https://github.com/Rentrer/codex-prism-mac/releases/tag/v0.2.2) · 2026-12-15
+
+面向 **macOS 版 OpenAI Codex Desktop**（`com.openai.codex`）的光学背景、跨极性主题、壁纸清晰度与启动速度全面优化版本。需要 Node.js 22 或更高版本，无需 `npm install`。
+
+### 这次更新了什么
+
+- **macOS 背景与壁纸层深度适配**
+  - 修复 macOS 专属 `.macos-window-backdrop`（`z-index: -1`）盖住 `#codex-prism-wallpaper-layer`（`z-index: -2`）导致壁纸被遮挡的问题。
+  - 清理 macOS `native` 窗口壳层的 `[data-app-shell-page-surface]` 与侧栏 `.app-shell-left-panel::after` 溢出色条；统一 `[data-app-shell-surface-backing]` 与 `[data-app-shell-main-surface]` 的背景与蒙版，消除顶部 46px 标题栏下方断层。
+  - 修复对话页底部偏移容器（`--thread-content-x`）导致的右侧模糊层裁切竖缝。
+  - 为 macOS `header[data-app-shell-titlebar]` 适配通透 / 磨砂 / 沉浸三种沉浸式标题栏样式。
+  - 全局透明化输入框内层 `[data-composer-body]`，确保关闭液态玻璃、轻量模式或窗口失焦时材质一致。
+- **Obsidian Prism 跨极性主题 Token 完整映射**
+  - 补齐 `--theme-variant`、`--gray-0`～`--gray-1000` 以及 Codex 100+ 静态颜色 Token（图标、不透明弹窗/下拉、代码块底色、边框、悬停态、用户气泡与原生壁纸染色变量），彻底解决宿主浅色 + Prism 深色（或反之）时的黑图标与白块问题。
+- **壁纸清晰度、通透默认档与交互改进**
+  - 内置程序化风景在 Retina（`dpr >= 1.5`）屏下升级为 `2560×1440` 并改用 `canvas.toBlob` 后台异步编码；`blur = 0` 时完全关闭模糊滤镜走 1:1 锐利渲染。
+  - 移除壁纸模式下硬编码的上下暗角雾层，默认光学参数调优为清透档（`blur: 0px`、`dim: 8%`、`panelAlpha: 38%`、`bubbleAlpha: 50%`、`convOverlay: 4%`）。
+  - 支持点击已选中的壁纸卡片**再次点击即可取消**。
+  - 新增对话底部地平线呼吸光晕状态机（`conv-aura.js`）与独立冬日落雪画布（`snow-scene.js`）。
+- **启动与打开速度优化**
+  - 守护进程新增 `SIGUSR1` 即时唤醒与窗口加载期 `120ms` 自适应快轮询，稳态采用缓存回环校验，消除 2.5s～5s 的冷启动空等。
+  - 视频壁纸改为每轮批量推送 6 切片（CDP 往返减少 6 倍）；Prism Dock 空闲预渲染，首次打开延迟减半。
+- **macOS 工程化收尾**
+  - 生成并内嵌本仓库独立的 P-256 热更新验签公钥（`src/updates/publisher.pub`）。
+  - 统一 macOS 优先字体栈、快捷字体预设、`⌘C` / `⌥ + ⇧ + P` 提示及中英文文档。
+
+### 附件说明
+
+| 文件 | 用途 |
+| --- | --- |
+| [Codex-Prism-macOS-v0.2.2.zip](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.2.2/Codex-Prism-macOS-v0.2.2.zip) | macOS 完整安装包（含前端、后台与内置极光视频壁纸） |
+| [codex-prism-ui.json](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.2.2/codex-prism-ui.json) | 签名热更新界面包（供 Prism Dock「系统 → 界面热更新」自动验签下载） |
+| [SHA256SUMS.txt](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.2.2/SHA256SUMS.txt) | 完整包与签名界面包的 SHA-256 校验值 |
+
+### English
+
+**v0.2.2** brings full macOS Codex Desktop optical background adaptation, cross-polarity Obsidian Prism theme token mapping, Retina wallpaper clarity, click-again-to-cancel wallpapers, and startup/dock speed optimizations:
+
+- **macOS Background & Shell Fixes**: Hides `.macos-window-backdrop` under wallpapers, clears `.app-shell-left-panel::after` corner seams, unifies `[data-app-shell-surface-backing]` and `[data-app-shell-main-surface]`, counter-offsets `--thread-content-x` on the conversation footer blur strip, maps Clear/Frosted/Focus title styles to macOS `header[data-app-shell-titlebar]`, and keeps `[data-composer-body]` transparent across all modes.
+- **Cross-Polarity Theme Bridge**: Maps `--theme-variant`, `--gray-0..1000`, and 100+ Codex static tokens (icons, opaque popovers/dropdowns, code blocks, borders, hover states, message bubbles, native wallpaper tint tokens) so Dark Prism on Light Codex (and vice versa) renders cleanly.
+- **Clarity & UX**: Renders Retina `2560×1440` built-in scenes asynchronously via `canvas.toBlob`, removes hardcoded dark fog gradients, tunes crisp defaults (`blur: 0px`, `dim: 8%`, `panelAlpha: 38%`, `convOverlay: 4%`), and lets you click an active wallpaper tile again to turn it off.
+- **Speed**: Adds `SIGUSR1` instant daemon wake-up, `120ms` adaptive fast-polling during launch, 6× batched video slice transfer, and idle Prism Dock pre-rendering.
+- **Signed macOS Updates & Docs**: Ships repository-owned P-256 `publisher.pub` and cleans up all Windows documentation/font leftovers.
+
+---
+
 ## [v0.2.1](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.2.1) · 2026-12-14
 
 **正在用 v0.2.0？** 按 **Alt + Shift + P → 系统 → 界面热更新 → 检查更新**，选择 **更新到 v0.2.1** 并确认。看到界面版本 **v0.2.1** 就完成了。无需重装、退出 Codex 或手动下载 JSON。

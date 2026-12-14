@@ -29,12 +29,13 @@ import {
   writeConfig,
   writeRuntimeState,
 } from '../config/store.mjs';
-import { discoverActiveCodexEndpoint, probeCodexPackage } from '../platform/codex-env.mjs';
+import { discoverActiveCodexEndpoint, probeCodexPackage, verifyLoopbackEndpoint } from '../platform/codex-env.mjs';
 import { activeMediaKey, selectWallpaperFile, transferWallpaper } from './wallpaper-media.mjs';
 import { compileRuntimeBundle, UPDATE_ACCESS, UI_INSTANCE } from '../runtime/bundle-compiler.mjs';
 import { createUpdater } from '../updates/service.mjs';
 
 const POLL_MS = 2500;
+const FAST_POLL_MS = 120;
 const CHUNK_CHARS = 200_000;
 
 // Use one read per poll. Excluded windows can share the main page URL.
@@ -98,7 +99,19 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
   let stopping = false;
   const sessions = new Map(); // targetId -> { session, pushedRevision, pushedMediaKey }
   const uploads = new WeakMap();
-  let lastEndpoint = '', lastBundle, lastState = '', stateTime = 0;
+  let lastEndpoint = '', lastPort = 0, lastWsPath = '', lastBundle, lastState = '', stateTime = 0;
+  let fastUntil = 0, pollTimer = null, pollResolve = null;
+  function wakePoll(fastWindowMs = 0) {
+    if (fastWindowMs > 0) fastUntil = Math.max(fastUntil, Date.now() + fastWindowMs);
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+    if (pollResolve) { const done = pollResolve; pollResolve = null; done(); }
+  }
+  function waitPoll(ms) {
+    return new Promise((resolve) => {
+      pollResolve = resolve;
+      pollTimer = setTimeout(() => { pollTimer = null; pollResolve = null; resolve(); }, ms);
+    });
+  }
   function report(state) {
     const value=JSON.stringify(state);
     if(value===lastState && Date.now()-stateTime<60000)return;
@@ -328,6 +341,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
 
   process.on('SIGINT', () => cleanupAndExit('SIGINT'));
   process.on('SIGTERM', () => cleanupAndExit('SIGTERM'));
+  process.on('SIGUSR1', () => wakePoll(8000));
 
   appendLog(`Codex Prism daemon started (pid=${process.pid})`, homeDir);
 
@@ -346,21 +360,28 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
       // Incomplete local upgrade. Leave already mounted windows alone.
       if(!lastBundle){
         report({status:'ui-unavailable',daemonPid:process.pid,attachedWindows:0});
-        await new Promise(r=>setTimeout(r,POLL_MS));
+        await waitPoll(POLL_MS);
         continue;
       }
     }
     let bundleVersion=lastBundle.version;
-    let endpoint = await discoverActiveCodexEndpoint({verifyProcessOwner:false});
-    if(endpoint.reachable && (endpoint.port+endpoint.wsPath!==lastEndpoint || !sessions.size)) {
-      endpoint = await discoverActiveCodexEndpoint({verifyProcessOwner:true});
+    let endpoint = null;
+    if (sessions.size && lastPort) {
+      const fast = await verifyLoopbackEndpoint(lastPort, lastWsPath, { verifyProcessOwner: false, homeDir });
+      if (fast) endpoint = { reachable: true, port: fast.port, wsPath: fast.wsPath, browser: fast.browser, source: 'cached' };
+    }
+    if (!endpoint) {
+      endpoint = await discoverActiveCodexEndpoint({ verifyProcessOwner: true, homeDir });
     }
     const identity=endpoint.reachable?endpoint.port+endpoint.wsPath:'';
     if(identity!==lastEndpoint) {
       for (const entry of sessions.values()) entry.session.close();
       sessions.clear();
       lastEndpoint=identity;
+      lastPort=endpoint.reachable?endpoint.port:0;
+      lastWsPath=endpoint.reachable?endpoint.wsPath:'';
     }
+    let nextPollMs = POLL_MS;
     if (!endpoint.reachable) {
       if(updater.pending)await updater.apply([],activate);
       for (const entry of sessions.values()) entry.session.close();
@@ -385,6 +406,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
         bundleVersion,
         bareCodexRunning,
       });
+      if (Date.now() < fastUntil) nextPollMs = FAST_POLL_MS;
     } else {
       bareCodexRunning = false;
       try {
@@ -440,6 +462,8 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
           bundleVersion=lastBundle.version;
         }
         configRev = nextCfgRev;
+        if (ready.length > 0 && complete) fastUntil = 0;
+        else nextPollMs = FAST_POLL_MS;
         report({
           status: ready.length ? 'ready' : complete ? 'waiting-for-window' : 'ui-unavailable',
           daemonPid: process.pid,
@@ -453,9 +477,10 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
       } catch (err) {
         if(updater.pending)await updater.apply([],activate);
         appendLog(`Target poll error: ${err?.message || err}`, homeDir);
+        if (Date.now() < fastUntil) nextPollMs = FAST_POLL_MS;
       }
     }
 
-    await new Promise((r) => setTimeout(r, POLL_MS));
+    await waitPoll(nextPollMs);
   }
 }

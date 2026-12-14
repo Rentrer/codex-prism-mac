@@ -40,7 +40,7 @@
   & .cp-pass {color:light-dark(#136434,#90e2b4)}
   & .cp-fail {color:light-dark(#a33530,#ff958a)}
   & .cp-status-clock {color:var(--signal);padding-left:9px;border-left:1px solid var(--cp-line);
-    font:500 11.5px/1.15 Consolas,monospace;font-variant-numeric:tabular-nums}
+    font:500 11.5px/1.15 "SF Mono",Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
 }
 @keyframes cp-audio {0%{transform:scaleY(.4)}45%{transform:scaleY(1)}100%{transform:scaleY(.56)}}
 html:has([role="dialog"][aria-modal="true"]:not([hidden])) #codex-prism-task-island {visibility:hidden}

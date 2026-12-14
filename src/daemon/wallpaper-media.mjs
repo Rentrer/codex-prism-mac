@@ -48,11 +48,19 @@ export async function transferWallpaper(session, cfg, homeDir) {
   if (!bytes) return;
   const queue='window.__codexPrismIncomingMedia';
   async function send(data, target) {
+    // Keep each slice 150 KB (multiple of 3) to bound peak renderer decode memory,
+    // while batching 6 slices per .push(...) call to cut CDP round-trips by 6x.
     const chunkBytes=150_000;
-    for(let offset=0;offset<data.length;offset+=chunkBytes) {
-      const chunk=data.toString('base64',offset,offset+chunkBytes);
-      await session.evaluate(target+'.push('+JSON.stringify(chunk)+'); true;');
+    const slicesPerCall=6;
+    const slices=[];
+    for(let offset=0; offset<data.length; offset+=chunkBytes) {
+      slices.push(JSON.stringify(data.toString('base64',offset,offset+chunkBytes)));
+      if(slices.length>=slicesPerCall) {
+        await session.evaluate(`${target}.push(${slices.join(',')}); true;`);
+        slices.length=0;
+      }
     }
+    if(slices.length) await session.evaluate(`${target}.push(${slices.join(',')}); true;`);
   }
   await send(bytes,queue);
   if(file===SPECTRUM.file) {

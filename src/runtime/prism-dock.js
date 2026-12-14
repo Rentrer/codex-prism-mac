@@ -4,7 +4,7 @@ function mountPrismDock() {
   const host = el('div');
   host.id = 'codex-prism-dock-host';
   const shadow = host.attachShadow({mode:'open'});
-  let open = false, activeTab = 'appearance', previous, titlebar;
+  let open = false, activeTab = 'appearance', previous, titlebar, endSlot;
   let importing = false, updateTimer;
   let toastTimer, busyTimer, confirmNode, dragging, lastRender, lastWidth, positionId;
   const views = {appearance:appearanceView,wallpaper:wallpaperView,motion:motionView,mascot:mascotView,system:systemView};
@@ -45,28 +45,75 @@ function mountPrismDock() {
     },
   };
   const observer = new ResizeObserver(schedulePosition);
+  const barWatch = new MutationObserver(schedulePosition);
+  function topRightClusterLeft(bars, top, height) {
+    const seen = new Set();
+    const rects = [];
+    const containers = [...bars, ...doc.querySelectorAll('[data-app-shell-header-slot="end"], [data-app-shell-floating-page-actions]')];
+    const minX = Math.max(300, innerWidth * 0.4);
+    for (const root of containers) {
+      if (!root?.isConnected) continue;
+      for (const el of root.querySelectorAll('button, [role="button"], a')) {
+        if (seen.has(el) || host.contains(el)) continue;
+        seen.add(el);
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0 || r.bottom <= top + 2 || r.top >= top + height - 2 || r.left < minX) continue;
+        rects.push(r);
+      }
+    }
+    if (!rects.length) return null;
+    rects.sort((a, b) => b.right - a.right);
+    if (innerWidth - rects[0].right > 96) return null;
+    let left = rects[0].left;
+    for (let i = 1; i < rects.length; i++) {
+      if (left - rects[i].right > 44) break;
+      left = Math.min(left, rects[i].left);
+    }
+    return left;
+  }
   function syncPosition() {
     positionId=0;
     if (disposed) return;
     const wco=navigator.windowControlsOverlay;
     const cap=wco?.visible ? wco.getTitlebarAreaRect() : null;
-    const bar=doc.querySelector('header[data-app-shell-titlebar="true"]');
-    if (bar!==titlebar) {
+    const bars=[...doc.querySelectorAll('header[data-app-shell-titlebar="true"], header')].filter(el=>{
+      const r=el.getBoundingClientRect();
+      return r.width>120 && r.height>=24 && r.height<=80 && r.top>=-2 && r.top<20;
+    });
+    const bar=bars.find(el=>el.getAttribute('data-app-shell-titlebar')==='true') || bars[0] || doc.querySelector('header[data-app-shell-titlebar="true"]');
+    const slot=bar?.querySelector('[data-app-shell-header-slot="end"]') || null;
+    if (bar!==titlebar || slot!==endSlot) {
       titlebar?.removeAttribute('data-codex-prism-titlebar-anchor');
       titlebar?.removeAttribute('data-cp-fixed-title');
       observer.disconnect();
+      barWatch.disconnect();
       titlebar=bar;
-      if (bar) observer.observe(bar);
+      endSlot=slot;
+      if (bar) {
+        observer.observe(bar);
+        for (const h of bars) {
+          barWatch.observe(h, { childList:true, subtree:true, attributes:true, attributeFilter:['hidden','class','style','aria-hidden'] });
+        }
+      }
+      if (slot) observer.observe(slot);
     }
     const r=bar?.getBoundingClientRect();
     const safe=r && r.top>=0 && r.top<16 && r.height>0 && r.height<=80;
     const overlay=cap?.width>0 && cap.height>0;
-    if (bar) setAttr(bar,'data-codex-prism-titlebar-anchor',!overlay && safe ? '' : null);
+    if (bar) setAttr(bar,'data-codex-prism-titlebar-anchor',!isMac && !overlay && safe ? '' : null);
     const safeRight=parseFloat(getComputedStyle(bar || de).getPropertyValue('--spacing-token-safe-header-right'));
-    const right=overlay ? innerWidth-cap.right :
-      Number.isFinite(safeRight) && safeRight>0 ? safeRight : (isMac ? 4 : 138);
     const top=overlay ? cap.top : safe ? r.top : 0;
     const height=Math.min(48,Math.max(24,overlay ? cap.height : safe ? r.height : 36));
+    let right;
+    if (overlay) {
+      right=innerWidth-cap.right;
+    } else if (isMac) {
+      const clusterLeft=topRightClusterLeft(bars, top, height);
+      const maxRight=Math.max(8, innerWidth - 360);
+      right=clusterLeft !== null ? Math.min(maxRight, innerWidth - clusterLeft + 8) : 8;
+    } else {
+      right=Number.isFinite(safeRight) && safeRight>0 ? safeRight : 138;
+    }
     host.style.right=Math.max(0,Math.round(right))+'px';
     host.style.top=Math.round(top)+'px';
     host.style.height=Math.round(height)+'px';
@@ -107,7 +154,7 @@ function mountPrismDock() {
     mascot.avoidDock();
     if (open) {
       previous=doc.activeElement===host ? null : doc.activeElement;
-      render(true);
+      render(false);
       panel.focus({preventScroll:true});
     } else {
       dismiss();
@@ -176,8 +223,8 @@ function mountPrismDock() {
     if (changed && moving()) main.animate([{opacity:.3,translate:'0 5px'},{opacity:1,translate:'0 0'}],
       {duration:200,easing:'cubic-bezier(.2,.8,.25,1)'});
   }
-  function render(force=false) {
-    if (!open || disposed) return;
+  function render(force=false, preload=false) {
+    if ((!open && !preload) || disposed) return;
     if (config.hiddenTabs.includes(activeTab)) activeTab='system';
     const current=JSON.stringify([activeTab,config,mode(),de.lang,motion(),ui.busy,ui.filter]);
     if (!force && current===lastRender) return;
@@ -233,7 +280,7 @@ function mountPrismDock() {
     rail.setAttribute('aria-label',text('设置分类','Settings tabs'));
     setAttr(opener,'aria-expanded',open);
     if (!dragging) width(config.dockWidth);
-    if (!titlebar?.isConnected) schedulePosition();
+    if (isMac || !titlebar?.isConnected) schedulePosition();
     render();
   }
   function mediaError(reason) {
@@ -296,8 +343,11 @@ function mountPrismDock() {
     if (open && activeTab==='mascot') main.querySelector('.bond')?.replaceWith(bondPanel());
   });
   syncPosition();
+  const warmTimer = win.requestIdleCallback
+    ? win.requestIdleCallback(() => { if (!disposed && !open) render(false, true); }, { timeout: 600 })
+    : setTimeout(() => { if (!disposed && !open) render(false, true); }, 180);
   return {
-    apply, updateState, toast, offline:()=>mediaError('offline'),mediaError,
+    apply, reposition: schedulePosition, updateState, toast, offline:()=>mediaError('offline'),mediaError,
     synced(media) {
       if (media && ui.busy) {
         clearTimeout(busyTimer);ui.busy=false;
@@ -311,8 +361,9 @@ function mountPrismDock() {
       if (media || activeTab==='wallpaper') render(true);
     },
     destroy() {
+      if (win.cancelIdleCallback) win.cancelIdleCallback(warmTimer); else clearTimeout(warmTimer);
       clearTimeout(updateTimer); clearTimeout(busyTimer); clearTimeout(toastTimer); cancelAnimationFrame(positionId);
-      observer.disconnect(); titlebar?.removeAttribute('data-codex-prism-titlebar-anchor');
+      observer.disconnect(); barWatch.disconnect(); titlebar?.removeAttribute('data-codex-prism-titlebar-anchor');
       titlebar?.removeAttribute('data-cp-fixed-title');
       host.remove();
     },

@@ -12,6 +12,8 @@
   function mountWallpaperEngine({ doc = document, win = window } = {}) {
     let layer = null;
     let mediaEl = null;
+    let outgoingEl = null;
+    let fadeTimer = 0;
     let dimEl = null;
     let objectUrl = null;
     let spectrumTracks = null, reading = false;
@@ -77,8 +79,18 @@
       stream = null;
     }
 
+    function clearOutgoing() {
+      clearTimeout(fadeTimer); fadeTimer = 0;
+      if (outgoingEl) {
+        try { outgoingEl.pause?.(); } catch {}
+        outgoingEl.remove();
+        outgoingEl = null;
+      }
+    }
+
     function removeLayer() {
       stopStream();
+      clearOutgoing();
       if (mediaEl) {
         try { if (typeof mediaEl.pause === 'function') mediaEl.pause(); } catch {}
         mediaEl.remove();
@@ -106,11 +118,12 @@
       pauseOnBlur = wp.pauseOnBlur !== false;
       const rootEl = doc.documentElement;
 
-      rootEl.style.setProperty('--codex-prism-dim', String((Number(wp.dim ?? 28)) / 100));
-      rootEl.style.setProperty('--codex-prism-blur', `${Number(wp.blur ?? 3)}px`);
-      rootEl.style.setProperty('--codex-prism-panel-alpha', String((Number(wp.panelAlpha ?? 56)) / 100));
-      rootEl.style.setProperty('--codex-prism-bubble-alpha', String((Number(wp.bubbleAlpha ?? 54)) / 100));
-      rootEl.style.setProperty('--codex-prism-conv-overlay', String((Number(wp.convOverlay ?? 18)) / 100));
+      const blurPx = Math.max(0, Number(wp.blur ?? 0));
+      rootEl.style.setProperty('--codex-prism-dim', String((Number(wp.dim ?? 8)) / 100));
+      rootEl.style.setProperty('--codex-prism-blur', `${blurPx}px`);
+      rootEl.style.setProperty('--codex-prism-panel-alpha', String((Number(wp.panelAlpha ?? 38)) / 100));
+      rootEl.style.setProperty('--codex-prism-bubble-alpha', String((Number(wp.bubbleAlpha ?? 50)) / 100));
+      rootEl.style.setProperty('--codex-prism-conv-overlay', String((Number(wp.convOverlay ?? 4)) / 100));
       rootEl.style.setProperty('--codex-prism-fit', wp.fit === 'contain' ? 'contain' : 'cover');
       rootEl.style.setProperty('--codex-prism-pos', wp.position || 'center');
 
@@ -119,7 +132,10 @@
       const spectrum = !useScene && wp.file === catalogs.spectrum.file;
       const showPoster = spectrum && !ready && catalogs.videoPreview;
       activeEnabled = Boolean(cfg.enabled && wp.enabled && (useScene || ready || showPoster));
-      rootEl.setAttribute('data-codex-prism-wallpaper', activeEnabled ? '1' : '0');
+      const wantTag = !useScene && ready && currentKind === 'video' ? 'VIDEO' : 'IMG';
+      setAttr(rootEl, 'data-codex-prism-wallpaper', activeEnabled ? '1' : '0');
+      setAttr(rootEl, 'data-codex-prism-wp-blur', activeEnabled && blurPx > 0 ? '1' : null);
+      setAttr(rootEl, 'data-codex-prism-wp-video', activeEnabled && wantTag === 'VIDEO' ? '1' : null);
 
       if (!activeEnabled) {
         removeLayer();
@@ -128,27 +144,45 @@
 
       const hostLayer = ensureLayer();
       if (!hostLayer) return;
-      const wantTag = !useScene && ready && currentKind === 'video' ? 'VIDEO' : 'IMG';
-      if (!mediaEl || mediaEl.tagName !== wantTag) {
-        stopStream();
-        mediaEl?.pause?.();
-        mediaEl?.remove();
-        mediaEl = doc.createElement(wantTag === 'VIDEO' ? 'video' : 'img');
-        mediaEl.className = 'cp-wp-media';
-        mediaEl.alt = '';
-        if (wantTag === 'VIDEO') {
-          mediaEl.muted = true;
-          mediaEl.loop = true;
-          // Playback is controlled by syncVideoPlayback, including while the window is hidden.
-          mediaEl.preload = 'auto';
-          mediaEl.playsInline = true;
-        }
-        hostLayer.insertBefore(mediaEl, dimEl || null);
-      }
       const key = wp.scene || wp.file;
       const mediaSrc = showPoster || objectUrl;
-      if (mediaEl.dataset.source !== key || (!useScene && mediaEl.src !== (stream?.url || mediaSrc))) {
+      const sourceChanged = !mediaEl || mediaEl.tagName !== wantTag ||
+        mediaEl.dataset.source !== key || (!useScene && mediaEl.src !== (stream?.url || mediaSrc));
+
+      if (sourceChanged) {
+        const nextSrc = useScene
+          ? sceneImageAsync(wp.scene, url => {
+              if (destroyed || !mediaEl || mediaEl.dataset.source !== key || mediaEl.src === url) return;
+              mediaEl.src = url;
+              colors?.apply(mediaEl);
+            })
+          : stream?.url || mediaSrc;
+        const canCrossfade = moving() && !cfg.performanceMode && mediaEl && mediaEl.tagName === 'IMG' && wantTag === 'IMG' && mediaEl.complete && mediaEl.naturalWidth > 0;
+        clearOutgoing();
         stopStream();
+        if (canCrossfade) {
+          outgoingEl = mediaEl;
+          outgoingEl.className = 'cp-wp-outgoing';
+          outgoingEl.removeAttribute('data-source');
+          mediaEl = null;
+        } else if (mediaEl && mediaEl.tagName !== wantTag) {
+          mediaEl.pause?.();
+          mediaEl.remove();
+          mediaEl = null;
+        }
+        if (!mediaEl) {
+          mediaEl = doc.createElement(wantTag === 'VIDEO' ? 'video' : 'img');
+          mediaEl.className = 'cp-wp-media';
+          mediaEl.alt = '';
+          if (wantTag === 'VIDEO') {
+            mediaEl.muted = true;
+            mediaEl.loop = true;
+            // Playback is controlled by syncVideoPlayback, including while the window is hidden.
+            mediaEl.preload = 'auto';
+            mediaEl.playsInline = true;
+          }
+          hostLayer.insertBefore(mediaEl, dimEl || null);
+        }
         mediaEl.dataset.source = key;
         if (wantTag === 'VIDEO') {
           if (spectrum && catalogs.videoPreview) mediaEl.poster = catalogs.videoPreview;
@@ -161,7 +195,27 @@
             applyAll(false);
           });
         }
-        mediaEl.src = useScene ? sceneImage(wp.scene, true) : stream?.url || mediaSrc;
+        const finalSrc = useScene ? nextSrc : stream?.url || mediaSrc;
+        if (canCrossfade) {
+          const incoming = mediaEl;
+          incoming.style.opacity = '0';
+          const reveal = () => {
+            if (destroyed || incoming !== mediaEl) return;
+            requestAnimationFrame(() => {
+              if (destroyed || incoming !== mediaEl) return;
+              incoming.style.opacity = '';
+              fadeTimer = setTimeout(clearOutgoing, 280);
+            });
+          };
+          incoming.src = finalSrc;
+          if (incoming.complete && incoming.naturalWidth > 0) reveal();
+          else {
+            incoming.addEventListener('load', reveal, { once: true });
+            incoming.addEventListener('error', clearOutgoing, { once: true });
+          }
+        } else {
+          mediaEl.src = finalSrc;
+        }
       }
       syncVideoPlayback();
     }
@@ -290,10 +344,12 @@
         try { fn(); } catch {}
       }
       removeLayer();
-      sceneCache.clear();
+      clearSceneCache();
       revokeUrl();
       const rootEl = doc.documentElement;
       rootEl.removeAttribute('data-codex-prism-wallpaper');
+      rootEl.removeAttribute('data-codex-prism-wp-blur');
+      rootEl.removeAttribute('data-codex-prism-wp-video');
       for (const prop of Array.from(rootEl.style)) {
         if (prop.startsWith('--codex-prism-')) rootEl.style.removeProperty(prop);
       }

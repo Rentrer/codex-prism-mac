@@ -9,16 +9,50 @@ function petLineup(pet) {
 }
 function mountMascotCompanion() {
   let stage, anchor, rig, sleepOnIdle, habitat, lastType = 0;
+  let snowScene, snowAnchor, snowBox;
   let previewTimer, preview, live='idle', station='';
   const species = { cat: 'k', clawd: 'c', whale: 'w', dragon: 'd' };
   const camps = { cat: 'gemini', clawd: 'claude', whale: 'deepseek', dragon: 'gpt' };
-  function release() {
+  function clearStageParent(node) {
+    if (node && node !== anchor && node !== snowAnchor) node.removeAttribute('data-cp-stage-parent');
+  }
+  function releasePet() {
     clearTimeout(previewTimer);
     preview=null; live='idle';station='';
     rig?.dispose();
     stage?.remove();
-    anchor?.removeAttribute('data-cp-stage-parent');
+    const prev = anchor;
     stage = anchor = rig = habitat = null;
+    clearStageParent(prev);
+  }
+  function releaseSnow() {
+    snowScene?.destroy();
+    const prev = snowAnchor;
+    snowScene = snowAnchor = snowBox = null;
+    clearStageParent(prev);
+  }
+  function release() {
+    releasePet();
+    releaseSnow();
+  }
+  function snowPaused() {
+    const hold = idle && !preview && live === 'idle' && !station;
+    return doc.hidden || (config.blurSaver && !doc.hasFocus()) || hold;
+  }
+  function syncSnow(composer) {
+    const target = composer?.parentElement;
+    if (!config.enabled || !config.mascot.snow || !target) return releaseSnow();
+    if (snowAnchor !== target || snowBox !== composer || !snowScene?.canvas?.isConnected) {
+      releaseSnow();
+      snowAnchor = target;
+      snowBox = composer;
+      if (getComputedStyle(snowAnchor).position === 'static') snowAnchor.setAttribute('data-cp-stage-parent', '');
+      snowScene = snowSceneCore.createSnowScene(snowAnchor, composer, {
+        win, doc, moving: moving(), dark: mode() === 'dark', paused: snowPaused(),
+      });
+    } else {
+      snowScene.update({ moving: moving(), dark: mode() === 'dark', paused: snowPaused() });
+    }
   }
   function avoidDock() {
     if (!stage) return 0;
@@ -35,7 +69,7 @@ function mountMascotCompanion() {
   function react(phase, demo=false) {
     const before=stage.dataset.task;
     stage.dataset.task=phase;
-    if (phase==='working' && !demo && before==='idle') notify('send');
+    if (phase==='working' && !demo && before==='idle') { notify('send'); snowScene?.onBurst(); }
     if (phase==='done') notify('task-finish',{preview:demo});
     if (phase==='error') notify('task-error');
     if (phase==='stopped') notify('task-stop');
@@ -60,6 +94,7 @@ function mountMascotCompanion() {
   let idle=false;
   function rest(value) {
     idle=value;
+    snowScene?.setPaused(snowPaused());
     if (!stage || !rig) return;
     const hold=idle && !preview && live==='idle' && !station;
     if (stage.hasAttribute('data-cp-resting')===hold) return;
@@ -69,9 +104,10 @@ function mountMascotCompanion() {
   function apply(composer, task, activity, demo=false) {
     const pet = config.mascot;
     const target = composer?.parentElement;
-    if (!config.enabled || !pet.enabled || !target) return release();
+    syncSnow(composer);
+    if (!config.enabled || !pet.enabled || !target) return releasePet();
     if (anchor !== target || sleepOnIdle !== pet.sleepOnIdle || !stage?.isConnected) {
-      release();
+      releasePet();
       anchor = target;
       sleepOnIdle = pet.sleepOnIdle;
       stage = doc.createElement('div');
@@ -92,7 +128,6 @@ function mountMascotCompanion() {
     const roster = { minis:pet.minis };
     for(const kind of lineup)roster[species[kind]]=1;
     const snow=pet.snow && moving();
-    if(!snow && stage.hasAttribute('data-snow'))stage.querySelectorAll('.cp-flake').forEach(dot=>dot.remove());
     setAttr(stage,'data-snow',snow?'1':null);
     const state = {
       mascot: mascotRig.encodeMascotSpec(roster), camp: camps[lineup[0]],
@@ -115,34 +150,29 @@ function mountMascotCompanion() {
     if (moving()) rig?.notify(event, data);
   }
   function type(ev) {
-    if (!rig || !moving() || ev.isComposing || !ev.target.matches?.(editorSel) || ev.target.parentElement?.closest(composerSel)?.parentElement !== anchor) return;
+    const activeAnchor = anchor || snowAnchor;
+    if ((!rig && !snowScene) || !moving() || ev.isComposing || !ev.target.matches?.(editorSel) || ev.target.parentElement?.closest(composerSel)?.parentElement !== activeAnchor) return;
     const now = performance.now();
     const mark = ev.data?.slice(-1);
     const punctuation = /^[?？!！]$/.test(mark || '');
     if (now - lastType < (config.inputPriority ? 108 : 54) && !punctuation) return;
     lastType = now;
-    rig.onUserType(punctuation ? mark : '');
-    if (stage.hasAttribute('data-snow') && stage.childElementCount < 26) {
+    rig?.onUserType(punctuation ? mark : '');
+    if (snowScene && snowAnchor) {
       const rect = doc.getSelection()?.rangeCount && doc.getSelection().getRangeAt(0).getBoundingClientRect();
-      const x = rect?.left ? rect.left - anchor.getBoundingClientRect().left : 30;
-      const right=stage.clientWidth-10;
-      for (let i = 0; i < 3; i++) {
-        const dot = doc.createElement('i');
-        dot.className = 'cp-flake';
-        dot.style.left = Math.max(10, Math.min(right, x + Math.random()*34-17)) + 'px';
-        dot.style.setProperty('--drift', Math.round(Math.random()*32-16) + 'px');
-        dot.setAttribute('aria-hidden','true');
-        stage.append(dot);
-        const anim = dot.animate([
-          { translate: '0 -42px', opacity: 0 }, { opacity: 1, offset: .3 },
-          { translate: dot.style.getPropertyValue('--drift') + ' 2px', opacity: 0 }
-        ], { duration: 460 + Math.random()*450, easing: 'ease-in' });
-        anim.oncancel = anim.onfinish = () => dot.remove();
-      }
+      const x = rect?.left ? rect.left - snowAnchor.getBoundingClientRect().left : NaN;
+      snowScene.onType(x, punctuation);
     }
   }
   listen(doc, 'input', type, { capture:true });
   listen(doc, 'compositionend', type, { capture:true });
+  listen(doc, 'pointermove', ev => { if (snowScene) snowScene.onPointer(ev.clientX, ev.clientY); }, { passive:true });
+  listen(doc, 'keydown', ev => {
+    if (!rig && snowScene && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && snowBox?.contains(ev.target)) snowScene.onBurst();
+  }, { capture:true });
+  for (const [t, ev] of [[doc, 'visibilitychange'], [win, 'blur'], [win, 'focus']]) {
+    listen(t, ev, () => snowScene?.setPaused(snowPaused()));
+  }
   listen(doc, 'click', ev => {
     if (ev.target.closest?.('[data-markdown-copy]')) notify('code-copied');
     if (ev.target.closest?.('[data-model-picker-list] [role="menuitemradio"]:not([aria-checked="true"])')) notify('model-shift');

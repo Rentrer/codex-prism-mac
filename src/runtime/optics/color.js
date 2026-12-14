@@ -95,8 +95,7 @@ function mountWallpaperColors() {
     cleanup?.();
     cleanup=source=pixels=null;
     url='';
-    commit(null);
-    if (!next) return;
+    if (!next) { commit(null); return; }
     source=next; url=next.src;
     const ready=next.tagName==='VIDEO'?'loadeddata':'load';
     next.addEventListener(ready,sample,{once:true});

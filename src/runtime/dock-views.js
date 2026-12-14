@@ -477,10 +477,16 @@ function mascotView(ui) {
   ];
 }
 function supportCard(ui) {
-  const repo = 'https://github.com/XiGuaOhh/codex-prism';
+  const repo = 'https://github.com/Rentrer/codex-prism-mac';
+  const codexUpstream = 'https://github.com/XiGuaOhh/codex-prism';
+  const prismUpstream = 'https://github.com/RMvdesi/obsidian-prism';
   const star = el('a','chip project-star',icon('star',15),'GitHub Star');
   Object.assign(star, { href:repo, target:'_blank', rel:'noopener noreferrer', title:repo });
   star.dataset.focus='project-star';
+  const codexLink = el('a','chip project-star',icon('star',15),text('致谢 Codex Prism','Codex Prism'));
+  Object.assign(codexLink, { href:codexUpstream, target:'_blank', rel:'noopener noreferrer', title:codexUpstream });
+  const prismLink = el('a','chip project-star',icon('star',15),text('致谢 Obsidian Prism','Obsidian Prism'));
+  Object.assign(prismLink, { href:prismUpstream, target:'_blank', rel:'noopener noreferrer', title:prismUpstream });
   const copy = action('copy',text('复制仓库链接','Copy repository link'),async()=>{
     try {
       await navigator.clipboard.writeText(repo);
@@ -491,45 +497,8 @@ function supportCard(ui) {
   });
   const address = el('code','source',repo);
   address.hidden=true;
-  const actions = el('div','project-actions',star);
-  const group = card(heading(text('支持项目','Support Codex Prism'),copy),actions,address);
-  const codes = catalogs.support || {};
-  const methods = [['wechat',text('微信赞赏','WeChat')],['alipay',text('支付宝','Alipay')]]
-    .filter(([id])=>codes[id]);
-  if (!methods.length) return group;
-
-  const qr = el('img');
-  qr.draggable=false;
-  const hint = note('');
-  hint.setAttribute('role','status');
-  const panel = el('div','support-panel');
-  panel.id='prism-support';
-  panel.hidden=true;
-  const picker = segments(text('赞助方式','Payment method'),methods,methods[0][0],selectMethod,'wide');
-  function selectMethod(id) {
-    methods.forEach(([key],i)=>pressed(picker.children[i],id===key));
-    const wechat = id==='wechat';
-    qr.alt=wechat ? text('微信赞赏码','WeChat reward code') : text('支付宝收款码','Alipay payment code');
-    hint.textContent=wechat ? text('用微信扫一扫，蟹蟹喵！','Scan with WeChat. Thank you!') :
-      text('用支付宝扫一扫，蟹蟹喵！','Scan with Alipay. Thank you!');
-    qr.dataset.method=id;
-    qr.src=codes[id];
-  }
-  panel.append(picker,el('div','support-paper',el('div','support-code',qr)),hint);
-  const label=text('赞助','Sponsor');
-  const sponsor=button('chip project-sponsor',label,()=>{
-    panel.hidden=!panel.hidden;
-    setAttr(sponsor,'aria-expanded',!panel.hidden);
-    if (panel.hidden) qr.removeAttribute('src');
-    else {
-      selectMethod(methods[0][0]);
-      group.scrollIntoView({block:'nearest',container:'nearest'});
-    }
-  },icon('heart',15),label);
-  setAttr(sponsor,'aria-controls',panel.id);
-  setAttr(sponsor,'aria-expanded',false);
-  actions.append(sponsor);
-  group.append(panel);
+  const actions = el('div','project-actions',star,codexLink,prismLink);
+  const group = card(heading(text('支持与致谢','Support & credits'),copy),actions,address);
   return group;
 }
 function updateCard(ui) {
@@ -589,10 +558,11 @@ function systemView(ui) {
     card(heading(text('显示页签','Visible tabs')),...tabInfo().slice(0,-1).map(([id,label])=>line(label,toggle(label,!config.hiddenTabs.includes(id),v=>ui.hide(id,!v)))),
       note(text('右键点击右侧页签也可以隐藏。','Right-click a tab to hide it.'))),
     card(heading(text('快捷键','Keyboard'),icon('keyboard')),
-      line(text('开关面板','Toggle dock'),el('kbd','','Alt + Shift + P')),
+      line(text('开关面板','Toggle dock'),el('kbd','',/Mac|iPhone|iPad/i.test(navigator.platform||navigator.userAgent)?'⌥ + ⇧ + P':'Alt + Shift + P')),
       line(text('切换页签','Switch tab'),el('kbd','','1 – 5')),line(text('收起面板','Close'),el('kbd','','Esc'))),
-    card(heading('Codex Prism',el('span','metric','GPL-3.0')),
-      note(text('非官方移植，原作来自 RMvdesi / Obsidian Prism。','Unofficial port of Obsidian Prism by RMvdesi.')),
+    card(heading('Codex Prism (macOS)',el('span','metric','GPL-3.0')),
+      note(text('非官方 macOS 移植版，基于 XiGuaOhh / Codex Prism 与 RMvdesi / Obsidian Prism。','Unofficial macOS port based on XiGuaOhh/codex-prism & RMvdesi/obsidian-prism.')),
+      el('code','source','github.com/XiGuaOhh/codex-prism'),
       el('code','source','github.com/RMvdesi/obsidian-prism'),
       note('0DNANCY · AG Pulse · LLYSH-HANNARI · yiheng8023 · chimney'),
       el('code','source',VERSION)),

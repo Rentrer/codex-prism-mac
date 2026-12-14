@@ -33,8 +33,8 @@ export const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 
 export const FONT_PRESETS = Object.freeze({
-  ui: Object.freeze(['default', 'Segoe UI Variable Text', 'Inter', 'PingFang SC', 'Microsoft YaHei UI', 'system-ui']),
-  code: Object.freeze(['default', 'Cascadia Code', 'JetBrains Mono', 'Fira Code', 'Consolas', 'monospace']),
+  ui: Object.freeze(['default', '-apple-system', 'SF Pro Text', 'PingFang SC', 'Inter', 'Helvetica Neue', 'system-ui']),
+  code: Object.freeze(['default', 'SF Mono', 'JetBrains Mono', 'Fira Code', 'Menlo', 'Monaco', 'monospace']),
 });
 
 export function createDefaultConfig() {

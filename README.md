@@ -1,31 +1,31 @@
 <div align="center">
 
-# Codex Prism
+# Codex Prism (macOS)
 
-**Optical UI, Prism Dock, Static/Video Wallpaper Studio & Pixel Companions for OpenAI Codex Desktop**
+**Optical UI, Prism Dock, Static/Video Wallpaper Studio & Pixel Companions for OpenAI Codex Desktop on macOS**
 
 **English (Current)** | [简体中文](./README.zh-CN.md)
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-2563eb?style=flat-square)](./LICENSE)
 [![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D%2022.0.0-16a34a?style=flat-square)](https://nodejs.org/)
-[![Platform: Windows](https://img.shields.io/badge/Platform-Windows%20MSIX-1e293b?style=flat-square)](#)
+[![Platform: macOS](https://img.shields.io/badge/Platform-macOS-1e293b?style=flat-square)](#)
 
 </div>
 
 > **Non-Affiliation, Attribution & License Notice**
 >
-> - **Codex Prism is an independent, unofficial open-source port** of [**Obsidian Prism**](https://github.com/RMvdesi/obsidian-prism) by [**RMvdesi**](https://github.com/RMvdesi) adapted for **OpenAI Codex Desktop** (Windows MSIX). It is **not affiliated with, endorsed by, or sponsored by OpenAI LLC or RMvdesi**.
+> - **Codex Prism (macOS) (`codex-prism-mac`) is an independent, unofficial macOS port** of [**Codex Prism**](https://github.com/XiGuaOhh/codex-prism) (`v0.2.1`) by [**XiGuaOhh**](https://github.com/XiGuaOhh), which itself is a port of [**Obsidian Prism**](https://github.com/RMvdesi/obsidian-prism) by [**RMvdesi**](https://github.com/RMvdesi). It is **not affiliated with, endorsed by, or sponsored by OpenAI LLC, XiGuaOhh, or RMvdesi**.
 > - Licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)**. Full upstream attributions and derivative modification notices are preserved in [`LICENSE`](./LICENSE), [`NOTICE`](./NOTICE), and [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
 
 ---
 
-## Get v0.2.1
+## Credits & macOS Port Highlights
 
-[Windows download](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.2.1/Codex-Prism-v0.2.1-Windows.zip) · [Release notes, upgrade and rollback](./CHANGELOG.md) · [GitHub Release](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.2.1)
+Built on top of [**XiGuaOhh/codex-prism**](https://github.com/XiGuaOhh/codex-prism) (`v0.2.1`) and [**RMvdesi/obsidian-prism**](https://github.com/RMvdesi/obsidian-prism):
 
-**On v0.2.0**, press **Alt + Shift + P → System → Live UI updates → Check for updates**. Choose **Install v0.2.1** and confirm. The UI updates to v0.2.1 while the installed service stays at v0.2.0. The same card offers one offline rollback.
-
-**New installations or older versions without Live UI updates** need the complete ZIP. Extract it into a permanent folder and run `npm.cmd run install:codex` next to `package.json`. Keep your settings and wallpaper library. See the [upgrade guide](./CHANGELOG.md) for clean Git checkouts.
+- Auto-discovers macOS `ChatGPT.app` / `Codex.app` (`com.openai.codex`) and verifies loopback CDP port ownership via `lsof` + `ps`.
+- Installs a native Spotlight-searchable `~/Applications/Codex (Prism).app` launcher and a user-level `LaunchAgent` (`com.codex-prism.daemon`), with graceful restart confirmation when Codex is already running without a debug port.
+- Adapts titlebar trigger placement for macOS window controls, `⌥ + ⇧ + P` shortcut hints, macOS font presets, and system symlink safety (`/var`, `/tmp`, `/etc`).
 
 ## Use native colors without installing Prism
 
@@ -128,47 +128,35 @@ The alternate Spectrum rendition adds about 8.2 MB. Both encodings transfer to t
 
 The standard mode avoids restarting the horizon or rescanning the shell when typing or swapping the send button. While the transcript scrolls, Prism holds the glow and particles in place and pauses glass refraction. Tint, opacity and base blur stay the same. Refraction resumes when scrolling stops. The model list opens at its final height and fades in together. Context usage wraps to fit narrow windows and larger fonts.
 
-## Quick Start (Windows, Node.js >= 22)
+## Quick Start (macOS, Node.js >= 22)
 
-Installation and normal use require no third-party `npm` dependencies. If you have the source archive, extract it, open PowerShell in the `codex-prism` folder containing `package.json`, and start at step 1.
+Installation and normal use require no third-party `npm` dependencies. Supports OpenAI's official macOS `ChatGPT.app` / `Codex.app` (`com.openai.codex`) without touching `.app` bundles, `app.asar`, or code signatures.
 
-```powershell
-# Only run the next two lines when installing from the remote repository
-git clone https://github.com/XiGuaOhh/codex-prism.git
-cd codex-prism
+```bash
+git clone https://github.com/Rentrer/codex-prism-mac.git
+cd codex-prism-mac
 
-# 1. Install shortcuts, register silent logon daemon, and attach to Codex
+# 1. Install ~/Applications/Codex (Prism).app, register LaunchAgent daemon, and attach
 npm run install:codex
 
-# 2. Inspect installation & runtime status
+# 2. Launch ChatGPT / Codex with a local loopback CDP port (use --restart if already running normally)
+npm run launch -- --restart
+
+# 3. Inspect installation, daemon status, and live DOM compatibility
 npm run status
 npm run doctor
-
-# 3. Read-only DOM contract probe against live Codex window
 npm run probe
 ```
 
 ### Shortcuts & Usage
-- Press **`Alt + Shift + P`** (or click the Prism icon in the title bar) to toggle **Prism Dock**.
-- Launch Codex from Start Menu **`Codex (Prism)`** (or run `npm run launch`) so the local loopback debugging port is enabled on startup.
-- If a Codex Store update relaunches the window without the local port, finish your current work, quit Codex from the tray, and reopen via **`Codex (Prism)`** — the daemon automatically re-attaches without losing any theme config or wallpapers.
-
-### Live UI updates
-
-The signed v0.2.1 release works with the v0.2.0 service. Let the Dock download and verify the UI package.
-
-1. Open **Alt + Shift + P → System → Live UI updates**. Choose **Check for updates** to request the latest [stable GitHub release](https://github.com/XiGuaOhh/codex-prism/releases). There are no automatic checks.
-2. Review the version and size, then confirm. The daemon downloads the UI package and validates the publisher signature, version and file list. It switches connected main and detached chat windows without closing Codex. Wallpapers can briefly reload. Finish any wallpaper import first.
-3. Prism saves the change only after all participating windows pass health checks. Use **Restore** for one offline rollback. If switching fails, Prism attempts to restore affected windows. For a broken dock, run `npm run update:reset` from the installation folder. This moves the cache to a backup and restores the bundled UI, restarting the Prism daemon only if it was running. Preferences and the wallpaper library are preserved.
-
-The signed cache lives in `%USERPROFILE%\.codex-prism\ui-update.json`. It is verified again at startup and ignored on a new base version. A signature verifies origin. The signed UI still runs code inside the client window. Install only trusted releases. Live updates cover compatible Prism UI scripts and styles. Updates that require a new service, file format, asset or launcher still need a full installation. See the [maintainer guide](./UPDATES.md).
-
-On the v0.2.0 service the new Dot, title bar, team and clothing preferences use a dedicated window storage key, `codex-prism:view-v1`. If storage is unavailable, these choices only apply to the current window. They migrate into the regular settings file on the first settings save after a full v0.2.1 installation.
+- Press **`⌥ + ⇧ + P`** (`Option + Shift + P`, or click the Prism icon in the title bar) to toggle **Prism Dock**.
+- Launch Codex from **`~/Applications/Codex (Prism).app`** (Spotlight searchable) or `npm run launch` so the loopback CDP port is enabled on startup.
+- User config and imported wallpapers live exclusively in `~/.codex-prism/`.
 
 ### Uninstall
 
-```powershell
-# Remove daemon, scheduled task, Start Menu shortcut, and live injected UI (preserves ~/.codex-prism/wallpapers)
+```bash
+# Remove LaunchAgent, ~/Applications/Codex (Prism).app, and live injected UI (preserves ~/.codex-prism/wallpapers)
 npm run uninstall:codex
 
 # Full purge including saved wallpapers and config

@@ -13,10 +13,11 @@ import { discoverActiveCodexEndpoint, probeCodexPackage } from '../src/platform/
 import {
   getScheduledTaskStatus,
   installEntrypoints,
+  isInstalled,
   launchCodexAndEnsureDaemon,
   startDaemonDetached,
   uninstallEntrypoints,
-} from '../src/platform/win-launcher.mjs';
+} from '../src/platform/mac-launcher.mjs';
 import { resetUi } from '../src/updates/service.mjs';
 import { probeCodexCompat } from '../src/tools/probe-codex-compat.mjs';
 
@@ -76,7 +77,7 @@ async function cmdStatus() {
   console.log(
     JSON.stringify(
       {
-        installed: fs.existsSync(paths.daemonVbs),
+        installed: isInstalled(),
         dataDir: paths.root,
         daemonPid,
         daemonAlive: Boolean(daemonPid),
@@ -131,7 +132,7 @@ switch (cmd) {
     await cmdUninstall();
     break;
   case 'launch':
-    console.log(JSON.stringify(launchCodexAndEnsureDaemon(), null, 2));
+    console.log(JSON.stringify(await launchCodexAndEnsureDaemon(undefined, { restart: flags.has('--restart') }), null, 2));
     break;
   case 'daemon':
     await runDaemon();

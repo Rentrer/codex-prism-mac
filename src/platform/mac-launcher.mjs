@@ -1,0 +1,310 @@
+/**
+ * Codex Prism (macOS) — LaunchAgent Daemon, Shell Entrypoints & Native .app Launcher
+ * Licensed under GPL-3.0-only (Ported from XiGuaOhh/codex-prism & RMvdesi/obsidian-prism)
+ */
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { appendLog, atomicWriteFileSync, ensureDataDirs, getPaths } from '../config/store.mjs';
+import { CODEX_BUNDLE_ID, launchCodexWithCdp, probeCodexPackageSync } from './codex-env.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const BIN_CLI = path.join(REPO_ROOT, 'bin', 'codex-prism.mjs');
+
+export const TASK_NAME = 'com.codex-prism.daemon';
+const LAUNCHCTL = '/bin/launchctl';
+
+function xmlEscape(str) {
+  return String(str)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;');
+}
+
+function shQuote(str) {
+  return `'${String(str).replaceAll("'", "'\\''")}'`;
+}
+
+export function getLaunchAgentPath(homeDir = os.homedir()) {
+  return path.join(path.resolve(homeDir), 'Library', 'LaunchAgents', `${TASK_NAME}.plist`);
+}
+
+export function getLauncherAppPath(homeDir = os.homedir()) {
+  return path.join(path.resolve(homeDir), 'Applications', 'Codex (Prism).app');
+}
+
+export function buildLaunchAgentPlist({ nodeExe, cliPath, dataRoot, logFile }) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${xmlEscape(TASK_NAME)}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${xmlEscape(nodeExe)}</string>
+    <string>${xmlEscape(cliPath)}</string>
+    <string>daemon</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>${xmlEscape(dataRoot)}</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>${xmlEscape(logFile)}</string>
+  <key>StandardErrorPath</key>
+  <string>${xmlEscape(logFile)}</string>
+</dict>
+</plist>
+`;
+}
+
+export function buildLauncherScript({ nodeExe, cliPath, interactive = false }) {
+  const nodeQ = shQuote(nodeExe);
+  const cliQ = shQuote(cliPath);
+  if (!interactive) {
+    return `#!/bin/bash
+set -euo pipefail
+exec ${nodeQ} ${cliQ} launch "$@"
+`;
+  }
+  return `#!/bin/bash
+set -euo pipefail
+OUT="$(${nodeQ} ${cliQ} launch 2>&1 || true)"
+if printf '%s' "$OUT" | /usr/bin/grep -q '"bareCodexRunning": true'; then
+  if /usr/bin/osascript -e 'display dialog "ChatGPT / Codex 当前正在普通模式下运行。是否优雅重启并启用 Codex Prism？" buttons {"取消", "重启并启用"} default button "重启并启用" with title "Codex Prism"' >/dev/null 2>&1; then
+    exec ${nodeQ} ${cliQ} launch --restart >/dev/null 2>&1
+  fi
+fi
+`;
+}
+
+export function buildOfficialFallbackScript(bundlePath) {
+  return `#!/bin/bash
+# Launch unmodified official ChatGPT / Codex without Codex Prism
+exec /usr/bin/open -na ${shQuote(bundlePath)}
+`;
+}
+
+function createLauncherAppBundle({ appPath, nodeExe, cliPath, codexBundlePath }) {
+  const contentsDir = path.join(appPath, 'Contents');
+  const macosDir = path.join(contentsDir, 'MacOS');
+  const resourcesDir = path.join(contentsDir, 'Resources');
+  fs.mkdirSync(macosDir, { recursive: true, mode: 0o755 });
+  fs.mkdirSync(resourcesDir, { recursive: true, mode: 0o755 });
+
+  let iconFile = '';
+  const sourceIcon = path.join(codexBundlePath, 'Contents', 'Resources', 'electron.icns');
+  if (fs.existsSync(sourceIcon)) {
+    fs.copyFileSync(sourceIcon, path.join(resourcesDir, 'app.icns'));
+    iconFile = 'app.icns';
+  }
+
+  const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Codex (Prism)</string>
+  <key>CFBundleDisplayName</key>
+  <string>Codex (Prism)</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.codex-prism.launcher</string>
+  <key>CFBundleVersion</key>
+  <string>0.2.1</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.2.1</string>
+  <key>CFBundleExecutable</key>
+  <string>CodexPrismLauncher</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>LSUIElement</key>
+  <true/>
+${iconFile ? `  <key>CFBundleIconFile</key>\n  <string>${iconFile}</string>\n` : ''}</dict>
+</plist>
+`;
+  fs.writeFileSync(path.join(contentsDir, 'Info.plist'), plist, 'utf8');
+  const execFile = path.join(macosDir, 'CodexPrismLauncher');
+  fs.writeFileSync(execFile, buildLauncherScript({ nodeExe, cliPath, interactive: true }), { mode: 0o755 });
+  fs.chmodSync(execFile, 0o755);
+}
+
+function getGuiDomain() {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
+  return `gui/${uid}`;
+}
+
+export function installEntrypoints(homeDir = os.homedir()) {
+  const paths = ensureDataDirs(homeDir);
+  const pkg = probeCodexPackageSync({ force: true, homeDir });
+  if (!pkg?.ok) {
+    throw new Error(`OpenAI Codex app (${CODEX_BUNDLE_ID}) unavailable: ${pkg?.error || 'not found'}`);
+  }
+
+  const nodeExe = process.execPath;
+
+  // Shell launcher & unmodified official fallback script
+  atomicWriteFileSync(paths.launcherSh, buildLauncherScript({ nodeExe, cliPath: BIN_CLI, interactive: false }));
+  fs.chmodSync(paths.launcherSh, 0o700);
+  atomicWriteFileSync(paths.officialSh, buildOfficialFallbackScript(pkg.bundlePath));
+  fs.chmodSync(paths.officialSh, 0o700);
+
+  // macOS native .app launcher under ~/Applications/Codex (Prism).app
+  const launcherAppPath = getLauncherAppPath(homeDir);
+  let launcherAppCreated = false;
+  try {
+    createLauncherAppBundle({
+      appPath: launcherAppPath,
+      nodeExe,
+      cliPath: BIN_CLI,
+      codexBundlePath: pkg.bundlePath,
+    });
+    launcherAppCreated = true;
+  } catch (err) {
+    appendLog(`Launcher app creation warning: ${err?.message || err}`, homeDir);
+  }
+
+  // Register user-level LaunchAgent
+  const plistPath = getLaunchAgentPath(homeDir);
+  const plistContent = buildLaunchAgentPlist({
+    nodeExe,
+    cliPath: BIN_CLI,
+    dataRoot: paths.root,
+    logFile: paths.logFile,
+  });
+  atomicWriteFileSync(plistPath, plistContent);
+
+  let launchAgentLoaded = false;
+  const domain = getGuiDomain();
+  try {
+    execFileSync(LAUNCHCTL, ['bootout', `${domain}/${TASK_NAME}`], { stdio: 'ignore', timeout: 5000 });
+  } catch {}
+  try {
+    execFileSync(LAUNCHCTL, ['bootstrap', domain, plistPath], { stdio: 'ignore', timeout: 5000 });
+    launchAgentLoaded = true;
+  } catch (err) {
+    appendLog(`LaunchAgent bootstrap warning: ${err?.message || err}`, homeDir);
+  }
+
+  return {
+    launcherSh: paths.launcherSh,
+    officialSh: paths.officialSh,
+    launcherAppPath: launcherAppCreated ? launcherAppPath : '',
+    launchAgentPath: plistPath,
+    scheduledTask: TASK_NAME,
+    launchAgentLoaded,
+    autostartRegistered: launchAgentLoaded || fs.existsSync(plistPath),
+    packageFamily: pkg.packageFamily,
+    codexVersion: pkg.version,
+    codexBundlePath: pkg.bundlePath,
+  };
+}
+
+export function uninstallEntrypoints({ purge = false } = {}, homeDir = os.homedir()) {
+  const paths = getPaths(homeDir);
+  const plistPath = getLaunchAgentPath(homeDir);
+  const launcherAppPath = getLauncherAppPath(homeDir);
+  const removed = [];
+
+  try {
+    execFileSync(LAUNCHCTL, ['bootout', `${getGuiDomain()}/${TASK_NAME}`], { stdio: 'ignore', timeout: 5000 });
+    removed.push(`LaunchAgent:${TASK_NAME}`);
+  } catch {}
+
+  if (fs.existsSync(plistPath)) {
+    try {
+      fs.unlinkSync(plistPath);
+      removed.push(plistPath);
+    } catch {}
+  }
+
+  if (fs.existsSync(launcherAppPath)) {
+    try {
+      fs.rmSync(launcherAppPath, { recursive: true, force: true });
+      removed.push(launcherAppPath);
+    } catch {}
+  }
+
+  const runtimeFiles = [
+    paths.launcherSh,
+    paths.officialSh,
+    paths.portHintFile,
+    paths.stateFile,
+    paths.pidFile,
+    paths.stopFlagFile,
+    paths.logFile,
+  ];
+  for (const f of runtimeFiles) {
+    if (fs.existsSync(f)) {
+      try {
+        fs.unlinkSync(f);
+        removed.push(f);
+      } catch {}
+    }
+  }
+
+  if (purge && fs.existsSync(paths.root)) {
+    fs.rmSync(paths.root, { recursive: true, force: true });
+    removed.push(paths.root);
+  }
+
+  return { removed, purged: Boolean(purge), taskName: TASK_NAME, launchAgentPath: plistPath, launcherAppPath };
+}
+
+export function startDaemonDetached(homeDir = os.homedir()) {
+  ensureDataDirs(homeDir);
+  const plistPath = getLaunchAgentPath(homeDir);
+  const domain = getGuiDomain();
+  if (fs.existsSync(plistPath)) {
+    try {
+      execFileSync(LAUNCHCTL, ['kickstart', `${domain}/${TASK_NAME}`], { stdio: 'ignore', timeout: 5000 });
+      return;
+    } catch {}
+  }
+  const child = spawn(process.execPath, [BIN_CLI, 'daemon'], {
+    detached: true,
+    stdio: 'ignore',
+    cwd: getPaths(homeDir).root,
+  });
+  child.unref();
+}
+
+export async function launchCodexAndEnsureDaemon(homeDir = os.homedir(), { restart = false, port = 0 } = {}) {
+  const launchRes = await launchCodexWithCdp({ homeDir, restart, port });
+  startDaemonDetached(homeDir);
+  return launchRes;
+}
+
+export function getScheduledTaskStatus(homeDir = os.homedir()) {
+  const plistPath = getLaunchAgentPath(homeDir);
+  const exists = fs.existsSync(plistPath);
+  let loaded = false;
+  let state = 'not-loaded';
+  if (exists) {
+    try {
+      const out = execFileSync(LAUNCHCTL, ['print', `${getGuiDomain()}/${TASK_NAME}`], {
+        encoding: 'utf8',
+        timeout: 4000,
+      });
+      loaded = true;
+      const m = out.match(/state\s*=\s*([^\n]+)/);
+      state = m ? m[1].trim() : 'loaded';
+    } catch {}
+  }
+  return { exists, loaded, state, plistPath, autostartEnabled: exists };
+}
+
+export function isInstalled(homeDir = os.homedir()) {
+  const paths = getPaths(homeDir);
+  return fs.existsSync(getLaunchAgentPath(homeDir)) || fs.existsSync(paths.launcherSh);
+}

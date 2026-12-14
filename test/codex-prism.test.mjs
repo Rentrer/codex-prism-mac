@@ -109,15 +109,9 @@ test('store persists config and wallpaper atomically in isolated temp dir', () =
   }
 });
 
-test('only pinned public codes and wallpaper assets pass the media check', t => {
+test('only pinned wallpaper assets pass the media check and stray binaries are rejected', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-support-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const images = path.join(dir, 'src/runtime/support');
-  fs.mkdirSync(images, { recursive: true });
-  const original = new URL('../src/runtime/support/wechat.png', import.meta.url);
-  fs.copyFileSync(original, path.join(images, 'wechat.png'));
-  fs.copyFileSync(original, path.join(images, 'extra.png'));
-  fs.writeFileSync(path.join(images, 'alipay.jpg'), 'changed');
   const assets = path.join(dir, 'assets/spectrum');
   fs.mkdirSync(assets, { recursive: true });
   fs.writeFileSync(path.join(assets, 'Prism-Spectrum.mp4'), 'changed');
@@ -125,9 +119,6 @@ test('only pinned public codes and wallpaper assets pass the media check', t => 
   const { errors } = runPrivacyAndLicenseGate({ rootDir: dir });
   assert.ok(errors.some(msg => msg.includes('modified wallpaper asset: assets/spectrum/Prism-Spectrum.mp4')));
   assert.ok(errors.some(msg => msg.includes('media artifact inside repository: assets/spectrum/other.mp4')));
-  assert.ok(errors.every(msg => !msg.includes('wechat.png')));
-  assert.ok(errors.some(msg => msg.includes('modified support image: src/runtime/support/alipay.jpg')));
-  assert.ok(errors.some(msg => msg.includes('media artifact inside repository: src/runtime/support/extra.png')));
 });
 
 test('privacy and GPL-3.0 compliance gate passes cleanly', () => {

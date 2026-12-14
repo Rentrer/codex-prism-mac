@@ -12,9 +12,9 @@ import {download,latest} from '../src/updates/github.mjs';
 import {createUpdater,resetUi} from '../src/updates/service.mjs';
 import {getPaths} from '../src/config/store.mjs';
 import {stopDaemonAndWait,WINDOW_STATUS} from '../src/daemon/daemon.mjs';
-import {buildVbsRunner} from '../src/platform/win-launcher.mjs';
+import {buildLaunchAgentPlist,buildLauncherScript} from '../src/platform/mac-launcher.mjs';
 import {CdpSession,listEligiblePages} from '../src/cdp/transport.mjs';
-import {verifyLoopbackEndpoint} from '../src/platform/codex-env.mjs';
+import {extractRemoteDebugPortFromCommand,parseProcessTable,verifyLoopbackEndpoint} from '../src/platform/codex-env.mjs';
 
 const keys=generateKeyPairSync('ec',{namedCurve:'P-256'});
 const verify=(raw,v)=>verifyPackage(raw,v,keys.publicKey);
@@ -173,15 +173,19 @@ test('shutdown timeout never signals a stale PID beyond liveness checks',async t
   assert.deepEqual(signals,[0]);
   assert.equal(fs.existsSync(p.stopFlagFile),true);
 });
-test('loopback fetches reject redirects, sockets reject unrelated routes, Chinese launch paths round trip',async t=>{
+test('loopback fetches reject redirects, sockets reject unrelated routes, Chinese launch paths round trip on macOS',async t=>{
   const seen=[];
   t.mock.method(globalThis,'fetch',async(url,opts)=>{seen.push(opts.redirect);return new Response(null,{status:404});});
   await listEligiblePages(45001);
   await verifyLoopbackEndpoint(45001,'/devtools/browser/a');
   assert.deepEqual(seen,['error','error']);
   assert.throws(()=>new CdpSession('ws://127.0.0.1:45001/unrelated',45001));
-  const command=buildVbsRunner('"测试 目录"');
-  assert.equal(command.readUInt16LE(0),0xfeff);assert.match(command.toString('utf16le'),/测试 目录/);
+  const plist=buildLaunchAgentPlist({nodeExe:'/usr/local/bin/node',cliPath:'/tmp/测试 目录/bin/codex-prism.mjs',dataRoot:'/tmp/测试 目录',logFile:'/tmp/测试 目录/daemon.log'});
+  assert.match(plist,/测试 目录/);
+  const script=buildLauncherScript({nodeExe:'/usr/local/bin/node',cliPath:'/tmp/测试 目录/bin/codex-prism.mjs'});
+  assert.match(script,/测试 目录/);
+  assert.equal(extractRemoteDebugPortFromCommand('/Applications/ChatGPT.app/Contents/MacOS/ChatGPT --remote-debugging-port=9341'),9341);
+  assert.equal(parseProcessTable('  3022 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT\n').length,1);
 });
 test('native theme export uses all four actual surface, ink and accent colors',()=>{
   const palettes=vm.runInNewContext(files['native-theme.js']+'\nnativePalettes');

@@ -8,8 +8,9 @@ function mountPrismDock() {
   let importing = false, updateTimer;
   let toastTimer, busyTimer, confirmNode, dragging, lastRender, lastWidth, positionId;
   const views = {appearance:appearanceView,wallpaper:wallpaperView,motion:motionView,mascot:mascotView,system:systemView};
+  const isMac=/Mac|iPhone|iPad/i.test(navigator.platform||navigator.userAgent);
   const opener = button('trigger','Prism Dock',()=>setOpen(!open),mark());
-  opener.title='Prism Dock   ·   Alt + Shift + P';
+  opener.title='Prism Dock   ·   '+(isMac?'⌥ + ⇧ + P':'Alt + Shift + P');
   opener.setAttribute('aria-keyshortcuts','Alt+Shift+P');
   opener.setAttribute('aria-controls','prism-panel');
   const head = el('header','dock-head');
@@ -61,8 +62,9 @@ function mountPrismDock() {
     const safe=r && r.top>=0 && r.top<16 && r.height>0 && r.height<=80;
     const overlay=cap?.width>0 && cap.height>0;
     if (bar) setAttr(bar,'data-codex-prism-titlebar-anchor',!overlay && safe ? '' : null);
+    const safeRight=parseFloat(getComputedStyle(bar || de).getPropertyValue('--spacing-token-safe-header-right'));
     const right=overlay ? innerWidth-cap.right :
-      parseFloat(getComputedStyle(bar || de).getPropertyValue('--spacing-token-safe-header-right')) || 138;
+      Number.isFinite(safeRight) && safeRight>0 ? safeRight : (isMac ? 4 : 138);
     const top=overlay ? cap.top : safe ? r.top : 0;
     const height=Math.min(48,Math.max(24,overlay ? cap.height : safe ? r.height : 36));
     host.style.right=Math.max(0,Math.round(right))+'px';

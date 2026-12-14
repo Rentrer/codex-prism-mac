@@ -1,5 +1,5 @@
 /**
- * Codex Prism — Atomic Local Config & Wallpaper Storage (%USERPROFILE%\.codex-prism)
+ * Codex Prism (macOS) — Atomic Local Config & Wallpaper Storage (~/.codex-prism)
  * Licensed under GPL-3.0-only
  */
 import crypto from 'node:crypto';
@@ -30,11 +30,13 @@ export function getPaths(homeDir = os.homedir()) {
     pidFile: path.join(root, 'daemon.pid'),
     stopFlagFile: path.join(root, 'stop.flag'),
     logFile: path.join(root, 'daemon.log'),
-    launcherVbs: path.join(root, 'LaunchCodexPrism.vbs'),
-    daemonVbs: path.join(root, 'StartDaemonSilent.vbs'),
-    officialCmd: path.join(root, 'LaunchOfficialCodex.cmd'),
+    portHintFile: path.join(root, 'cdp-port'),
+    launcherSh: path.join(root, 'LaunchCodexPrism.sh'),
+    officialSh: path.join(root, 'LaunchOfficialCodex.command'),
   };
 }
+
+const DARWIN_SYSTEM_SYMLINKS = new Set(['/var', '/tmp', '/etc']);
 
 export function assertNoSymlink(targetPath) {
   const resolved = path.resolve(targetPath);
@@ -47,6 +49,7 @@ export function assertNoSymlink(targetPath) {
     cur = parent;
   }
   for (const p of parts) {
+    if (process.platform === 'darwin' && DARWIN_SYSTEM_SYMLINKS.has(p)) continue;
     try {
       const st = fs.lstatSync(p);
       if (st.isSymbolicLink()) {

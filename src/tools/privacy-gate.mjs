@@ -36,7 +36,7 @@ export function runPrivacyAndLicenseGate({ rootDir = REPO_ROOT } = {}) {
     }
   }
 
-  // Verify GPL-3.0 + RMvdesi upstream attribution in NOTICE, THIRD_PARTY_NOTICES.md, and prism-dock.js
+  // Verify GPL-3.0 + upstream attributions (RMvdesi/obsidian-prism & XiGuaOhh/codex-prism)
   for (const rel of ['NOTICE', 'THIRD_PARTY_NOTICES.md', 'src/runtime/prism-dock.js']) {
     const p = path.join(rootDir, rel);
     if (!fs.existsSync(p)) continue;
@@ -46,6 +46,14 @@ export function runPrivacyAndLicenseGate({ rootDir = REPO_ROOT } = {}) {
     }
     if (!/GPL-3\.0/i.test(text)) {
       errors.push(`Missing GPL-3.0 license reference in ${rel}`);
+    }
+  }
+  for (const rel of ['NOTICE', 'src/runtime/dock-views.js']) {
+    const p = path.join(rootDir, rel);
+    if (!fs.existsSync(p)) continue;
+    const text = fs.readFileSync(p, 'utf8');
+    if (!text.includes('XiGuaOhh/codex-prism')) {
+      errors.push(`Missing upstream attribution (XiGuaOhh/codex-prism) in ${rel}`);
     }
   }
 

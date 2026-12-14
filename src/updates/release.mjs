@@ -3,11 +3,19 @@ import {createHash,createPublicKey,verify} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {UI_PARTS} from '../runtime/bundle-compiler.mjs';
 
-export const PROJECT='XiGuaOhh/codex-prism';
+export const PROJECT='Rentrer/codex-prism-mac';
 export const ASSET='codex-prism-ui.json';
 export const LIMIT=3*1024*1024;
 let pinnedKey;
-const publisher=()=>pinnedKey ||= createPublicKey(readFileSync(new URL('publisher.pub',import.meta.url)));
+const publisher=()=>{
+  if(pinnedKey) return pinnedKey;
+  try {
+    pinnedKey=createPublicKey(readFileSync(new URL('publisher.pub',import.meta.url)));
+    return pinnedKey;
+  } catch {
+    throw Error('signature');
+  }
+};
 const protocol=1;
 export const validVersion=v=>typeof v==='string' && /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/.test(v);
 export function compare(a,b){

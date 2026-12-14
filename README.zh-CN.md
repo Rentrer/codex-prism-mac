@@ -1,31 +1,31 @@
 <div align="center">
 
-# Codex Prism
+# Codex Prism (macOS)
 
-**面向 OpenAI Codex Desktop 的光学 UI 套件 · Prism Dock · 动静态壁纸工作室 · 像素伙伴**
+**面向 macOS 版 OpenAI Codex Desktop 的光学 UI 套件 · Prism Dock · 动静态壁纸工作室 · 像素伙伴**
 
 [English](./README.md) | **简体中文 (当前)**
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-2563eb?style=flat-square)](./LICENSE)
 [![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D%2022.0.0-16a34a?style=flat-square)](https://nodejs.org/)
-[![Platform: Windows](https://img.shields.io/badge/Platform-Windows%20MSIX-1e293b?style=flat-square)](#)
+[![Platform: macOS](https://img.shields.io/badge/Platform-macOS-1e293b?style=flat-square)](#)
 
 </div>
 
 > **非官方声明、上游署名与开源协议说明**
 >
-> - **Codex Prism 是独立开源的非官方衍生移植项目**，移植了 [**RMvdesi**](https://github.com/RMvdesi) 的 [**Obsidian Prism**](https://github.com/RMvdesi/obsidian-prism) 的像素伙伴、棱镜边光、波纹与光标等模块，并针对 **OpenAI Codex Desktop**（Windows MSIX）重做了面板、壁纸和窗口适配。本项目**与 OpenAI LLC 及 RMvdesi 均无任何官方隶属或背书关系**。
+> - **Codex Prism (macOS)（`codex-prism-mac`）是独立开源的非官方 macOS 移植版本**，基于 [**XiGuaOhh**](https://github.com/XiGuaOhh) 开发的 [**Codex Prism**](https://github.com/XiGuaOhh/codex-prism)（`v0.2.1`）以及 [**RMvdesi**](https://github.com/RMvdesi) 原作 [**Obsidian Prism**](https://github.com/RMvdesi/obsidian-prism) 适配至 macOS 版 **OpenAI Codex Desktop**（`ChatGPT.app` / `Codex.app`，`com.openai.codex`）。本项目**与 OpenAI LLC、XiGuaOhh 及 RMvdesi 均无任何官方隶属或背书关系**。
 > - 本项目整体遵循 **GNU General Public License v3.0（`GPL-3.0-only`）** 开源，所有上游版权声明、衍生修改说明与第三方开源致谢均完整保留于 [`LICENSE`](./LICENSE)、[`NOTICE`](./NOTICE) 与 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。
 
 ---
 
-## v0.2.1 下载与升级
+## 致谢与 macOS 适配亮点
 
-[Windows 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.2.1/Codex-Prism-v0.2.1-Windows.zip) · [更新日志、升级与回退](./CHANGELOG.md) · [正式发布页](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.2.1)
+本项目基于 [**XiGuaOhh/codex-prism**](https://github.com/XiGuaOhh/codex-prism)（`v0.2.1`）与 [**RMvdesi/obsidian-prism**](https://github.com/RMvdesi/obsidian-prism) 移植开发，专为 macOS 做了如下适配：
 
-**已安装 v0.2.0**　按 **Alt + Shift + P → 系统 → 界面热更新 → 检查更新**，选择 **更新到 v0.2.1** 并确认。看到界面版本 v0.2.1 即完成升级。原后台仍是 v0.2.0，可在同一位置离线回退一次。
-
-**首次安装或没有「界面热更新」**　完整解压 Windows 包，在包含 `package.json` 的目录运行 `npm.cmd run install:codex`。保留这个目录和原有壁纸图库。无需先卸载。有本地改动的 Git 用户请先参阅[升级步骤](./CHANGELOG.md)。
+- 自动按 `com.openai.codex` 识别官方 `ChatGPT.app` / `Codex.app`，通过 `lsof` 与 `ps` 校验本机回环 CDP 进程归属，绝不修改官方 `.app` 或签名。
+- 安装原生启动器 `~/Applications/Codex (Prism).app`（支持 Spotlight 搜索与普通模式运行时的原生弹窗确认重启）与用户级 `LaunchAgent` 后台守护。
+- 适配 macOS 标题栏按钮避让、快捷键提示（`⌥ + ⇧ + P`）、macOS 原生字体预设与系统软链校验。
 
 ## 只想使用原生配色？
 
@@ -120,53 +120,41 @@
 
 ## 运行方式
 
-- **零修改官方安装包 · 更新与重启自动生效**
-  - **绝不修改** `WindowsApps` 程序目录、`app.asar`、登录凭据或 Codex 内部 SQLite 数据库。
-  - 通过 Windows `IActivationManager` 动态检索最新 `OpenAI.Codex` MSIX 包并附加本机回环调试参数（`--remote-debugging-port=0 --remote-debugging-address=127.0.0.1`）。
-  - 部署无黑窗启动入口 `Codex (Prism)` + 用户级登录自启计划任务 `CodexPrismDaemon`（以及原版兜底启动脚本 `LaunchOfficialCodex.cmd`）；应用商店更新后包族名保持不变，守护进程自动重连并同步配置；自动跳过 Codex 自带 `/avatar-overlay`、宠物悬浮窗与扩展子窗。
+- **零修改官方 `.app` 包 · 完整保留签名**
+  - **绝不修改** `/Applications/ChatGPT.app`、`app.asar`、登录凭据或 Codex 本地数据库。
+  - 按 `CFBundleIdentifier == "com.openai.codex"` 自动识别官方 `ChatGPT.app` / `Codex.app`，通过本机回环调试参数（`--remote-debugging-address=127.0.0.1 --remote-debugging-port=<port>`）启动并用 `lsof` 校验端口进程归属。
+  - 部署原生启动器 `~/Applications/Codex (Prism).app` 与用户级自启守护 `~/Library/LaunchAgents/com.codex-prism.daemon.plist`（以及原版兜底脚本 `~/.codex-prism/LaunchOfficialCodex.command`）；自动跳过 `/avatar-overlay`、宠物悬浮窗与扩展子窗。
 
 ---
 
-## 快速安装与使用（Windows · Node.js >= 22）
+## 快速安装与使用（macOS · Node.js >= 22）
 
-运行和安装无需第三方 `npm` 依赖。使用源码压缩包时，先解压并在包含 `package.json` 的 `codex-prism` 目录打开 PowerShell，直接从第 1 步开始。
+运行和安装无需第三方 `npm` 依赖：
 
-```powershell
-# 仅从远程仓库安装时执行以下两行
-git clone https://github.com/XiGuaOhh/codex-prism.git
-cd codex-prism
+```bash
+git clone https://github.com/Rentrer/codex-prism-mac.git
+cd codex-prism-mac
 
-# 1. 一键安装快捷方式、注册登录自启守护并立即挂载到当前 Codex
+# 1. 安装启动器 App、注册 LaunchAgent 守护并尝试自动挂载
 npm run install:codex
 
-# 2. 查看运行状态与健康诊断
+# 2. 以调试模式启动 ChatGPT / Codex（若已普通运行可加 --restart 优雅重启接管）
+npm run launch -- --restart
+
+# 3. 查看运行状态、健康诊断与只读 DOM 契约探针
 npm run status
 npm run doctor
-
-# 3. 执行只读 Codex DOM 契约探针
 npm run probe
 ```
 
 ### 日常使用
-- 按 **`Alt + Shift + P`**（或点击标题栏右侧棱镜图标）打开/收起 **Prism Dock**。
-- 日常请通过开始菜单 **`Codex (Prism)`**（或 `npm run launch`）打开 Codex；如果微软商店更新后自行裸启了不带调试端口的窗口，完成当前任务后从系统托盘退出并用 **`Codex (Prism)`** 重开一次即可恢复（不会丢失任何壁纸与配置）。
-
-### 界面热更新
-
-支持从 v0.2.0 热更新到 v0.2.1。请勿手动导入签名界面包或替换缓存。
-
-1. 按 **Alt + Shift + P**，进入 **系统 → 界面热更新**。点击 **检查更新** 才会请求 [项目的正式发布版本](https://github.com/XiGuaOhh/codex-prism/releases)。启动、打开面板和空闲时都不会自动检查。
-2. 核对版本和大小，选择更新并确认。确认后，守护进程下载界面包，验证维护者签名、版本和文件列表，再在已连接的主窗口、独立对话窗口切换。无需关闭 Codex。壁纸可能短暂重新载入。请先完成壁纸导入。
-3. 当前窗口全部通过检查后才保存版本。可在同一位置离线回退一次。若切换失败，Prism 会尝试恢复已切换的窗口。若面板无法打开，请在安装目录运行 `npm run update:reset`，将缓存移到备份文件，恢复安装包自带的界面。命令仅在 Prism 后台原本运行时重新启动它。设置和壁纸保留。
-
-检查和下载通过 HTTPS 访问 GitHub 及其发布附件域名。请求不携带聊天内容、个人配置、壁纸、账户令牌或设备标识。GitHub 可见常规网络信息，例如 IP 地址。签名用于验证来源，界面脚本仍具备在客户端窗口中运行代码的能力。仅安装信任的版本。更新缓存位于 `%USERPROFILE%\.codex-prism\ui-update.json`。校验失败时拒绝加载，完整安装版本变化后旧缓存失效。
-
-热更新只覆盖与现有后台兼容的界面脚本和样式。v0.2.0 后台继续管理原有配置。新增的 Dot 背景、标题栏、编队和冬装偏好保存在当前设备的 Prism 专用窗口存储键 `codex-prism:view-v1`，与互动进度分开。窗口存储不可用时仅本窗口生效。改用 v0.2.1 完整包后，在面板首次保存设置时一并迁入配置文件。需要更换后台、依赖、资源或安装入口的更新仍需完整安装。维护者可参阅[发布流程](./UPDATES.md)。
+- 按 **`⌥ + ⇧ + P`**（`Option + Shift + P`，或点击标题栏棱镜图标）打开/收起 **Prism Dock**。
+- 日常可通过 Spotlight / 访达打开 **`~/Applications/Codex (Prism).app`**（或 `npm run launch`）；本地配置与壁纸保存在 `~/.codex-prism/`。
 
 ### 卸载与还原
 
-```powershell
-# 停止守护、移除计划任务与快捷方式，并热还原 Codex 原生外观（默认保留壁纸备份）
+```bash
+# 停止守护、移除 LaunchAgent 与启动器 App，并热还原 Codex 原生外观（默认保留壁纸）
 npm run uninstall:codex
 
 # 连同本地配置与壁纸目录一并彻底清理

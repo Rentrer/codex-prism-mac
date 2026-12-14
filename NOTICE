@@ -1,3 +1,36 @@
+Codex Prism (macOS) — Optical UI, Wallpaper Studio & Pixel Companions for OpenAI Codex Desktop on macOS
+macOS Derivative / Port Notice (Modified: 2026-12-14 by Rentrer)
+Direct Upstream Work: Codex Prism v0.2.1 (https://github.com/XiGuaOhh/codex-prism)
+Original Upstream Work: Obsidian Prism (https://github.com/RMvdesi/obsidian-prism)
+Copyright (C) 2026 XiGuaOhh · Copyright (C) 2026 RMvdesi
+
+================================================================================
+0. MACOS PORT MODIFICATION NOTICE (GPL-3.0 SECTION 5(a) & SECTION 7)
+================================================================================
+
+This repository (`codex-prism-mac`) is an independent, unofficial macOS port of
+Codex Prism (`https://github.com/XiGuaOhh/codex-prism`, v0.2.1), which itself is
+a derivative port of Obsidian Prism (`https://github.com/RMvdesi/obsidian-prism`).
+It is NOT affiliated with, sponsored by, or endorsed by OpenAI LLC, XiGuaOhh, or
+RMvdesi.
+
+Notice of Modification (2026-12-14):
+  - Replaced Windows MSIX / PowerShell / VBScript / Scheduled Task platform layer
+    with native macOS discovery (`com.openai.codex` / `ChatGPT.app` / `Codex.app`),
+    `lsof`-verified loopback CDP detection, `LaunchAgent` daemon management, and
+    `~/Applications/Codex (Prism).app` launcher (`src/platform/codex-env.mjs`,
+    `src/platform/mac-launcher.mjs`).
+  - Adapted `assertNoSymlink` for macOS system root symlinks (`/var`, `/tmp`, `/etc`).
+  - Adapted macOS titlebar dock anchor, `⌥ + ⇧ + P` shortcut hints, macOS font
+    presets, and DOM compatibility probe.
+  - Removed upstream maintainer personal reward QR images and Windows CNG signing
+    helper (`src/tools/publisher.mjs` migrated to pure Node.js P-256).
+
+All original upstream notices from `XiGuaOhh/codex-prism` and
+`RMvdesi/obsidian-prism` are preserved verbatim below:
+
+--------------------------------------------------------------------------------
+
 Codex Prism — Optical UI, Wallpaper Studio & Pixel Companions for OpenAI Codex Desktop
 Derivative / Port Notice (Modified: 2026-12-14 by XiGuaOhh)
 Original Upstream Work: Obsidian Prism (https://github.com/RMvdesi/obsidian-prism)

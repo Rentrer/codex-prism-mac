@@ -1,87 +1,212 @@
 /**
- * Codex Prism — Dynamic OpenAI Codex Package & CDP Endpoint Discovery
- * Automatically adapts across Store updates without modifying official app files.
- * Licensed under GPL-3.0-only
+ * Codex Prism (macOS) — Dynamic OpenAI Codex App & Loopback CDP Endpoint Discovery
+ * Automatically adapts across ChatGPT / Codex macOS updates without modifying official app files.
+ * Licensed under GPL-3.0-only (Ported from XiGuaOhh/codex-prism & RMvdesi/obsidian-prism)
  */
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { atomicWriteFileSync, ensureDataDirs, getPaths } from '../config/store.mjs';
 
 const execFileAsync = promisify(execFile);
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const HELPER_PS1 = path.join(__dirname, 'win-codex-helper.ps1');
-const POWERSHELL_EXE = path.join(
-  process.env.SystemRoot || 'C:\\Windows',
-  'System32',
-  'WindowsPowerShell',
-  'v1.0',
-  'powershell.exe'
-);
+
+export const CODEX_BUNDLE_ID = 'com.openai.codex';
+export const DEFAULT_CDP_PORT = 9341;
+
+const PLUTIL = '/usr/bin/plutil';
+const MDFIND = '/usr/bin/mdfind';
+const OPEN_BIN = '/usr/bin/open';
+const OSASCRIPT = '/usr/bin/osascript';
+const PS_BIN = '/bin/ps';
+const LSOF_BIN = '/usr/sbin/lsof';
 
 let cachedProbe = null;
 let cachedProbeAt = 0;
 
-function runHelperSync(args, timeoutMs = 10000) {
-  const out = execFileSync(
-    POWERSHELL_EXE,
-    ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', HELPER_PS1, ...args],
-    { encoding: 'utf8', timeout: timeoutMs, windowsHide: true }
-  );
-  return JSON.parse(String(out || '').trim() || '{}');
-}
-
-async function runHelperAsync(args, timeoutMs = 10000) {
-  const { stdout } = await execFileAsync(
-    POWERSHELL_EXE,
-    ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', HELPER_PS1, ...args],
-    { encoding: 'utf8', timeout: timeoutMs, windowsHide: true }
-  );
-  return JSON.parse(String(stdout || '').trim() || '{}');
-}
-
-export function probeCodexPackageSync({ force = false } = {}) {
-  if (!force && cachedProbe && Date.now() - cachedProbeAt < 30000) {
-    return cachedProbe;
+function readPlistJsonSync(plistPath) {
+  try {
+    if (!fs.existsSync(plistPath)) return null;
+    const raw = execFileSync(PLUTIL, ['-convert', 'json', '-o', '-', plistPath], {
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    return JSON.parse(raw);
+  } catch {
+    return null;
   }
-  const info = runHelperSync(['-Action', 'probe']);
-  cachedProbe = info;
-  cachedProbeAt = Date.now();
-  return info;
 }
 
-export async function probeCodexPackage({ force = false } = {}) {
-  if (!force && cachedProbe && Date.now() - cachedProbeAt < 30000) {
-    return cachedProbe;
+function candidateAppBundles(homeDir = os.homedir()) {
+  const list = [];
+  if (process.env.CODEX_APP_BUNDLE) list.push(process.env.CODEX_APP_BUNDLE);
+  list.push(
+    '/Applications/ChatGPT.app',
+    path.join(homeDir, 'Applications', 'ChatGPT.app'),
+    '/Applications/Codex.app',
+    path.join(homeDir, 'Applications', 'Codex.app')
+  );
+  return list;
+}
+
+export function discoverCodexBundleSync(homeDir = os.homedir()) {
+  for (const bundlePath of candidateAppBundles(homeDir)) {
+    const plistPath = path.join(bundlePath, 'Contents', 'Info.plist');
+    const info = readPlistJsonSync(plistPath);
+    if (info?.CFBundleIdentifier === CODEX_BUNDLE_ID && info?.CFBundleExecutable) {
+      const executablePath = path.join(bundlePath, 'Contents', 'MacOS', info.CFBundleExecutable);
+      if (fs.existsSync(executablePath)) {
+        return {
+          ok: true,
+          bundlePath,
+          executablePath,
+          bundleId: info.CFBundleIdentifier,
+          displayName: info.CFBundleDisplayName || info.CFBundleName || 'ChatGPT',
+          version: String(info.CFBundleShortVersionString || ''),
+          build: String(info.CFBundleVersion || ''),
+          chromiumVersion: String(info.ChromiumBaseVersion || ''),
+        };
+      }
+    }
   }
-  const info = await runHelperAsync(['-Action', 'probe']);
-  cachedProbe = info;
-  cachedProbeAt = Date.now();
-  return info;
-}
 
-export function findPackagedPortFileFast() {
-  const localAppData = process.env.LOCALAPPDATA;
-  if (localAppData) {
-    const packagesDir = path.join(localAppData, 'Packages');
-    try {
-      const entries = fs.readdirSync(packagesDir, { withFileTypes: true });
-      for (const ent of entries) {
-        if (ent.isDirectory() && /^OpenAI\.Codex_/i.test(ent.name)) {
-          const candidate = path.join(packagesDir, ent.name, 'LocalCache', 'Roaming', 'Codex', 'web', 'Codex', 'DevToolsActivePort');
-          if (fs.existsSync(candidate)) {
-            return { portFile: candidate, packageFamily: ent.name };
-          }
+  try {
+    const out = execFileSync(MDFIND, [`kMDItemCFBundleIdentifier == "${CODEX_BUNDLE_ID}"`], {
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    for (const line of String(out || '').split(/\r?\n/)) {
+      const bundlePath = line.trim();
+      if (!bundlePath) continue;
+      const plistPath = path.join(bundlePath, 'Contents', 'Info.plist');
+      const info = readPlistJsonSync(plistPath);
+      if (info?.CFBundleIdentifier === CODEX_BUNDLE_ID && info?.CFBundleExecutable) {
+        const executablePath = path.join(bundlePath, 'Contents', 'MacOS', info.CFBundleExecutable);
+        if (fs.existsSync(executablePath)) {
+          return {
+            ok: true,
+            bundlePath,
+            executablePath,
+            bundleId: info.CFBundleIdentifier,
+            displayName: info.CFBundleDisplayName || info.CFBundleName || 'ChatGPT',
+            version: String(info.CFBundleShortVersionString || ''),
+            build: String(info.CFBundleVersion || ''),
+            chromiumVersion: String(info.ChromiumBaseVersion || ''),
+          };
         }
       }
-    } catch {}
+    }
+  } catch {}
+
+  return { ok: false, error: 'Could not find official ChatGPT/Codex app (com.openai.codex).' };
+}
+
+function listProcessTableSync() {
+  try {
+    const out = execFileSync(PS_BIN, ['-axo', 'pid=,command='], {
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    return parseProcessTable(out);
+  } catch {
+    return [];
   }
-  const appData = process.env.APPDATA;
-  if (appData) {
-    const fallback = path.join(appData, 'Codex', 'web', 'Codex', 'DevToolsActivePort');
-    if (fs.existsSync(fallback)) {
-      return { portFile: fallback, packageFamily: '' };
+}
+
+async function listProcessTableAsync() {
+  try {
+    const { stdout } = await execFileAsync(PS_BIN, ['-axo', 'pid=,command='], {
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    return parseProcessTable(stdout);
+  } catch {
+    return [];
+  }
+}
+
+export function parseProcessTable(raw) {
+  const rows = [];
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const m = line.match(/^\s*(\d+)\s+(.+)$/);
+    if (!m) continue;
+    rows.push({ pid: Number.parseInt(m[1], 10), command: m[2] });
+  }
+  return rows;
+}
+
+export function extractRemoteDebugPortFromCommand(command) {
+  const m = String(command || '').match(/--remote-debugging-port=(\d{1,5})\b/);
+  if (!m) return 0;
+  const port = Number.parseInt(m[1], 10);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 0;
+}
+
+function findCodexMainProcesses(rows, bundle) {
+  if (!bundle?.ok || !bundle.executablePath) return [];
+  return rows.filter(
+    (r) =>
+      (r.command === bundle.executablePath || r.command.startsWith(`${bundle.executablePath} `)) &&
+      !r.command.includes('--type=')
+  );
+}
+
+function findListeningPortsForPidsSync(pids) {
+  const ports = [];
+  if (!pids.length) return ports;
+  try {
+    const out = execFileSync(
+      LSOF_BIN,
+      ['-nP', '-a', '-p', pids.join(','), '-iTCP', '-sTCP:LISTEN', '-Fn'],
+      { encoding: 'utf8', timeout: 4000 }
+    );
+    for (const line of String(out || '').split(/\r?\n/)) {
+      const m = line.match(/^n(?:127\.0\.0\.1|localhost|\[::1\]|\*):(\d+)$/);
+      if (m) {
+        const port = Number.parseInt(m[1], 10);
+        if (port >= 1024 && port <= 65535 && !ports.includes(port)) ports.push(port);
+      }
+    }
+  } catch {}
+  return ports;
+}
+
+async function verifyPortOwnerAsync(port, bundle) {
+  if (!bundle?.ok) return false;
+  try {
+    const { stdout } = await execFileAsync(
+      LSOF_BIN,
+      ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fp'],
+      { encoding: 'utf8', timeout: 4000 }
+    );
+    const pids = String(stdout || '')
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('p'))
+      .map((line) => Number.parseInt(line.slice(1), 10))
+      .filter((n) => Number.isInteger(n) && n > 0);
+    if (!pids.length) return false;
+
+    const rows = await listProcessTableAsync();
+    const byPid = new Map(rows.map((r) => [r.pid, r.command]));
+    return pids.some((pid) => {
+      const cmd = byPid.get(pid) || '';
+      return cmd === bundle.executablePath || cmd.startsWith(`${bundle.executablePath} `) || cmd.startsWith(`${bundle.bundlePath}/`);
+    });
+  } catch {
+    return false;
+  }
+}
+
+export function findPortFileFast(homeDir = os.homedir()) {
+  const candidates = [
+    path.join(homeDir, 'Library', 'Application Support', 'Codex', 'DevToolsActivePort'),
+    path.join(homeDir, 'Library', 'Application Support', 'Codex', 'web', 'Codex', 'DevToolsActivePort'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return { portFile: candidate, packageFamily: CODEX_BUNDLE_ID };
     }
   }
   return null;
@@ -94,7 +219,7 @@ export function readPortFileDetails(portFile) {
     if (!st.isFile() || st.size > 4096) return null;
     const lines = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
     if (lines.length < 2) return null;
-    const port = /^\d{1,5}$/.test(lines[0]) ? Number(lines[0]) : 0;
+    const port = Number.parseInt(lines[0], 10);
     const wsPath = String(lines[1] || '').trim();
     if (!Number.isInteger(port) || port < 1 || port > 65535 || !wsPath.startsWith('/devtools/browser/')) {
       return null;
@@ -105,56 +230,253 @@ export function readPortFileDetails(portFile) {
   }
 }
 
-export async function verifyLoopbackEndpoint(port, expectedWsPath, { verifyProcessOwner = false } = {}) {
+export function readManagedPort(homeDir = os.homedir()) {
+  try {
+    const { portHintFile } = getPaths(homeDir);
+    if (!fs.existsSync(portHintFile)) return 0;
+    const n = Number.parseInt(fs.readFileSync(portHintFile, 'utf8').trim(), 10);
+    return Number.isInteger(n) && n >= 1024 && n <= 65535 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function writeManagedPort(port, homeDir = os.homedir()) {
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return;
+  const { portHintFile } = ensureDataDirs(homeDir);
+  atomicWriteFileSync(portHintFile, `${port}\n`);
+}
+
+export function probeCodexPackageSync({ force = false, homeDir = os.homedir() } = {}) {
+  if (!force && cachedProbe && Date.now() - cachedProbeAt < 30000) {
+    return cachedProbe;
+  }
+  const bundle = discoverCodexBundleSync(homeDir);
+  if (!bundle.ok) {
+    cachedProbe = bundle;
+    cachedProbeAt = Date.now();
+    return bundle;
+  }
+  const rows = listProcessTableSync();
+  const mains = findCodexMainProcesses(rows, bundle);
+  const pids = mains.map((m) => m.pid);
+  const cmdPorts = mains.map((m) => extractRemoteDebugPortFromCommand(m.command)).filter(Boolean);
+  const listenPorts = findListeningPortsForPidsSync(pids);
+  const cdpPorts = [...new Set([...cmdPorts, ...listenPorts])];
+  const info = {
+    ...bundle,
+    packageFamily: bundle.bundleId,
+    installLocation: bundle.bundlePath,
+    running: mains.length > 0,
+    pids,
+    cdpPorts,
+    bareCodexRunning: mains.length > 0 && cdpPorts.length === 0,
+  };
+  cachedProbe = info;
+  cachedProbeAt = Date.now();
+  return info;
+}
+
+export async function probeCodexPackage(opts = {}) {
+  return probeCodexPackageSync(opts);
+}
+
+export async function verifyLoopbackEndpoint(port, expectedWsPath = '', { verifyProcessOwner = false, homeDir = os.homedir() } = {}) {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/json/version`, {
-      redirect:'error', signal: AbortSignal.timeout(1500),
+      redirect: 'error',
+      signal: AbortSignal.timeout(1500),
     });
-    if (!res.ok) return false;
+    if (!res.ok) return null;
     const info = await res.json();
     const wsUrl = new URL(String(info?.webSocketDebuggerUrl || ''));
     if (
       wsUrl.protocol !== 'ws:' ||
-      wsUrl.hostname !== '127.0.0.1' || wsUrl.username || wsUrl.password ||
-      Number(wsUrl.port) !== port ||
+      wsUrl.hostname !== '127.0.0.1' ||
+      Number(wsUrl.port) !== Number(port) ||
+      !wsUrl.pathname.startsWith('/devtools/browser/') ||
       (expectedWsPath && wsUrl.pathname !== expectedWsPath)
     ) {
-      return false;
+      return null;
     }
     if (verifyProcessOwner) {
-      const check = await runHelperAsync(['-Action', 'verify-port', '-Port', String(port)]);
-      return Boolean(check?.verified);
+      const bundle = discoverCodexBundleSync(homeDir);
+      const owned = await verifyPortOwnerAsync(port, bundle);
+      if (!owned) return null;
     }
-    return true;
+    return { port: Number(port), wsPath: wsUrl.pathname, browser: String(info?.Browser || '') };
   } catch {
-    return false;
+    return null;
   }
 }
 
-export async function discoverActiveCodexEndpoint({ verifyProcessOwner = false } = {}) {
-  const fast = findPackagedPortFileFast();
+export async function discoverActiveCodexEndpoint({ verifyProcessOwner = false, homeDir = os.homedir() } = {}) {
+  const candidates = [];
+  const seen = new Set();
+  const push = (port, wsPath = '', source = '') => {
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || seen.has(port)) return;
+    seen.add(port);
+    candidates.push({ port, wsPath, source });
+  };
+
+  // 1. Live listening / CLI debug ports on running official Codex process
+  const pkg = probeCodexPackageSync({ force: true, homeDir });
+  if (pkg?.ok && Array.isArray(pkg.cdpPorts)) {
+    for (const p of pkg.cdpPorts) push(p, '', 'process');
+  }
+
+  // 2. Recorded managed port from previous launch
+  const managed = readManagedPort(homeDir);
+  if (managed) push(managed, '', 'managed');
+
+  // 3. Chromium DevToolsActivePort file in Codex user data dir
+  const fast = findPortFileFast(homeDir);
   const details = fast ? readPortFileDetails(fast.portFile) : null;
-  if (details) {
-    const ok = await verifyLoopbackEndpoint(details.port, details.wsPath, { verifyProcessOwner });
-    if (ok) {
+  if (details) push(details.port, details.wsPath, 'port-file');
+
+  // 4. Default macOS port fallback
+  push(DEFAULT_CDP_PORT, '', 'default');
+
+  for (const cand of candidates) {
+    const verified = await verifyLoopbackEndpoint(cand.port, cand.wsPath, { verifyProcessOwner, homeDir });
+    if (verified) {
       return {
         reachable: true,
-        port: details.port,
-        wsPath: details.wsPath,
-        portFile: fast.portFile,
-        packageFamily: fast.packageFamily,
+        port: verified.port,
+        wsPath: verified.wsPath,
+        browser: verified.browser,
+        source: cand.source,
+        portFile: fast?.portFile || '',
+        packageFamily: CODEX_BUNDLE_ID,
       };
     }
   }
+
   return {
     reachable: false,
     port: 0,
     wsPath: '',
     portFile: fast?.portFile || '',
-    packageFamily: fast?.packageFamily || '',
+    packageFamily: CODEX_BUNDLE_ID,
   };
 }
 
-export function launchCodexViaHelperSync() {
-  return runHelperSync(['-Action', 'launch'], 15000);
+export function findAvailablePort(preferred = DEFAULT_CDP_PORT) {
+  const check = (port) =>
+    new Promise((resolve) => {
+      const server = net.createServer();
+      server.unref();
+      server.once('error', () => resolve(0));
+      server.listen({ host: '127.0.0.1', port }, () => {
+        const addr = server.address();
+        const chosen = typeof addr === 'object' && addr ? addr.port : 0;
+        server.close(() => resolve(chosen));
+      });
+    });
+
+  return (async () => {
+    for (let p = preferred; p < preferred + 40; p++) {
+      const ok = await check(p);
+      if (ok) return ok;
+    }
+    return check(0);
+  })();
+}
+
+export async function quitCodexGracefully(timeoutMs = 10000, homeDir = os.homedir()) {
+  const pkg = probeCodexPackageSync({ force: true, homeDir });
+  if (!pkg?.ok || !pkg.running) return { exited: true, wasRunning: false };
+  try {
+    await execFileAsync(OSASCRIPT, ['-e', `tell application id "${CODEX_BUNDLE_ID}" to quit`], {
+      timeout: 5000,
+    });
+  } catch {}
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const cur = probeCodexPackageSync({ force: true, homeDir });
+    if (!cur.running) return { exited: true, wasRunning: true };
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return { exited: false, wasRunning: true };
+}
+
+export async function launchCodexWithCdp({ port = 0, restart = false, homeDir = os.homedir() } = {}) {
+  const pkg = probeCodexPackageSync({ force: true, homeDir });
+  if (!pkg?.ok) {
+    return { ok: false, error: pkg?.error || 'Codex app not found' };
+  }
+
+  const active = await discoverActiveCodexEndpoint({ verifyProcessOwner: true, homeDir });
+  if (active.reachable) {
+    try {
+      execFileSync(OPEN_BIN, ['-a', pkg.bundlePath], { stdio: 'ignore', timeout: 5000 });
+    } catch {}
+    return {
+      ok: true,
+      alreadyDebuggable: true,
+      port: active.port,
+      bundlePath: pkg.bundlePath,
+    };
+  }
+
+  if (pkg.running) {
+    if (!restart) {
+      return {
+        ok: false,
+        bareCodexRunning: true,
+        bundlePath: pkg.bundlePath,
+        message: 'ChatGPT/Codex is already running without a CDP debug port. Quit it first or run `npm run launch -- --restart`.',
+      };
+    }
+    const quitRes = await quitCodexGracefully(10000, homeDir);
+    if (!quitRes.exited) {
+      return {
+        ok: false,
+        bareCodexRunning: true,
+        message: 'Timed out waiting for ChatGPT/Codex to quit cleanly. Please quit it manually and retry.',
+      };
+    }
+  }
+
+  const targetPort = port || (await findAvailablePort(readManagedPort(homeDir) || DEFAULT_CDP_PORT));
+  if (!targetPort) {
+    return { ok: false, error: 'Could not allocate a free loopback CDP port' };
+  }
+
+  writeManagedPort(targetPort, homeDir);
+  execFileSync(
+    OPEN_BIN,
+    [
+      '-na',
+      pkg.bundlePath,
+      '--args',
+      '--remote-debugging-address=127.0.0.1',
+      `--remote-debugging-port=${targetPort}`,
+    ],
+    { stdio: 'ignore', timeout: 10000 }
+  );
+
+  // Wait up to 15s for the CDP endpoint to come online
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    const ep = await verifyLoopbackEndpoint(targetPort, '', { verifyProcessOwner: true, homeDir });
+    if (ep) {
+      return {
+        ok: true,
+        launched: true,
+        port: ep.port,
+        wsPath: ep.wsPath,
+        bundlePath: pkg.bundlePath,
+      };
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+
+  return {
+    ok: false,
+    launched: true,
+    port: targetPort,
+    bundlePath: pkg.bundlePath,
+    error: `Codex launched, but CDP port ${targetPort} did not respond within 15s.`,
+  };
 }

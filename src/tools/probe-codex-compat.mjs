@@ -10,13 +10,13 @@ import { discoverActiveCodexEndpoint } from '../platform/codex-env.mjs';
 const REQUIRED_SELECTORS = Object.freeze({
   appShellFrame: '[data-app-shell-frame]',
   appShellSurface: '[data-app-shell-page-surface="true"]',
-  appMenuBar: '[data-app-shell-application-menu-bar="true"]',
   appTitlebar: '[data-app-shell-titlebar="true"]',
   composerVariant: '[data-composer-surface-variant]',
   composerEditable: '[data-composer-surface-variant] :is(.ProseMirror, [contenteditable="true"], textarea)',
 });
 
 const OPTIONAL_SELECTORS = Object.freeze({
+  appMenuBar: '[data-app-shell-application-menu-bar="true"]',
   userBubble: '.bg-user-message, [class*="_compactMessageBubble_"], [class*="_accentedBubble_"]',
   prismStyles: '#codex-prism-styles',
   prismDockHost: '#codex-prism-dock-host',

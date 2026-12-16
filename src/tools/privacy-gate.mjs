@@ -20,7 +20,6 @@ const PINNED_README_SCREENSHOTS = Object.freeze([
   { file: 'assets/screenshots/home-studio.jpg', sha256: '7a30cdbf17da77ba8624e7033623f998d374745bb437f00e5170460813832573' },
   { file: 'assets/screenshots/context-vial.jpg', sha256: 'f208521363672ab8125660cbf4920883818308160fbcdf151da33630967e7e16' },
   { file: 'assets/screenshots/prism-dock.jpg', sha256: '84d0aa0b01f6ed5c295c1600e3c279fe44e7a568417a521719410b7ccce92f39' },
-  { file: 'assets/screenshots/star-tavern.jpg', sha256: 'f402d3dc6ae86c88461b3e08e9e52ef2957073f17a7ead4330a4fbf879a9b255' },
 ]);
 
 function matchesPinnedDigest(rootDir, asset) {

@@ -34,14 +34,6 @@
 | ![Shallow-water glass vial and local quota telemetry popover](./assets/screenshots/context-vial.jpg) | ![Prism Dock Live Optical Specimen and scene presets](./assets/screenshots/prism-dock.jpg) |
 | **Physical Vial / Minimal Bar**: shallow-water sloshing & bubbles, model window specs, live TPS / TTFT / cache hit rate, plus 5h & weekly quota bars | **Optical Specimen + Presets**: one-click Ultra / Focus / Eco presets, 4 dark & light theme previews, dual-layer Prism/Aura bubbles & Dark Aura controls |
 
-<div align="center">
-
-![3D Parallax Star Tavern pet stage](./assets/screenshots/star-tavern.jpg)
-
-<sub>On-demand WebGL2 3D Parallax Star Tavern stage with volumetric rays, live companion toggles & 18-entry Interaction Codex</sub>
-
-</div>
-
 ---
 
 ## Credits & macOS Port Highlights
@@ -53,7 +45,7 @@ Built on top of [**XiGuaOhh/codex-prism**](https://github.com/XiGuaOhh/codex-pri
 - **Obsidian Prism Signature Features Ported to Codex Desktop**:
   - **Shallow-Water Context Vial**: physical sloshing glass vial with rising bubbles paired with local read-only Codex model/quota telemetry (never reads chat prompts).
   - **Home Studio Usage Dashboard**: Overview / Models / Quotas tabs, 6 metric cards, activity heatmap, and expand mode backed by local read-only rollout & SQLite aggregation.
-  - **Mascot Beta.5 & 3D Star Tavern**: physical hop transitions, 18-entry Interaction Codex & 4-pet Bond UI, and an on-demand WebGL2 3D Parallax Star Tavern stage.
+  - **Pixel Companions & Bond System**: physical hop transitions, 18-entry Interaction Codex & 4-pet Bond UI, custom 1–4 lineup, winter wardrobe & typing snow.
   - **Optics & Power Upgrades**: dual-layer Prism/Aura user bubbles, Live Optical Specimen & Ultra/Focus/Eco presets, full-height Home horizon glow (`Dark Aura` intensity & `Prism / Neon` style, pointer skimmer, tide swell, liftoff burst & calm zones), transient MacBook battery power guard, OffscreenCanvas WebGL2 ripple worker, and sidebar FLIP motion.
 - **Native macOS Integration**: Spotlight-searchable `~/Applications/Codex (Prism).app`, user-level `LaunchAgent` (`com.codex-prism.daemon`), macOS titlebar trigger placement, `⌥ + ⇧ + P` shortcut hints, macOS font presets, and system symlink safety (`/var`, `/tmp`, `/etc`).
 
@@ -84,7 +76,7 @@ Use **`⌥ + ⇧ + P`** (`Option + Shift + P`) or the title bar prism. Drag the 
 | Look | **Live Optical Specimen** and **Ultra / Focus / Eco** one-click presets at the top; Obsidian, Charcoal, Crystal, and Alabaster previews; toggles for **Context vial**, **Home Studio stats**, **Dark Aura** (`subtle/balanced/vivid` + `prism/neon`), native colors, accents, dual-layer Prism/Aura bubbles, corners, liquid glass, glyph ripples, Dot background, and immersive title bar. |
 | Gallery | The bundled Prism Spectrum video, six locally drawn landscapes, favorites, recent selections and up to 16 local imports. Images support PNG, JPEG, WebP, GIF and AVIF up to 25 MB. MP4 and WebM videos up to 50 MB pause on blur by default. |
 | Motion | Off, Minimal, Smooth and Ultra, plus **Battery power guard** (transiently reduces motion on MacBook battery and restores on AC), smooth caret, sidebar FLIP transitions, task feedback, adaptive rendering, smart power saving, and local UI/code fonts and ligatures. |
-| Pets | Cat and Clawd pair by default, plus the **3D Parallax Star Tavern** stage, Custom team (1–4 companions, reorder & lead selection), **18-entry Interaction Codex & Bond UI**, physical hop transitions, winter wardrobe, typing snow, miniature crabs, and 11 time-based ornaments. |
+| Pets | Cat and Clawd pair by default, with Custom team (1–4 companions, reorder & lead selection), **18-entry Interaction Codex & Bond UI**, physical hop transitions, winter wardrobe, typing snow, miniature crabs, and 11 time-based ornaments. |
 | System | Enable Prism, choose language, restore hidden tabs, check updates, support & credits, or reset appearance without losing the gallery and favorites. |
 
 Under **System → Support & credits**, [GitHub Star](https://github.com/Rentrer/codex-prism-mac) opens the repository along with links to upstream projects [XiGuaOhh/codex-prism](https://github.com/XiGuaOhh/codex-prism) and [RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism).

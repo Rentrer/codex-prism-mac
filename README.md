@@ -14,18 +14,48 @@
 
 > **Non-Affiliation, Attribution & License Notice**
 >
-> - **Codex Prism (macOS) (`codex-prism-mac`) is an independent, unofficial macOS port** of [**Codex Prism**](https://github.com/XiGuaOhh/codex-prism) (`v0.2.1`) by [**XiGuaOhh**](https://github.com/XiGuaOhh), which itself is a port of [**Obsidian Prism**](https://github.com/RMvdesi/obsidian-prism) by [**RMvdesi**](https://github.com/RMvdesi). It is **not affiliated with, endorsed by, or sponsored by OpenAI LLC, XiGuaOhh, or RMvdesi**.
+> - **Codex Prism (macOS) (`codex-prism-mac`) is an independent, unofficial macOS port** of [**Codex Prism**](https://github.com/XiGuaOhh/codex-prism) by [**XiGuaOhh**](https://github.com/XiGuaOhh) and [**Obsidian Prism**](https://github.com/RMvdesi/obsidian-prism) by [**RMvdesi**](https://github.com/RMvdesi). It is **not affiliated with, endorsed by, or sponsored by OpenAI LLC, XiGuaOhh, or RMvdesi**.
 > - Licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)**. Full upstream attributions and derivative modification notices are preserved in [`LICENSE`](./LICENSE), [`NOTICE`](./NOTICE), and [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
+
+---
+
+## Live macOS Screenshots
+
+<div align="center">
+
+![Codex Prism macOS Home: Home Studio usage dashboard, Obsidian horizon glow, winter pixel pets and snowfall](./assets/screenshots/home-studio.jpg)
+
+<sub>Home on macOS: Obsidian horizon glow · character matrix ripple · Home Studio local usage heatmap · 4 winter companions & snowfall</sub>
+
+</div>
+
+| Shallow-Water Context Vial & Local Quota Telemetry | Prism Dock Live Optical Specimen & Scene Presets |
+| :---: | :---: |
+| ![Shallow-water glass vial and local quota telemetry popover](./assets/screenshots/context-vial.jpg) | ![Prism Dock Live Optical Specimen and scene presets](./assets/screenshots/prism-dock.jpg) |
+| **Physical Vial / Minimal Bar**: shallow-water sloshing & bubbles, model window specs, live TPS / TTFT / cache hit rate, plus 5h & weekly quota bars | **Optical Specimen + Presets**: one-click Ultra / Focus / Eco presets, 4 dark & light theme previews, dual-layer Prism/Aura bubbles & Dark Aura controls |
+
+<div align="center">
+
+![3D Parallax Star Tavern pet stage](./assets/screenshots/star-tavern.jpg)
+
+<sub>On-demand WebGL2 3D Parallax Star Tavern stage with volumetric rays, live companion toggles & 18-entry Interaction Codex</sub>
+
+</div>
 
 ---
 
 ## Credits & macOS Port Highlights
 
-Built on top of [**XiGuaOhh/codex-prism**](https://github.com/XiGuaOhh/codex-prism) (`v0.2.1`) and [**RMvdesi/obsidian-prism**](https://github.com/RMvdesi/obsidian-prism):
+Built on top of [**XiGuaOhh/codex-prism**](https://github.com/XiGuaOhh/codex-prism) and [**RMvdesi/obsidian-prism**](https://github.com/RMvdesi/obsidian-prism), tailored for macOS:
 
-- Auto-discovers macOS `ChatGPT.app` / `Codex.app` (`com.openai.codex`) and verifies loopback CDP port ownership via `lsof` + `ps`.
-- Installs a native Spotlight-searchable `~/Applications/Codex (Prism).app` launcher and a user-level `LaunchAgent` (`com.codex-prism.daemon`), with graceful restart confirmation when Codex is already running without a debug port.
-- Adapts titlebar trigger placement for macOS window controls, `⌥ + ⇧ + P` shortcut hints, macOS font presets, and system symlink safety (`/var`, `/tmp`, `/etc`).
+- **Zero-Modification Runtime & Codex 26.1212 Shell Compatibility**: Auto-discovers macOS `ChatGPT.app` / `Codex.app` (`com.openai.codex`) and verifies loopback CDP port ownership via `lsof` + `ps`; natively supports Codex 26.1212's `.app-shell-left-panel` sidebar blur plus `[data-app-shell-workspace-row]` and `[data-composer-body]` wallpaper transparency.
+- **Double-Click Manager & Stuck-Startup Recovery**: Ships [`Codex-Prism-Manager.command`](./Codex-Prism-Manager.command) (auto-discovers Node.js across Homebrew, nvm, Volta, fnm, asdf & mise) and an interactive terminal doctor; escalates `AppleScript quit → SIGTERM → SIGKILL` if a stuck startup dialog blocks relaunch.
+- **Obsidian Prism Signature Features Ported to Codex Desktop**:
+  - **Shallow-Water Context Vial**: physical sloshing glass vial with rising bubbles paired with local read-only Codex model/quota telemetry (never reads chat prompts).
+  - **Home Studio Usage Dashboard**: Overview / Models / Quotas tabs, 6 metric cards, activity heatmap, and expand mode backed by local read-only rollout & SQLite aggregation.
+  - **Mascot Beta.5 & 3D Star Tavern**: physical hop transitions, 18-entry Interaction Codex & 4-pet Bond UI, and an on-demand WebGL2 3D Parallax Star Tavern stage.
+  - **Optics & Power Upgrades**: dual-layer Prism/Aura user bubbles, Live Optical Specimen & Ultra/Focus/Eco presets, full-height Home horizon glow (`Dark Aura` intensity & `Prism / Neon` style, pointer skimmer, tide swell, liftoff burst & calm zones), transient MacBook battery power guard, OffscreenCanvas WebGL2 ripple worker, and sidebar FLIP motion.
+- **Native macOS Integration**: Spotlight-searchable `~/Applications/Codex (Prism).app`, user-level `LaunchAgent` (`com.codex-prism.daemon`), macOS titlebar trigger placement, `⌥ + ⇧ + P` shortcut hints, macOS font presets, and system symlink safety (`/var`, `/tmp`, `/etc`).
 
 ## Use native colors without installing Prism
 
@@ -51,11 +81,11 @@ Use **`⌥ + ⇧ + P`** (`Option + Shift + P`) or the title bar prism. Drag the 
 
 | Tab | Features |
 | --- | --- |
-| Look | Obsidian, Charcoal, Crystal, and Alabaster previews. Follow Codex remembers a palette for each appearance. Picking the other brightness switches to manual mode. Native colors, accents, bubble materials, corners, edge light and glyph ripples are adjustable. Dot background and Immersive title bar have separate switches. Dot shares the current wallpaper. Choose Clear, Frosted or Focus for the title bar. Focus brightens the menu on hover or keyboard focus. |
+| Look | **Live Optical Specimen** and **Ultra / Focus / Eco** one-click presets at the top; Obsidian, Charcoal, Crystal, and Alabaster previews; toggles for **Context vial**, **Home Studio stats**, **Dark Aura** (`subtle/balanced/vivid` + `prism/neon`), native colors, accents, dual-layer Prism/Aura bubbles, corners, liquid glass, glyph ripples, Dot background, and immersive title bar. |
 | Gallery | The bundled Prism Spectrum video, six locally drawn landscapes, favorites, recent selections and up to 16 local imports. Images support PNG, JPEG, WebP, GIF and AVIF up to 25 MB. MP4 and WebM videos up to 50 MB pause on blur by default. |
-| Motion | Off, Minimal, Smooth and Ultra, plus local UI and code fonts and ligatures. Smooth caret is scoped to focused rich text composers. Smooth and Ultra follow IME composition and snap across lines. The OS manages candidate windows and selection. Textareas and reduced motion keep the native caret. |
-| Pets | The cat and Clawd pair is the default. Turn on Custom team and click portraits to choose 1–4 companions. Drag names or press the arrow keys to reorder. Click a name to lead task reactions. Turn the switch off to restore Solo, Pair or All. Winter wardrobe lets you dress each pet individually. Typing snow has its own switch. Try dragging, holding, stacking, miniature crabs, 11 time-based ornaments and the discovery log. |
-| System | Enable Prism, choose language, restore hidden tabs, support the project or reset appearance without losing the gallery and favorites. |
+| Motion | Off, Minimal, Smooth and Ultra, plus **Battery power guard** (transiently reduces motion on MacBook battery and restores on AC), smooth caret, sidebar FLIP transitions, task feedback, adaptive rendering, smart power saving, and local UI/code fonts and ligatures. |
+| Pets | Cat and Clawd pair by default, plus the **3D Parallax Star Tavern** stage, Custom team (1–4 companions, reorder & lead selection), **18-entry Interaction Codex & Bond UI**, physical hop transitions, winter wardrobe, typing snow, miniature crabs, and 11 time-based ornaments. |
+| System | Enable Prism, choose language, restore hidden tabs, check updates, support & credits, or reset appearance without losing the gallery and favorites. |
 
 Under **System → Support & credits**, [GitHub Star](https://github.com/Rentrer/codex-prism-mac) opens the repository along with links to upstream projects [XiGuaOhh/codex-prism](https://github.com/XiGuaOhh/codex-prism) and [RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism).
 
@@ -132,20 +162,33 @@ The standard mode avoids restarting the horizon or rescanning the shell when typ
 
 Installation and normal use require no third-party `npm` dependencies. Supports OpenAI's official macOS `ChatGPT.app` / `Codex.app` (`com.openai.codex`) without touching `.app` bundles, `app.asar`, or code signatures.
 
+### Option A — Double-Click in Finder (Beginner-Friendly)
+
+Download or clone the repository, then double-click **[`Codex-Prism-Manager.command`](./Codex-Prism-Manager.command)** (or run `npm run manage`) for an interactive menu:
+
+- **`[1]` Install / Update & Launch Codex (Prism)** — installs `~/Applications/Codex (Prism).app`, registers the LaunchAgent daemon, and launches Codex (offering graceful restart if bare Codex is running).
+- **`[2]` Launch / Restart Codex (Prism)** — includes automatic stuck-startup recovery.
+- **`[3]` Diagnostics & Codex 26.1212 Compatibility Check** — displays a clear ✅ / ⚠️ / ❌ health report with one-key auto-fix.
+- **`[4]` Stop Daemon** / **`[5]` Uninstall (keep wallpapers & settings)** / **`[6]` Full Purge Uninstall**.
+
+> The `.command` launcher automatically locates Node.js across `PATH`, Homebrew (Apple Silicon & Intel), Volta, nvm, fnm, asdf, and mise.
+
+### Option B — Terminal CLI
+
 ```bash
 git clone https://github.com/Rentrer/codex-prism-mac.git
 cd codex-prism-mac
 
-# 1. Install ~/Applications/Codex (Prism).app, register LaunchAgent daemon, and attach
-npm run install:codex
+# 1. Install ~/Applications/Codex (Prism).app, register LaunchAgent, and launch in one command
+node bin/codex-prism.mjs install --launch --restart
+# Or run separately:
+# npm run install:codex
+# npm run launch -- --restart
 
-# 2. Launch ChatGPT / Codex with a local loopback CDP port (use --restart if already running normally)
-npm run launch -- --restart
-
-# 3. Inspect installation, daemon status, and live DOM compatibility
-npm run status
+# 2. Human-readable health & Codex 26.1212 compatibility check (pass --json for scripts)
 npm run doctor
 npm run probe
+npm run status
 ```
 
 ### Shortcuts & Usage
@@ -156,7 +199,7 @@ npm run probe
 ### Uninstall
 
 ```bash
-# Remove LaunchAgent, ~/Applications/Codex (Prism).app, and live injected UI (preserves ~/.codex-prism/wallpapers)
+# Remove LaunchAgent, ~/Applications/Codex (Prism).app, and live injected UI (preserves ~/.codex-prism/wallpapers & config)
 npm run uninstall:codex
 
 # Full purge including saved wallpapers and config

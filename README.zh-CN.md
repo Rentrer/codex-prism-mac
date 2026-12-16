@@ -14,18 +14,48 @@
 
 > **非官方声明、上游署名与开源协议说明**
 >
-> - **Codex Prism (macOS)（`codex-prism-mac`）是独立开源的非官方 macOS 移植版本**，基于 [**XiGuaOhh**](https://github.com/XiGuaOhh) 开发的 [**Codex Prism**](https://github.com/XiGuaOhh/codex-prism)（`v0.2.1`）以及 [**RMvdesi**](https://github.com/RMvdesi) 原作 [**Obsidian Prism**](https://github.com/RMvdesi/obsidian-prism) 适配至 macOS 版 **OpenAI Codex Desktop**（`ChatGPT.app` / `Codex.app`，`com.openai.codex`）。本项目**与 OpenAI LLC、XiGuaOhh 及 RMvdesi 均无任何官方隶属或背书关系**。
+> - **Codex Prism (macOS)（`codex-prism-mac`）是独立开源的非官方 macOS 移植版本**，基于 [**XiGuaOhh**](https://github.com/XiGuaOhh) 开发的 [**Codex Prism**](https://github.com/XiGuaOhh/codex-prism) 以及 [**RMvdesi**](https://github.com/RMvdesi) 原作 [**Obsidian Prism**](https://github.com/RMvdesi/obsidian-prism) 适配至 macOS 版 **OpenAI Codex Desktop**（`ChatGPT.app` / `Codex.app`，`com.openai.codex`）。本项目**与 OpenAI LLC、XiGuaOhh 及 RMvdesi 均无任何官方隶属或背书关系**。
 > - 本项目整体遵循 **GNU General Public License v3.0（`GPL-3.0-only`）** 开源，所有上游版权声明、衍生修改说明与第三方开源致谢均完整保留于 [`LICENSE`](./LICENSE)、[`NOTICE`](./NOTICE) 与 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。
+
+---
+
+## 实机截图预览（macOS）
+
+<div align="center">
+
+![Codex Prism macOS 首页：Home Studio 用量面板、黑曜光晕、冬装四宠与飘雪](./assets/screenshots/home-studio.jpg)
+
+<sub>首页实机效果：黑曜地平线光晕 · 字符波纹背景 · Home Studio 本地用量热力图 · 四宠冬装与输入区飘雪</sub>
+
+</div>
+
+| 上下文浅水玻璃瓶 & 本地配额遥测 | Prism Dock 实时光学样板 & 一键场景预设 |
+| :---: | :---: |
+| ![上下文浅水玻璃瓶与配额弹层](./assets/screenshots/context-vial.jpg) | ![Prism Dock 实时光学样板与场景预设](./assets/screenshots/prism-dock.jpg) |
+| **实体试管 / 极简长条双模式**：浅水波动、上升气泡、模型窗口规格、实时 TPS / 首字耗时 / 缓存命中率，以及 5h 与周配额进度条 | **实时光学样板 + 场景预设**：一键切换灵动 / 专注 / 省电，四套明暗主题预览、双层 Prism/Aura 气泡与暗色光晕调节 |
+
+<div align="center">
+
+![星辰酒馆 3D 视差选宠舞台](./assets/screenshots/star-tavern.jpg)
+
+<sub>星辰酒馆 3D 视差选宠舞台（WebGL2 景深视差 + 体积光柱 + 实时点选上场阵容 + 18 项互动图鉴）</sub>
+
+</div>
 
 ---
 
 ## 致谢与 macOS 适配亮点
 
-本项目基于 [**XiGuaOhh/codex-prism**](https://github.com/XiGuaOhh/codex-prism)（`v0.2.1`）与 [**RMvdesi/obsidian-prism**](https://github.com/RMvdesi/obsidian-prism) 移植开发，专为 macOS 做了如下适配：
+本项目基于 [**XiGuaOhh/codex-prism**](https://github.com/XiGuaOhh/codex-prism) 与 [**RMvdesi/obsidian-prism**](https://github.com/RMvdesi/obsidian-prism) 移植并持续扩展，专为 macOS 做了如下适配与增强：
 
-- 自动按 `com.openai.codex` 识别官方 `ChatGPT.app` / `Codex.app`，通过 `lsof` 与 `ps` 校验本机回环 CDP 进程归属，绝不修改官方 `.app` 或签名。
-- 安装原生启动器 `~/Applications/Codex (Prism).app`（支持 Spotlight 搜索与普通模式运行时的原生弹窗确认重启）与用户级 `LaunchAgent` 后台守护。
-- 适配 macOS 标题栏按钮避让、快捷键提示（`⌥ + ⇧ + P`）、macOS 原生字体预设与系统软链校验。
+- **零修改官方包与 Codex 26.1212 新壳层兼容**：按 `com.openai.codex` 自动识别官方 `ChatGPT.app` / `Codex.app`，通过 `lsof` + `ps` 校验本机回环 CDP 进程归属；完整适配 Codex 26.1212 的 `.app-shell-left-panel` 侧栏毛玻璃、`[data-app-shell-workspace-row]` 与 `[data-composer-body]` 壁纸透底。
+- **傻瓜式双击管理工具与卡死启动恢复**：提供 Finder 双击即用的 [`Codex-Prism-Manager.command`](./Codex-Prism-Manager.command)（自动查找 Homebrew / nvm / Volta / fnm / asdf / mise 下的 Node.js）与交互式中文体检中心；遇到启动弹窗卡死时自动从 AppleScript 优雅退出逐级升级至 `SIGTERM` / `SIGKILL` 清理并重启。
+- **Obsidian Prism 标志性体验完整移植**：
+  - **上下文浅水波动玻璃瓶**：物理液面晃动、弯月面与气泡粒子，融合本地只读 Codex 模型目录与 5h / 周配额遥测（不读取对话正文）。
+  - **Home Studio 首页本地用量面板**：总览 / 模型 / 模型配额三页签、6 项核心指标卡、热力图与展开双栏模式，基于本地只读 rollout 与 SQLite 聚合。
+  - **伙伴系统 beta.5 与星辰酒馆**：物理跳跃过渡动画、18 项互动图鉴、4 宠亲密度卡片，以及按需开启的 WebGL2 3D 视差「星辰酒馆」选宠舞台。
+  - **光学与性能进阶**：双层 Prism / Aura 用户气泡、实时光学样板与三档一键场景预设、首页地平线光晕（支持 `暗色光晕` 三档 + `棱镜 / 霓虹` 风格、鼠标微光、归潮与发送升空光爆）、MacBook 离电自动省电守护、OffscreenCanvas WebGL2 独立线程波纹与侧栏 FLIP 平滑过渡。
+- **macOS 原生细节**：安装 Spotlight 可搜的 `~/Applications/Codex (Prism).app` 启动器与用户级 `LaunchAgent` 后台守护，适配 macOS 红绿灯/标题栏避让、`⌥ + ⇧ + P` 快捷键、macOS 字体预设与系统软链校验。
 
 ## 只想使用原生配色？
 
@@ -51,11 +81,11 @@
 
 | 页签 | 用法 |
 | --- | --- |
-| 外观 | 黑曜、暖炭、冷晶和暖白提供即时预览。跟随 Codex 时会记住深色和浅色各自的偏好，点击跨明暗的预览会切换到手动模式。另可选原生配色、强调色、气泡材质、圆角、光效强度和字符波纹。Dot 背景适配和沉浸式标题栏可分别开关。开启壁纸时，Dot 透出同一张壁纸。标题栏可选通透、磨砂或沉浸，沉浸模式下悬停或键盘聚焦会提亮菜单。 |
+| 外观 | 顶部提供 **实时光学样板** 与 **灵动 / 专注 / 省电** 一键场景预设；黑曜、暖炭、冷晶和暖白提供即时预览。另可调节 **上下文玻璃瓶**、**首页用量面板**、**暗色光晕（柔和/均衡/鲜明 + 棱镜/霓虹）**、原生配色、强调色、双层 Prism/Aura 气泡材质、圆角、液态玻璃、字符波纹、Dot 背景适配与沉浸式标题栏。 |
 | 壁纸 | 内置一段极光视频和六幅本机绘制的风景。支持收藏、最近使用和本地图库，最多保留 16 个本地文件。图片支持 PNG、JPEG、WebP、GIF、AVIF，最大 25 MB。视频支持 MP4 或 WebM，最大 50 MB，默认失焦暂停。 |
-| 动效 | 关闭、轻微、顺滑和灵动四档。顺滑和灵动模式下，平滑光标跟随中文组词与连续输入，换行时直接定位。选区和候选框仍由系统处理。普通文本域、轻微模式和减少动效时使用原生光标。可选择本机界面与代码字体以及连字。 |
-| 伙伴 | 默认是紫猫和 Clawd。打开「自由编队」可点头像任选 1～4 只，拖动名字或用左右键排序。点名字可换领队，领队负责任务动作。关闭后恢复原先的单只、双宠或全员预设。打开「全员冬装」后还能单独换装，「打字落雪」另有开关。另有迷你蟹、11 种昼夜摆件和互动图鉴。可点击、长按、拖动或堆叠伙伴。 |
-| 系统 | 总开关、语言、页签管理、支持项目与界面重置。重置会保留图库和收藏。 |
+| 动效 | 关闭、轻微、顺滑和灵动四档，包含 **离电省电守护（MacBook 拔电自动暂降动效，插电自动恢复）**、平滑光标、侧栏 FLIP 动画、任务反馈（任务流光/灵动岛/桌宠工作台）、渲染性能、智能节能，以及本机界面与代码字体和连字。 |
+| 伙伴 | 默认紫猫和 Clawd，支持 **星辰酒馆 3D 视差选宠舞台** 与 **自由编队**（任选 1～4 只、排序与换领队）、**18 项互动图鉴与亲密度卡片**、跳跃物理过渡动画、全员/单独冬装换装、打字落雪、迷你蟹与 11 种昼夜摆件。可点击、长按、拖动或堆叠伙伴。 |
+| 系统 | 总开关、语言、页签管理、检查更新、支持与致谢、界面重置（保留图库与收藏）。 |
 
 在 **系统 → 支持与致谢** 里，可以访问本仓库 [codex-prism-mac](https://github.com/Rentrer/codex-prism-mac) 以及上游项目 [XiGuaOhh/codex-prism](https://github.com/XiGuaOhh/codex-prism) 与 [RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism)。
 
@@ -129,22 +159,35 @@
 
 ## 快速安装与使用（macOS · Node.js >= 22）
 
-运行和安装无需第三方 `npm` 依赖：
+运行和安装无需任何第三方 `npm` 依赖，提供 **双击图形菜单（推荐新手）** 与 **命令行** 两种方式：
+
+### 方式一：Finder 双击一键管理（推荐）
+
+下载或克隆本仓库后，直接双击根目录下的 **[`Codex-Prism-Manager.command`](./Codex-Prism-Manager.command)**（或在终端运行 `npm run manage`），按数字即可完成全部操作：
+
+- **`[1]` 一键安装 / 更新并启动 Codex (Prism)**：自动部署启动器、注册后台守护，并检测是否需要重启普通模式的 Codex。
+- **`[2]` 启动 / 重启 Codex (Prism)**：内置 26.1212 启动弹窗卡死恢复机制。
+- **`[3]` 一键体检与 Codex 26.1212 兼容诊断**：以 ✅ / ⚠️ / ❌ 直观展示所有检查项，并支持一键自动修复。
+- **`[4]` 停止后台守护进程** / **`[5]` 卸载（保留壁纸与设置）** / **`[6]` 彻底卸载（二次确认清理全部配置与壁纸）**。
+
+> 双击脚本会自动探测 `PATH`、Homebrew（Apple Silicon / Intel）、Volta、nvm、fnm、asdf 与 mise 下的 Node.js；若未安装会给出清晰安装提示。
+
+### 方式二：终端命令行
 
 ```bash
 git clone https://github.com/Rentrer/codex-prism-mac.git
 cd codex-prism-mac
 
-# 1. 安装启动器 App、注册 LaunchAgent 守护并尝试自动挂载
-npm run install:codex
+# 1. 一键安装启动器 App、注册 LaunchAgent 守护并直接启动 Codex (Prism)
+node bin/codex-prism.mjs install --launch --restart
+# 或分步执行：
+# npm run install:codex
+# npm run launch -- --restart
 
-# 2. 以调试模式启动 ChatGPT / Codex（若已普通运行可加 --restart 优雅重启接管）
-npm run launch -- --restart
-
-# 3. 查看运行状态、健康诊断与只读 DOM 契约探针
-npm run status
+# 2. 一键中文体检（支持 Codex 26.1212 兼容检查，加 --json 输出机器格式）
 npm run doctor
 npm run probe
+npm run status
 ```
 
 ### 日常使用
@@ -154,7 +197,7 @@ npm run probe
 ### 卸载与还原
 
 ```bash
-# 停止守护、移除 LaunchAgent 与启动器 App，并热还原 Codex 原生外观（默认保留壁纸）
+# 停止守护、移除 LaunchAgent 与启动器 App，并热还原 Codex 原生外观（默认保留壁纸与设置）
 npm run uninstall:codex
 
 # 连同本地配置与壁纸目录一并彻底清理

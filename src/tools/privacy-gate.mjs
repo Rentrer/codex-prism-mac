@@ -15,6 +15,7 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 const REQUIRED_LEGAL_FILES = ['LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'README.zh-CN.md', 'package.json'];
 const BINARY_MEDIA_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.mp4', '.webm', '.bin', '.exe']);
+const GENERIC_CI_USERS = new Set(['runner', 'runneradmin', 'root', 'admin', 'user', 'ubuntu', 'vscode', 'codespace', 'github']);
 const PINNED_README_SCREENSHOTS = Object.freeze([
   { file: 'assets/screenshots/home-studio.jpg', sha256: '7a30cdbf17da77ba8624e7033623f998d374745bb437f00e5170460813832573' },
   { file: 'assets/screenshots/context-vial.jpg', sha256: 'f208521363672ab8125660cbf4920883818308160fbcdf151da33630967e7e16' },
@@ -41,6 +42,7 @@ function walkFiles(dir, out = []) {
 export function runPrivacyAndLicenseGate({ rootDir = REPO_ROOT } = {}) {
   const errors = [];
   const currentUser = os.userInfo().username;
+  const checkRawUsername = Boolean(currentUser && currentUser.length >= 3 && !GENERIC_CI_USERS.has(currentUser.toLowerCase()));
 
   for (const rel of REQUIRED_LEGAL_FILES) {
     if (!fs.existsSync(path.join(rootDir, rel))) {
@@ -89,7 +91,7 @@ export function runPrivacyAndLicenseGate({ rootDir = REPO_ROOT } = {}) {
       continue;
     }
     const content = fs.readFileSync(full, 'utf8');
-    if (currentUser && currentUser.length >= 3 && content.includes(currentUser)) {
+    if (checkRawUsername && content.includes(currentUser)) {
       errors.push(`Detected local OS username leak in ${rel}`);
     }
     if (/C:\\Users\\[A-Za-z0-9._-]+/i.test(content) || /\/Users\/[A-Za-z0-9._-]+/.test(content)) {

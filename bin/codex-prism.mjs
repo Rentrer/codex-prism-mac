@@ -1,15 +1,13 @@
 #!/usr/bin/env node
 /**
  * Codex Prism CLI
- * Subcommands: install | uninstall [--purge] | launch | daemon | stop | status | doctor | probe
+ * Subcommands: install [--launch] | uninstall [--purge] | launch [--restart] | manage | daemon | stop | status | doctor [--json] | probe
  * Licensed under GPL-3.0-only
  */
 import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { getPaths, readConfig, readRuntimeState } from '../src/config/store.mjs';
 import { readExistingDaemonPid, runDaemon, stopDaemonAndWait } from '../src/daemon/daemon.mjs';
-import { discoverActiveCodexEndpoint, probeCodexPackage } from '../src/platform/codex-env.mjs';
+import { discoverActiveCodexEndpoint } from '../src/platform/codex-env.mjs';
 import {
   getScheduledTaskStatus,
   installEntrypoints,
@@ -20,6 +18,11 @@ import {
 } from '../src/platform/mac-launcher.mjs';
 import { resetUi } from '../src/updates/service.mjs';
 import { probeCodexCompat } from '../src/tools/probe-codex-compat.mjs';
+import {
+  collectDoctorReport,
+  formatDoctorReport,
+  runInteractiveManager,
+} from '../src/tools/mac-manager.mjs';
 
 const args = process.argv.slice(2);
 const cmd = args[0] || 'status';
@@ -44,15 +47,20 @@ async function cmdInstall() {
   }
 
   const ok=!!daemonPid && state?.daemonPid===daemonPid && ['ready','waiting-for-codex','waiting-for-window','bare-codex-running'].includes(state.status);
-  if(!ok) process.exitCode=1;
+  let launch = null;
+  if (ok && flags.has('--launch')) {
+    launch = await launchCodexAndEnsureDaemon(undefined, { restart: flags.has('--restart') });
+  }
+  if(!ok || (launch && !launch.ok)) process.exitCode=1;
   console.log(
     JSON.stringify(
       {
         ...entry,
-        ok,
+        ok: ok && (!launch || Boolean(launch.ok)),
         daemonPid,
         daemonAlive: Boolean(daemonPid),
         state,
+        ...(launch ? { launch } : {}),
       },
       null,
       2
@@ -94,34 +102,12 @@ async function cmdStatus() {
 }
 
 async function cmdDoctor() {
-  const paths = getPaths();
-  const pkg = await probeCodexPackage({ force: true }).catch((err) => ({ ok: false, error: err?.message || String(err) }));
-  const endpoint = await discoverActiveCodexEndpoint({ verifyProcessOwner: true });
-  const daemonPid = readExistingDaemonPid();
-  const state = readRuntimeState();
-  const task = getScheduledTaskStatus();
-  let probeRes = null;
-  if (endpoint.reachable) {
-    probeRes = await probeCodexCompat({ port: endpoint.port }).catch((err) => ({ ok: false, error: err?.message || String(err) }));
+  const report = await collectDoctorReport();
+  if (flags.has('--json')) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
   }
-  console.log(
-    JSON.stringify(
-      {
-        ok: Boolean(pkg?.ok && daemonPid),
-        nodeVersion: process.version,
-        package: pkg,
-        daemonPid,
-        daemonAlive: Boolean(daemonPid),
-        scheduledTask: task,
-        endpoint,
-        state,
-        compatProbe: probeRes,
-        dataDir: paths.root,
-      },
-      null,
-      2
-    )
-  );
+  console.log(formatDoctorReport(report, { color: Boolean(process.stdout.isTTY) }));
 }
 
 switch (cmd) {
@@ -133,6 +119,9 @@ switch (cmd) {
     break;
   case 'launch':
     console.log(JSON.stringify(await launchCodexAndEnsureDaemon(undefined, { restart: flags.has('--restart') }), null, 2));
+    break;
+  case 'manage':
+    await runInteractiveManager();
     break;
   case 'daemon':
     await runDaemon();
@@ -160,6 +149,6 @@ switch (cmd) {
     break;
   }
   default:
-    console.log('Usage: node bin/codex-prism.mjs <install|uninstall [--purge]|launch|daemon|stop|reset-ui|status|doctor|probe>');
+    console.log('Usage: node bin/codex-prism.mjs <install [--launch] [--restart]|uninstall [--purge]|launch [--restart]|manage|daemon|stop|reset-ui|status|doctor [--json]|probe>');
     break;
 }

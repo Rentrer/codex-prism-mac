@@ -19,11 +19,13 @@ export function resetUi(homeDir){
 }
 const label=slot=>slot?.ui.version||BASE_VERSION;
 const busy=new Set(['checking','fetching','applying']);
-const known=new Set(['rate','unpublished','incompatible','download','expired','recovery','interrupted']);
+const known=new Set(['rate','denied','unpublished','incompatible','download','expired','recovery','interrupted']);
+const timedOut=err=>err?.name==='TimeoutError'||err?.cause?.name==='TimeoutError'||err?.cause?.code==='UND_ERR_CONNECT_TIMEOUT';
 
 export function createUpdater({homeDir,notify=()=>{},request=fetch,verify=verifyPackage,now=Date.now}={}){
   const file=statusFile(homeDir);
   let active=null,previous=null,canRollback=false,phase='idle',offer=null,job=null;
+  let published=null;
   function slot(raw,expected) {
     const ui=verify(raw,expected);
     if(compare(ui.version,BASE_VERSION)<=0) throw Error('incompatible');
@@ -50,7 +52,7 @@ export function createUpdater({homeDir,notify=()=>{},request=fetch,verify=verify
     active=previous=null;canRollback=false;phase='recovery';
   }
   function state(){
-    return {phase,current:label(active),previous:canRollback?label(previous):null,
+    return {phase,base:BASE_VERSION,published,current:label(active),previous:canRollback?label(previous):null,
       available:offer?.version||null,bytes:offer?.size||0};
   }
   function update(next,restore=null){
@@ -63,8 +65,10 @@ export function createUpdater({homeDir,notify=()=>{},request=fetch,verify=verify
     try {
       if(checking){
         offer=null;
+        published=null;
         update('checking');
         const asset=await latest(request);
+        published=asset.version;
         if(compare(asset.version,label(active))<=0)return update('current');
         offer={...asset,expires:now()+600000};
         return update(asset.manual?'incompatible':'available');
@@ -77,7 +81,7 @@ export function createUpdater({homeDir,notify=()=>{},request=fetch,verify=verify
         let raw;
         try { raw=await download(asset,request); }
         catch(err){
-          if(['integrity','limit','redirect','rate'].includes(err.message)) throw err;
+          if(timedOut(err)||['integrity','limit','redirect','rate','denied'].includes(err.message)) throw err;
           throw Error('download');
         }
         next=slot(raw,asset.version);
@@ -90,7 +94,7 @@ export function createUpdater({homeDir,notify=()=>{},request=fetch,verify=verify
       update('applying');
     } catch(err){
       offer=null;
-      update(known.has(err.message)?err.message:checking?'network':'rejected');
+      update(timedOut(err)?'timeout':known.has(err.message)?err.message:checking?'network':'rejected');
     }
   }
   // Only the daemon poll loop may switch bundles. A failed window or save

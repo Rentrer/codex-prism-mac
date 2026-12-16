@@ -12,9 +12,10 @@ import {download,latest} from '../src/updates/github.mjs';
 import {createUpdater,resetUi} from '../src/updates/service.mjs';
 import {getPaths} from '../src/config/store.mjs';
 import {stopDaemonAndWait,WINDOW_STATUS} from '../src/daemon/daemon.mjs';
-import {buildLaunchAgentPlist,buildLauncherScript} from '../src/platform/mac-launcher.mjs';
+import {buildLaunchAgentPlist,buildLauncherScript,createLauncherAppBundle,LAUNCHER_BUNDLE_ID} from '../src/platform/mac-launcher.mjs';
 import {CdpSession,listEligiblePages} from '../src/cdp/transport.mjs';
 import {extractRemoteDebugPortFromCommand,parseProcessTable,verifyLoopbackEndpoint} from '../src/platform/codex-env.mjs';
+import {probeCodexCompat} from '../src/tools/probe-codex-compat.mjs';
 
 const keys=generateKeyPairSync('ec',{namedCurve:'P-256'});
 const verify=(raw,v)=>verifyPackage(raw,v,keys.publicKey);
@@ -150,6 +151,48 @@ test('offline, missing release, throttling, malformed source and stale offers ar
   assert.equal(s.state().phase,'expired');
   assert.equal(f.calls.length,1);
 });
+test('a manual update tolerates one transient gateway failure within the original deadline',async t=>{
+  const calls=[];
+  const request=async(url,init)=>{
+    calls.push({url,signal:init.signal});
+    if(calls.length%2) return new Response(null,{status:502});
+    return url.endsWith('/latest') ? Response.json(meta(next,raw)) : new Response(raw);
+  };
+  const s=createUpdater({homeDir:home(t),verify,request});
+  const entry={};
+  await s.command(entry,{action:'check'});
+  assert.equal(s.state().phase,'available');
+  assert.equal(calls.length,2);
+  await s.command(entry,{action:'install',version:next});
+  assert.equal(s.pending,true);
+  assert.equal(calls.length,4);
+  for(const i of [0,2]){
+    assert.equal(calls[i].url,calls[i+1].url);
+    assert.equal(calls[i].signal,calls[i+1].signal);
+  }
+  let count=0;
+  await assert.rejects(latest(async()=>{count++;return new Response(null,{status:503})}),/download/);
+  assert.equal(count,2);
+});
+test('manual checks distinguish a newer local UI, timeouts and access refusals',async t=>{
+  const entry={};
+  for(const [request,status] of [
+    [async()=>{throw new DOMException('Aborted','TimeoutError')},'timeout'],
+    [async()=>new Response(null,{status:403}),'denied'],
+    [async()=>new Response(null,{status:403,headers:{'x-ratelimit-remaining':'0'}}),'rate'],
+  ]){
+    let count=0;
+    const s=createUpdater({homeDir:home(t),request:()=>{count++;return request()}});
+    await s.command(entry,{action:'check'});
+    assert.equal(s.state().phase,status);assert.equal(count,1);
+    assert.equal(s.state().current,BASE_VERSION);
+  }
+  const old=fixture(t,'0.0.1');
+  await old.service.command(old.entry,{action:'check'});
+  assert.equal(old.service.state().published,'0.0.1');
+  assert.equal(old.service.state().base,BASE_VERSION);
+  assert.equal(old.service.state().available,null);
+});
 test('GitHub release requests reject draft builds, cross-origin redirect chains and truncated payloads',async()=>{
   const m=meta(next,raw);
   await assert.rejects(latest(async()=>Response.json({...m,prerelease:true})),/incompatible/);
@@ -182,10 +225,45 @@ test('loopback fetches reject redirects, sockets reject unrelated routes, Chines
   assert.throws(()=>new CdpSession('ws://127.0.0.1:45001/unrelated',45001));
   const plist=buildLaunchAgentPlist({nodeExe:'/usr/local/bin/node',cliPath:'/tmp/测试 目录/bin/codex-prism.mjs',dataRoot:'/tmp/测试 目录',logFile:'/tmp/测试 目录/daemon.log'});
   assert.match(plist,/测试 目录/);
+  assert.match(plist,/<key>LimitLoadToSessionType<\/key>\s*<string>Aqua<\/string>/);
+  assert.match(plist,/<key>ProcessType<\/key>\s*<string>Background<\/string>/);
   const script=buildLauncherScript({nodeExe:'/usr/local/bin/node',cliPath:'/tmp/测试 目录/bin/codex-prism.mjs'});
   assert.match(script,/测试 目录/);
   assert.equal(extractRemoteDebugPortFromCommand('/Applications/ChatGPT.app/Contents/MacOS/ChatGPT --remote-debugging-port=9341'),9341);
   assert.equal(parseProcessTable('  3022 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT\n').length,1);
+});
+test('macOS launcher app installs atomically with ad-hoc codesign and refuses unrelated bundles',t=>{
+  const dir=home(t);
+  const appPath=path.join(dir,'Applications','Codex (Prism).app');
+  const first=createLauncherAppBundle({appPath,nodeExe:'/usr/local/bin/node',cliPath:'/tmp/codex-prism.mjs',codexBundlePath:''});
+  assert.equal(first.appPath,appPath);
+  assert.equal(fs.existsSync(path.join(appPath,'Contents','MacOS','CodexPrismLauncher')),true);
+  assert.match(fs.readFileSync(path.join(appPath,'Contents','Info.plist'),'utf8'),new RegExp(LAUNCHER_BUNDLE_ID));
+  const second=createLauncherAppBundle({appPath,nodeExe:'/usr/local/bin/node',cliPath:'/tmp/codex-prism.mjs',codexBundlePath:''});
+  assert.equal(second.appPath,appPath);
+  assert.deepEqual(fs.readdirSync(path.join(dir,'Applications')).filter(n=>n.startsWith('.codex-prism-stage-')),[]);
+  const foreignApp=path.join(dir,'Applications','Other.app');
+  fs.mkdirSync(path.join(foreignApp,'Contents'),{recursive:true});
+  fs.writeFileSync(path.join(foreignApp,'Contents','Info.plist'),
+    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.other</string></dict></plist>');
+  assert.throws(()=>createLauncherAppBundle({appPath:foreignApp,nodeExe:'/usr/local/bin/node',cliPath:'/tmp/codex-prism.mjs',codexBundlePath:''}),/unrelated app/);
+});
+test('layout diagnostics include detached windows and tolerate a closing window',async t=>{
+  const pages=['A','B','C'].map((id,i)=>({type:'page',id,title:'private',
+    url:i?'app://-/detached-window.html':'app://-/index.html',
+    webSocketDebuggerUrl:'ws://127.0.0.1:45001/devtools/page/'+id}));
+  t.mock.method(globalThis,'fetch',async()=>Response.json(pages));
+  t.mock.method(CdpSession.prototype,'connect',async()=>{});
+  t.mock.method(CdpSession.prototype,'evaluate',async function(){
+    if(this.wsUrl.endsWith('C'))throw Error('private');
+    return {required:{composerEditable:1},layout:{issues:this.wsUrl.endsWith('B')?['sidebarBlur']:[]}};
+  });
+  const result=await probeCodexCompat({port:45001});
+  assert.equal(result.ok,false);
+  assert.equal(result.pageId,'A');
+  assert.deepEqual(result.windows.map(w=>w.ok),[true,false,false]);
+  assert.deepEqual(result.windows[1].layout.issues,['sidebarBlur']);
+  assert.doesNotMatch(JSON.stringify(result),/private|ws:\/\//);
 });
 test('native theme export uses all four actual surface, ink and accent colors',()=>{
   const palettes=vm.runInNewContext(files['native-theme.js']+'\nnativePalettes');

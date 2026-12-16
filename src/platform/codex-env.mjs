@@ -269,6 +269,7 @@ export function probeCodexPackageSync({ force = false, homeDir = os.homedir() } 
     installLocation: bundle.bundlePath,
     running: mains.length > 0,
     pids,
+    mainPids: pids,
     cdpPorts,
     bareCodexRunning: mains.length > 0 && cdpPorts.length === 0,
   };
@@ -383,21 +384,63 @@ export function findAvailablePort(preferred = DEFAULT_CDP_PORT) {
   })();
 }
 
-export async function quitCodexGracefully(timeoutMs = 10000, homeDir = os.homedir()) {
+async function waitForCodexExit(timeoutMs, homeDir) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const cur = probeCodexPackageSync({ force: true, homeDir });
+    if (!cur.running) return true;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return !probeCodexPackageSync({ force: true, homeDir }).running;
+}
+
+function signalCodexMainPids(pkg, signal) {
+  const pids = Array.isArray(pkg?.mainPids)
+    ? pkg.mainPids
+    : Array.isArray(pkg?.pids)
+      ? pkg.pids
+      : [];
+  let sent = 0;
+  for (const pid of pids) {
+    if (!Number.isInteger(pid) || pid <= 1) continue;
+    try {
+      process.kill(pid, signal);
+      sent += 1;
+    } catch {}
+  }
+  return sent;
+}
+
+export async function quitCodexGracefully(timeoutMs = 10000, homeDir = os.homedir(), { forceFallback = true } = {}) {
   const pkg = probeCodexPackageSync({ force: true, homeDir });
-  if (!pkg?.ok || !pkg.running) return { exited: true, wasRunning: false };
+  if (!pkg?.ok || !pkg.running) return { exited: true, wasRunning: false, method: 'none' };
   try {
     await execFileAsync(OSASCRIPT, ['-e', `tell application id "${CODEX_BUNDLE_ID}" to quit`], {
       timeout: 5000,
     });
-  } catch {}
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const cur = probeCodexPackageSync({ force: true, homeDir });
-    if (!cur.running) return { exited: true, wasRunning: true };
-    await new Promise((r) => setTimeout(r, 250));
+  } catch {
+    // A stuck startup modal on Codex 26.1212 can swallow AppleEvent quit; fall through to signals.
   }
-  return { exited: false, wasRunning: true };
+  const gracefulWait = forceFallback ? Math.min(4000, timeoutMs) : timeoutMs;
+  if (await waitForCodexExit(gracefulWait, homeDir)) {
+    return { exited: true, wasRunning: true, method: 'applescript' };
+  }
+  if (!forceFallback) return { exited: false, wasRunning: true, method: 'timeout' };
+
+  const curTerm = probeCodexPackageSync({ force: true, homeDir });
+  if (!curTerm.running) return { exited: true, wasRunning: true, method: 'applescript' };
+  signalCodexMainPids(curTerm, 'SIGTERM');
+  if (await waitForCodexExit(2500, homeDir)) {
+    return { exited: true, wasRunning: true, method: 'sigterm' };
+  }
+
+  const curKill = probeCodexPackageSync({ force: true, homeDir });
+  if (!curKill.running) return { exited: true, wasRunning: true, method: 'sigterm' };
+  signalCodexMainPids(curKill, 'SIGKILL');
+  if (await waitForCodexExit(2000, homeDir)) {
+    return { exited: true, wasRunning: true, method: 'sigkill' };
+  }
+  return { exited: false, wasRunning: true, method: 'timeout' };
 }
 
 export async function launchCodexWithCdp({ port = 0, restart = false, homeDir = os.homedir() } = {}) {
@@ -481,8 +524,9 @@ export async function launchCodexWithCdp({ port = 0, restart = false, homeDir = 
   return {
     ok: false,
     launched: true,
+    stuckStartup: true,
     port: targetPort,
     bundlePath: pkg.bundlePath,
-    error: `Codex launched, but CDP port ${targetPort} did not respond within 15s.`,
+    error: `Codex launched, but CDP port ${targetPort} did not respond within 15s (startup dialog may be stuck).`,
   };
 }

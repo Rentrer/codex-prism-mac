@@ -16,7 +16,10 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const BIN_CLI = path.join(REPO_ROOT, 'bin', 'codex-prism.mjs');
 
 export const TASK_NAME = 'com.codex-prism.daemon';
+export const LAUNCHER_BUNDLE_ID = 'com.codex-prism.launcher';
 const LAUNCHCTL = '/bin/launchctl';
+const CODESIGN = '/usr/bin/codesign';
+const PLUTIL = '/usr/bin/plutil';
 
 function xmlEscape(str) {
   return String(str)
@@ -61,6 +64,10 @@ export function buildLaunchAgentPlist({ nodeExe, cliPath, dataRoot, logFile }) {
     <key>SuccessfulExit</key>
     <false/>
   </dict>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>ProcessType</key>
+  <string>Background</string>
   <key>StandardOutPath</key>
   <string>${xmlEscape(logFile)}</string>
   <key>StandardErrorPath</key>
@@ -83,7 +90,11 @@ exec ${nodeQ} ${cliQ} launch "$@"
 set -euo pipefail
 OUT="$(${nodeQ} ${cliQ} launch 2>&1 || true)"
 if printf '%s' "$OUT" | /usr/bin/grep -q '"bareCodexRunning": true'; then
-  if /usr/bin/osascript -e 'display dialog "ChatGPT / Codex 当前正在普通模式下运行。是否优雅重启并启用 Codex Prism？" buttons {"取消", "重启并启用"} default button "重启并启用" with title "Codex Prism"' >/dev/null 2>&1; then
+  if /usr/bin/osascript -e 'display dialog "ChatGPT / Codex 当前正在普通模式下运行。是否重启并启用 Codex Prism？" buttons {"取消", "重启并启用"} default button "重启并启用" with title "Codex Prism"' >/dev/null 2>&1; then
+    exec ${nodeQ} ${cliQ} launch --restart >/dev/null 2>&1
+  fi
+elif printf '%s' "$OUT" | /usr/bin/grep -q '"stuckStartup": true'; then
+  if /usr/bin/osascript -e 'display dialog "Codex 启动超时（可能卡在启动弹窗）。是否清理卡住进程并重新打开 Codex (Prism)？" buttons {"取消", "清理并重启"} default button "清理并重启" with title "Codex Prism"' >/dev/null 2>&1; then
     exec ${nodeQ} ${cliQ} launch --restart >/dev/null 2>&1
   fi
 fi
@@ -97,21 +108,48 @@ exec /usr/bin/open -na ${shQuote(bundlePath)}
 `;
 }
 
-function createLauncherAppBundle({ appPath, nodeExe, cliPath, codexBundlePath }) {
-  const contentsDir = path.join(appPath, 'Contents');
-  const macosDir = path.join(contentsDir, 'MacOS');
-  const resourcesDir = path.join(contentsDir, 'Resources');
-  fs.mkdirSync(macosDir, { recursive: true, mode: 0o755 });
-  fs.mkdirSync(resourcesDir, { recursive: true, mode: 0o755 });
+function readAppBundleId(appPath) {
+  const plistPath = path.join(appPath, 'Contents', 'Info.plist');
+  if (!fs.existsSync(plistPath)) return '';
+  try {
+    const raw = execFileSync(PLUTIL, ['-convert', 'json', '-o', '-', plistPath], {
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    return String(JSON.parse(raw)?.CFBundleIdentifier || '');
+  } catch {
+    return '';
+  }
+}
 
-  let iconFile = '';
-  const sourceIcon = path.join(codexBundlePath, 'Contents', 'Resources', 'electron.icns');
-  if (fs.existsSync(sourceIcon)) {
-    fs.copyFileSync(sourceIcon, path.join(resourcesDir, 'app.icns'));
-    iconFile = 'app.icns';
+export function createLauncherAppBundle({ appPath, nodeExe, cliPath, codexBundlePath, sign = true }) {
+  const parentDir = path.dirname(appPath);
+  fs.mkdirSync(parentDir, { recursive: true, mode: 0o755 });
+
+  if (fs.existsSync(appPath)) {
+    const existingId = readAppBundleId(appPath);
+    if (existingId && existingId !== LAUNCHER_BUNDLE_ID) {
+      throw new Error(`Refusing to overwrite unrelated app at ${appPath} (${existingId}).`);
+    }
   }
 
-  const plist = `<?xml version="1.0" encoding="UTF-8"?>
+  const stageDir = fs.mkdtempSync(path.join(parentDir, '.codex-prism-stage-'));
+  const stageApp = path.join(stageDir, path.basename(appPath));
+  try {
+    const contentsDir = path.join(stageApp, 'Contents');
+    const macosDir = path.join(contentsDir, 'MacOS');
+    const resourcesDir = path.join(contentsDir, 'Resources');
+    fs.mkdirSync(macosDir, { recursive: true, mode: 0o755 });
+    fs.mkdirSync(resourcesDir, { recursive: true, mode: 0o755 });
+
+    let iconFile = '';
+    const sourceIcon = codexBundlePath ? path.join(codexBundlePath, 'Contents', 'Resources', 'electron.icns') : '';
+    if (sourceIcon && fs.existsSync(sourceIcon)) {
+      fs.copyFileSync(sourceIcon, path.join(resourcesDir, 'app.icns'));
+      iconFile = 'app.icns';
+    }
+
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -120,11 +158,11 @@ function createLauncherAppBundle({ appPath, nodeExe, cliPath, codexBundlePath })
   <key>CFBundleDisplayName</key>
   <string>Codex (Prism)</string>
   <key>CFBundleIdentifier</key>
-  <string>com.codex-prism.launcher</string>
+  <string>${LAUNCHER_BUNDLE_ID}</string>
   <key>CFBundleVersion</key>
-  <string>0.2.2</string>
+  <string>0.2.3</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.2.2</string>
+  <string>0.2.3</string>
   <key>CFBundleExecutable</key>
   <string>CodexPrismLauncher</string>
   <key>CFBundlePackageType</key>
@@ -134,10 +172,35 @@ function createLauncherAppBundle({ appPath, nodeExe, cliPath, codexBundlePath })
 ${iconFile ? `  <key>CFBundleIconFile</key>\n  <string>${iconFile}</string>\n` : ''}</dict>
 </plist>
 `;
-  fs.writeFileSync(path.join(contentsDir, 'Info.plist'), plist, 'utf8');
-  const execFile = path.join(macosDir, 'CodexPrismLauncher');
-  fs.writeFileSync(execFile, buildLauncherScript({ nodeExe, cliPath, interactive: true }), { mode: 0o755 });
-  fs.chmodSync(execFile, 0o755);
+    fs.writeFileSync(path.join(contentsDir, 'Info.plist'), plist, 'utf8');
+    const execFile = path.join(macosDir, 'CodexPrismLauncher');
+    fs.writeFileSync(execFile, buildLauncherScript({ nodeExe, cliPath, interactive: true }), { mode: 0o755 });
+    fs.chmodSync(execFile, 0o755);
+
+    let signed = false;
+    if (sign && fs.existsSync(CODESIGN)) {
+      try {
+        execFileSync(CODESIGN, ['--force', '--sign', '-', stageApp], { stdio: 'ignore', timeout: 10000 });
+        signed = true;
+      } catch {}
+    }
+
+    const backupApp = path.join(stageDir, 'previous.app');
+    const hadExisting = fs.existsSync(appPath);
+    if (hadExisting) fs.renameSync(appPath, backupApp);
+    try {
+      fs.renameSync(stageApp, appPath);
+    } catch (err) {
+      if (hadExisting && fs.existsSync(backupApp) && !fs.existsSync(appPath)) {
+        try { fs.renameSync(backupApp, appPath); } catch {}
+      }
+      throw err;
+    }
+
+    return { appPath, signed };
+  } finally {
+    fs.rmSync(stageDir, { recursive: true, force: true });
+  }
 }
 
 function getGuiDomain() {
@@ -163,14 +226,16 @@ export function installEntrypoints(homeDir = os.homedir()) {
   // macOS native .app launcher under ~/Applications/Codex (Prism).app
   const launcherAppPath = getLauncherAppPath(homeDir);
   let launcherAppCreated = false;
+  let launcherAppSigned = false;
   try {
-    createLauncherAppBundle({
+    const res = createLauncherAppBundle({
       appPath: launcherAppPath,
       nodeExe,
       cliPath: BIN_CLI,
       codexBundlePath: pkg.bundlePath,
     });
     launcherAppCreated = true;
+    launcherAppSigned = Boolean(res?.signed);
   } catch (err) {
     appendLog(`Launcher app creation warning: ${err?.message || err}`, homeDir);
   }
@@ -201,6 +266,7 @@ export function installEntrypoints(homeDir = os.homedir()) {
     launcherSh: paths.launcherSh,
     officialSh: paths.officialSh,
     launcherAppPath: launcherAppCreated ? launcherAppPath : '',
+    launcherAppSigned,
     launchAgentPath: plistPath,
     scheduledTask: TASK_NAME,
     launchAgentLoaded,

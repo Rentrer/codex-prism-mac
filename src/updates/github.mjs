@@ -1,5 +1,6 @@
 /* Codex Prism · GPL-3.0-only · Only reached by a manual Dock action. */
 import {ASSET,PROJECT,LIMIT,digest,validVersion} from './release.mjs';
+import {setTimeout as wait} from 'node:timers/promises';
 
 const api='https://api.github.com/repos/'+PROJECT+'/releases/';
 const storage=new Set(['release-assets.githubusercontent.com','objects.githubusercontent.com']);
@@ -9,17 +10,30 @@ async function read(url,binary,limit,request) {
   const signal=AbortSignal.timeout(binary?20000:10000);
   const init={redirect:'manual',credentials:'omit',referrerPolicy:'no-referrer',signal,
     headers:{...headers,Accept:binary?'application/octet-stream':'application/vnd.github+json'}};
-  let response=await request(url,init);
+  // One retry per user action, sharing the original deadline across both
+  // hosts. Never retry rate limits, verification failures or redirects.
+  let retried=false;
+  async function get(address,options) {
+    const result=await request(address,options);
+    if (retried || ![502,503,504].includes(result.status) || result.headers.has('retry-after')) return result;
+    retried=true;
+    await result.body?.cancel();
+    await wait(300,undefined,{signal});
+    return request(address,options);
+  }
+  let response=await get(url,init);
   if(binary && [301,302,303,307,308].includes(response.status)){
     await response.body?.cancel();
     const dest=new URL(response.headers.get('location'));
     if(dest.protocol!=='https:'||dest.port||dest.username||dest.password||!storage.has(dest.hostname)) throw Error('redirect');
-    response=await request(dest.href,{...init,headers:{Accept:'application/octet-stream'}});
+    response=await get(dest.href,{...init,headers:{Accept:'application/octet-stream'}});
   }
   if(!response.ok || !response.body || Number(response.headers.get('content-length'))>limit){
     await response.body?.cancel();
     if(!binary && response.status===404) throw Error('unpublished');
-    if([403,429].includes(response.status)) throw Error('rate');
+    if(response.status===429 || (response.status===403 &&
+      (response.headers.get('x-ratelimit-remaining')==='0'||response.headers.has('retry-after')))) throw Error('rate');
+    if(response.status===403)throw Error('denied');
     throw Error('download');
   }
   let size=0;

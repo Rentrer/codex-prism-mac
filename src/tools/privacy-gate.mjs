@@ -97,7 +97,8 @@ export function runPrivacyAndLicenseGate({ rootDir = REPO_ROOT } = {}) {
   return { ok: errors.length === 0, checkedFiles: allFiles.length, errors };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && fs.existsSync(process.argv[1]) &&
+    import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
   const res = runPrivacyAndLicenseGate();
   console.log(JSON.stringify(res, null, 2));
   if (!res.ok) process.exitCode = 1;

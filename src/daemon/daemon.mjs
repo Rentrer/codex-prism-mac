@@ -34,7 +34,7 @@ import { activeMediaKey, selectWallpaperFile, transferWallpaper } from './wallpa
 import { readCodexTelemetry, sanitizeThreadId } from './codex-telemetry.mjs';
 import { createHomeStatsReader } from './codex-home-stats.mjs';
 import { compileRuntimeBundle, UPDATE_ACCESS, UI_INSTANCE } from '../runtime/bundle-compiler.mjs';
-import { createUpdater } from '../updates/service.mjs';
+import { createFullUpdater } from '../updates/full-updater.mjs';
 
 const POLL_MS = 2500;
 const FAST_POLL_MS = 120;
@@ -158,11 +158,14 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
         entry.pushedHomeStatsSig = '';
       });
   }
-  const updater=createUpdater({homeDir,notify(state,restore){
-    for(const entry of sessions.values()) if(entry.ready && !entry.session.closed) {
-      showUpdate(entry,state,entry===restore && !!entry.reopen);
-    }
-  }});
+  const updater = createFullUpdater({
+    notify(state, restore) {
+      for (const entry of sessions.values()) if (entry.ready && !entry.session.closed) {
+        showUpdate(entry, state, entry === restore && !!entry.reopen);
+      }
+    },
+  });
+  let lastDiskCheckAt = Date.now();
   let lastBareCheckAt = 0;
   let bareCodexRunning = false;
   let configRev = '';
@@ -512,6 +515,13 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
           if (!activeIds.has(id)) {
             entry.session.close();
             sessions.delete(id);
+          }
+        }
+
+        if (Date.now() - lastDiskCheckAt >= 20000) {
+          lastDiskCheckAt = Date.now();
+          if (updater.checkDiskUpgrade()) {
+            appendLog('Detected upgraded version on disk; reloading daemon cleanly', homeDir);
           }
         }
 

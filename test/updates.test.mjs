@@ -8,11 +8,12 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {BASE_VERSION,UI_PARTS,compileRuntimeBundle} from '../src/runtime/bundle-compiler.mjs';
 import {ASSET,PROJECT,LIMIT,payloadFor,verifyPackage,digest,compare} from '../src/updates/release.mjs';
-import {download,latest} from '../src/updates/github.mjs';
+import {download,latest,latestReleaseTag} from '../src/updates/github.mjs';
 import {createUpdater,resetUi} from '../src/updates/service.mjs';
+import {createFullUpdater,readDiskPackageVersion} from '../src/updates/full-updater.mjs';
 import {getPaths} from '../src/config/store.mjs';
 import {stopDaemonAndWait,WINDOW_STATUS} from '../src/daemon/daemon.mjs';
-import {buildLaunchAgentPlist,buildLauncherScript,createLauncherAppBundle,LAUNCHER_BUNDLE_ID} from '../src/platform/mac-launcher.mjs';
+import {buildLaunchAgentPlist,buildLauncherScript,createLauncherAppBundle,detectInstallOrigin,LAUNCHER_BUNDLE_ID} from '../src/platform/mac-launcher.mjs';
 import {CdpSession,listEligiblePages} from '../src/cdp/transport.mjs';
 import {extractRemoteDebugPortFromCommand,parseProcessTable,verifyLoopbackEndpoint} from '../src/platform/codex-env.mjs';
 import {probeCodexCompat} from '../src/tools/probe-codex-compat.mjs';
@@ -338,4 +339,117 @@ test('disabling smart video skips the standby media channel and preserves the ma
     if(expr.includes('.low.push('))low++;
   }},cfg,home(t));
   assert.ok(primary>0);assert.equal(low,0);
+});
+
+test('detectInstallOrigin distinguishes Homebrew, Git, and archive installs with stable opt paths',t=>{
+  const brew=detectInstallOrigin('/opt/homebrew/Cellar/codex-prism-mac/0.3.0/libexec');
+  assert.equal(brew.kind,'homebrew');
+  assert.equal(brew.formula,'codex-prism-mac');
+  assert.equal(brew.brewBin,'/opt/homebrew/bin/brew');
+  assert.ok(brew.stableCli.startsWith('/opt/homebrew/opt/codex-prism-mac/'));
+  assert.equal(brew.upgradeCommand,'brew upgrade codex-prism-mac');
+
+  const gitDir=home(t);
+  fs.mkdirSync(path.join(gitDir,'.git'));
+  assert.equal(detectInstallOrigin(gitDir).kind,'git');
+
+  const archiveDir=home(t);
+  assert.equal(detectInstallOrigin(archiveDir).kind,'archive');
+});
+
+test('latestReleaseTag resolves GitHub 302 release redirect without REST API rate limits',async()=>{
+  let calls=0;
+  const res=await latestReleaseTag(async(url,opts)=>{
+    calls++;
+    assert.equal(url,'https://github.com/'+PROJECT+'/releases/latest');
+    assert.equal(opts.redirect,'manual');
+    assert.equal(opts.credentials,'omit');
+    if(calls===1) return new Response(null,{status:502});
+    return new Response(null,{status:302,headers:{location:'https://github.com/'+PROJECT+'/releases/tag/v0.3.1'}});
+  });
+  assert.equal(calls,2);
+  assert.equal(res.version,'0.3.1');
+  assert.equal(res.releaseUrl,'https://github.com/'+PROJECT+'/releases/tag/v0.3.1');
+
+  await assert.rejects(
+    latestReleaseTag(async()=>new Response(null,{status:302,headers:{location:'https://github.com/'+PROJECT+'/releases'}})),
+    /unpublished/
+  );
+  await assert.rejects(
+    latestReleaseTag(async()=>new Response(null,{status:302,headers:{location:'https://evil.example/releases/tag/v9.9.9'}})),
+    /redirect/
+  );
+});
+
+test('unified full updater upgrades Homebrew and clean Git, protects dirty Git, and auto-reloads on disk bump',async t=>{
+  const releaseReq=async()=>new Response(null,{status:302,headers:{location:'https://github.com/'+PROJECT+'/releases/tag/v9.0.0'}});
+
+  // 1. Homebrew unified upgrade + auto reload
+  const brewCalls=[];
+  let brewReloads=0;
+  const brewOrigin={
+    kind:'homebrew',
+    brewBin:'/opt/homebrew/bin/brew',
+    formula:'codex-prism-mac',
+    packageJsonPath:path.join(home(t),'package.json'),
+    upgradeCommand:'brew upgrade codex-prism-mac',
+  };
+  const brewUp=createFullUpdater({
+    origin:brewOrigin,
+    currentVersion:'0.3.0',
+    request:releaseReq,
+    execFileImpl:async(bin,args)=>{ brewCalls.push([bin,args]); return {stdout:'',stderr:''}; },
+    reloadImpl:()=>{ brewReloads++; },
+  });
+  await brewUp.command({},{action:'check'});
+  assert.equal(brewUp.state().phase,'available');
+  assert.equal(brewUp.state().current,'0.3.0');
+  assert.equal(brewUp.state().base,'0.3.0');
+  await brewUp.command({},{action:'upgrade',version:'9.0.0'});
+  assert.equal(brewUp.state().phase,'restarting');
+  assert.deepEqual(brewCalls,[['/opt/homebrew/bin/brew',['upgrade','codex-prism-mac']]]);
+  assert.equal(brewReloads,1);
+
+  // 2. Dirty Git worktree refuses to overwrite local edits
+  const gitDir=home(t);
+  const dirtyUp=createFullUpdater({
+    origin:{kind:'git',repoRoot:gitDir,packageJsonPath:path.join(gitDir,'package.json'),upgradeCommand:'git pull --ff-only'},
+    currentVersion:'0.3.0',
+    request:releaseReq,
+    execFileImpl:async(_bin,args)=>{
+      if(args[0]==='status') return {stdout:' M README.md\n',stderr:''};
+      assert.fail('should not pull dirty tree');
+    },
+    reloadImpl:()=>assert.fail('should not reload dirty tree'),
+  });
+  await dirtyUp.command({},{action:'check'});
+  await dirtyUp.command({},{action:'upgrade',version:'9.0.0'});
+  assert.equal(dirtyUp.state().phase,'dirty');
+
+  // 3. Archive install falls back cleanly to manual download instructions
+  const archUp=createFullUpdater({
+    origin:{kind:'archive',repoRoot:home(t),packageJsonPath:path.join(home(t),'package.json'),upgradeCommand:''},
+    currentVersion:'0.3.0',
+    request:releaseReq,
+  });
+  await archUp.command({},{action:'check'});
+  await archUp.command({},{action:'upgrade',version:'9.0.0'});
+  assert.equal(archUp.state().phase,'manual');
+
+  // 4. External disk upgrade (e.g. user ran `brew upgrade` in Terminal) triggers self-reload once
+  const diskDir=home(t);
+  const pkgPath=path.join(diskDir,'package.json');
+  fs.writeFileSync(pkgPath,JSON.stringify({version:'0.3.0'}));
+  let diskReloads=0;
+  const watchUp=createFullUpdater({
+    origin:{kind:'homebrew',packageJsonPath:pkgPath},
+    currentVersion:'0.3.0',
+    reloadImpl:()=>{ diskReloads++; },
+  });
+  assert.equal(readDiskPackageVersion({packageJsonPath:pkgPath}),'0.3.0');
+  assert.equal(watchUp.checkDiskUpgrade(),false);
+  fs.writeFileSync(pkgPath,JSON.stringify({version:'0.3.1'}));
+  assert.equal(watchUp.checkDiskUpgrade(),true);
+  assert.equal(watchUp.checkDiskUpgrade(),false);
+  assert.equal(diskReloads,1);
 });

@@ -21,6 +21,75 @@ const LAUNCHCTL = '/bin/launchctl';
 const CODESIGN = '/usr/bin/codesign';
 const PLUTIL = '/usr/bin/plutil';
 
+export function detectInstallOrigin(repoRoot = REPO_ROOT) {
+  const resolved = path.resolve(repoRoot);
+  let realRoot = resolved;
+  try {
+    if (fs.existsSync(resolved)) realRoot = fs.realpathSync(resolved);
+  } catch {}
+
+  const brewMatch =
+    resolved.match(/^(\/opt\/homebrew|\/usr\/local)\/(?:Cellar|opt)\/([a-z0-9@._-]+)(?:\/|$)/i) ||
+    realRoot.match(/^(\/opt\/homebrew|\/usr\/local)\/(?:Cellar|opt)\/([a-z0-9@._-]+)(?:\/|$)/i);
+  if (brewMatch) {
+    const brewPrefix = brewMatch[1];
+    const formula = brewMatch[2];
+    const optBase = path.join(brewPrefix, 'opt', formula);
+    const libexecRoot = path.join(optBase, 'libexec');
+    const stableRoot = fs.existsSync(path.join(libexecRoot, 'bin', 'codex-prism.mjs')) ? libexecRoot : optBase;
+    const stableCli = path.join(stableRoot, 'bin', 'codex-prism.mjs');
+    const candidateNode = path.join(brewPrefix, 'opt', 'node', 'bin', 'node');
+    const stableNode = fs.existsSync(candidateNode) ? candidateNode : process.execPath;
+    return {
+      kind: 'homebrew',
+      repoRoot: realRoot,
+      brewPrefix,
+      brewBin: path.join(brewPrefix, 'bin', 'brew'),
+      formula,
+      stableRoot,
+      stableCli,
+      stableNode,
+      packageJsonPath: path.join(stableRoot, 'package.json'),
+      upgradeCommand: `brew upgrade ${formula}`,
+    };
+  }
+
+  if (fs.existsSync(path.join(resolved, '.git'))) {
+    return {
+      kind: 'git',
+      repoRoot: resolved,
+      stableRoot: resolved,
+      stableCli: path.join(resolved, 'bin', 'codex-prism.mjs'),
+      stableNode: process.execPath,
+      packageJsonPath: path.join(resolved, 'package.json'),
+      upgradeCommand: 'git pull --ff-only && npm run install:codex',
+    };
+  }
+
+  return {
+    kind: 'archive',
+    repoRoot: resolved,
+    stableRoot: resolved,
+    stableCli: path.join(resolved, 'bin', 'codex-prism.mjs'),
+    stableNode: process.execPath,
+    packageJsonPath: path.join(resolved, 'package.json'),
+    upgradeCommand: '',
+  };
+}
+
+export function triggerSelfReload(origin = detectInstallOrigin()) {
+  const cliPath = origin.kind === 'homebrew' && fs.existsSync(origin.stableCli) ? origin.stableCli : BIN_CLI;
+  const nodeExe = origin.kind === 'homebrew' && fs.existsSync(origin.stableNode) ? origin.stableNode : process.execPath;
+  const cwd = fs.existsSync(origin.stableRoot) ? origin.stableRoot : REPO_ROOT;
+  const child = spawn(nodeExe, [cliPath, 'install'], {
+    detached: true,
+    stdio: 'ignore',
+    cwd,
+  });
+  child.unref();
+  return { spawned: true, pid: child.pid || 0, cliPath, nodeExe };
+}
+
 function xmlEscape(str) {
   return String(str)
     .replaceAll('&', '&amp;')
@@ -215,10 +284,12 @@ export function installEntrypoints(homeDir = os.homedir()) {
     throw new Error(`OpenAI Codex app (${CODEX_BUNDLE_ID}) unavailable: ${pkg?.error || 'not found'}`);
   }
 
-  const nodeExe = process.execPath;
+  const origin = detectInstallOrigin(REPO_ROOT);
+  const nodeExe = origin.kind === 'homebrew' && fs.existsSync(origin.stableNode) ? origin.stableNode : process.execPath;
+  const cliPath = origin.kind === 'homebrew' && fs.existsSync(origin.stableCli) ? origin.stableCli : BIN_CLI;
 
   // Shell launcher & unmodified official fallback script
-  atomicWriteFileSync(paths.launcherSh, buildLauncherScript({ nodeExe, cliPath: BIN_CLI, interactive: false }));
+  atomicWriteFileSync(paths.launcherSh, buildLauncherScript({ nodeExe, cliPath, interactive: false }));
   fs.chmodSync(paths.launcherSh, 0o700);
   atomicWriteFileSync(paths.officialSh, buildOfficialFallbackScript(pkg.bundlePath));
   fs.chmodSync(paths.officialSh, 0o700);
@@ -231,7 +302,7 @@ export function installEntrypoints(homeDir = os.homedir()) {
     const res = createLauncherAppBundle({
       appPath: launcherAppPath,
       nodeExe,
-      cliPath: BIN_CLI,
+      cliPath,
       codexBundlePath: pkg.bundlePath,
     });
     launcherAppCreated = true;
@@ -244,7 +315,7 @@ export function installEntrypoints(homeDir = os.homedir()) {
   const plistPath = getLaunchAgentPath(homeDir);
   const plistContent = buildLaunchAgentPlist({
     nodeExe,
-    cliPath: BIN_CLI,
+    cliPath,
     dataRoot: paths.root,
     logFile: paths.logFile,
   });
@@ -271,6 +342,7 @@ export function installEntrypoints(homeDir = os.homedir()) {
     scheduledTask: TASK_NAME,
     launchAgentLoaded,
     autostartRegistered: launchAgentLoaded || fs.existsSync(plistPath),
+    installKind: origin.kind,
     packageFamily: pkg.packageFamily,
     codexVersion: pkg.version,
     codexBundlePath: pkg.bundlePath,

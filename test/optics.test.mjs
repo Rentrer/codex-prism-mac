@@ -1647,3 +1647,226 @@ test('Home atmosphere enables full-height horizon glow, darkAura/neon options, s
   const hsCss = fs.readFileSync(new URL('../src/runtime/home-studio.css', import.meta.url), 'utf8');
   assert.ok(hsCss.includes('.cp-hs-exp-btn { order: 2; margin-left: auto; }'));
 });
+
+test('Dynamic Task Island centers to main pane below titlebar, tracks live mcp stream, expands on hover, and holds background return pulse', () => {
+  const css = fs.readFileSync(new URL('../src/runtime/task-feedback.css', import.meta.url), 'utf8');
+  assert.equal(/font:\s*[^;]*\binherit\b/.test(css), false, 'task-feedback.css must not use invalid font: ... inherit shorthand');
+  assert.ok(css.includes('translate:-50% 0'));
+  assert.ok(css.includes('.cp-status-orbit'));
+  assert.ok(css.includes('[data-morph="1"]'));
+  assert.ok(css.includes('[data-expanded="1"]'));
+  assert.ok(css.includes('[data-return-pulse="1"]'));
+  assert.ok(css.includes('data-codex-prism-skin="warm"'));
+  assert.ok(css.includes('data-codex-prism-theme="light"'));
+  assert.ok(css.includes('data-codex-prism-skin="alabaster"'));
+
+  const src = fs.readFileSync(new URL('../src/runtime/task-feedback.js', import.meta.url), 'utf8');
+  let now = 10_000, tid = 0, iid = 0;
+  const timers = new Map(), intervals = new Map();
+  const winListeners = new Map(), docListeners = new Map();
+
+  const makeNode = (tag = 'div', cls = '') => {
+    const attrs = new Map(), listeners = new Map(), classes = new Set(cls ? cls.split(/\s+/) : []);
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      id: '',
+      className: cls,
+      textContent: '',
+      isConnected: true,
+      offsetWidth: 420,
+      offsetHeight: 80,
+      scrollHeight: 2000,
+      clientHeight: 600,
+      scrollTop: 0,
+      children: [],
+      parentNode: null,
+      dataset: {},
+      style: {},
+      classList: {
+        add(c) { classes.add(c); },
+        contains(c) { return classes.has(c); },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      append(...items) {
+        for (const it of items) {
+          if (it == null || it === false) continue;
+          if (typeof it === 'string' || typeof it === 'number') node.textContent += String(it);
+          else { it.parentNode = node; it.isConnected = true; node.children.push(it); }
+        }
+      },
+      replaceChildren(...items) { node.children = []; node.textContent = ''; node.append(...items); },
+      remove() {
+        node.isConnected = false;
+        if (node.parentNode) {
+          const i = node.parentNode.children.indexOf(node);
+          if (i >= 0) node.parentNode.children.splice(i, 1);
+          node.parentNode = null;
+        }
+      },
+      cloneNode() { return makeNode(tag, cls); },
+      addEventListener(ev, fn) { (listeners.get(ev) || listeners.set(ev, []).get(ev)).push(fn); },
+      dispatch(ev, payload = {}) { for (const fn of (listeners.get(ev) || [])) fn(payload); },
+      animate() { return { cancel() {}, onfinish: null }; },
+      scrollTo({ top }) { node.scrollTop = top; },
+      getBoundingClientRect() {
+        if (node.className === 'cp-ti-row') return { width: 186, height: 32 };
+        return { left: 0, top: 0, width: 100, height: 32, bottom: 32 };
+      },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      contains() { return false; },
+    };
+    return node;
+  };
+
+  const findAll = (root, pred, out = []) => {
+    if (!root || typeof root !== 'object') return out;
+    if (pred(root)) out.push(root);
+    for (const c of (root.children || [])) findAll(c, pred, out);
+    return out;
+  };
+
+  const body = makeNode('body');
+  const titlebar = makeNode('header');
+  titlebar.offsetWidth = 1000;
+  titlebar.getBoundingClientRect = () => ({ left: 260, top: 0, width: 1000, height: 42, bottom: 42 });
+
+  const scrollBox = makeNode('div');
+  scrollBox.scrollHeight = 2400;
+  scrollBox.clientHeight = 600;
+  scrollBox.scrollTop = 120;
+
+  const pane = makeNode('main');
+  pane.getBoundingClientRect = () => ({ left: 260, top: 0, width: 1000, height: 800, bottom: 800 });
+  pane.querySelector = (sel) => sel.includes('data-thread-scroll-container') ? scrollBox : null;
+
+  const composer = makeNode('div');
+  composer.querySelector = (sel) => {
+    if (sel.includes('data-model-selection-label')) return { textContent: 'GPT-5.3 Codex' };
+    if (sel.includes('data-selected-reasoning-effort')) return { getAttribute: () => 'High' };
+    return null;
+  };
+
+  const de = makeNode('html');
+  de.lang = 'zh-CN';
+  const win = { location: { origin: 'app://-' } };
+  const doc = {
+    hidden: false,
+    body,
+    hasFocus: () => true,
+    createElement: (t) => makeNode(t),
+    createElementNS: (_ns, t) => makeNode(t),
+    querySelectorAll: (sel) => sel === '[data-app-shell-titlebar]' ? [titlebar] : [],
+  };
+
+  const flushTimers = (advanceMs) => {
+    now += advanceMs;
+    for (const [id, t] of [...timers]) {
+      if (t.at <= now) { timers.delete(id); t.fn(); }
+    }
+  };
+
+  const ctx = vm.createContext({
+    win, doc, de,
+    config: { enabled: true, taskIsland: true, taskFlow: true, language: 'zh-CN' },
+    disposed: false,
+    performance: { now: () => now },
+    setTimeout: (fn, ms) => { const id = ++tid; timers.set(id, { fn, at: now + (ms || 0) }); return id; },
+    clearTimeout: (id) => { timers.delete(id); },
+    setInterval: (fn, ms) => { const id = ++iid; intervals.set(id, { fn, ms }); return id; },
+    clearInterval: (id) => { intervals.delete(id); },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    getComputedStyle: () => ({ borderTopLeftRadius: '18px' }),
+    WeakRef,
+    listen: (target, ev, fn) => {
+      const m = target === win ? winListeners : docListeners;
+      (m.get(ev) || m.set(ev, []).get(ev)).push(fn);
+    },
+    setAttr: (n, k, v) => { if (v == null) n.removeAttribute(k); else n.setAttribute(k, v); },
+    text: (zh, _en) => zh,
+    moving: () => true,
+    mascot: { apply() {} },
+    el: (tag, cls, ...kids) => { const n = makeNode(tag, cls); n.append(...kids); return n; },
+    icon: (name) => makeNode('svg', 'cp-icon-' + name),
+    Object, Array, Math, Number, String, Boolean,
+  });
+
+  vm.runInContext(src, ctx);
+  const tf = vm.runInContext('mountTaskFeedback()', ctx);
+
+  // 1. Mounts main-pane centered directly below titlebar: left = 260 + 1000/2 = 760px, top = 42 + 12 = 54px
+  tf.apply(composer, pane, { phase: 'working', activity: 'working' });
+  const chip = body.children.find((n) => n.id === 'codex-prism-task-island');
+  assert.ok(chip, 'task island should mount in document.body');
+  assert.equal(chip.style.left, '760px');
+  assert.equal(chip.style.top, '54px');
+  assert.equal(chip.dataset.phase, 'working');
+  assert.equal(chip.getAttribute('data-morph'), '1');
+  assert.ok(findAll(chip, (n) => n.className === 'cp-status-orbit').length === 1, 'should render prism orbit indicator');
+
+  // 2. Live mcp-notification stream transitions working -> thinking -> generating + tok/s, ignores cross-origin
+  const emitMsg = (evt) => { for (const fn of (winListeners.get('message') || [])) fn(evt); };
+  emitMsg({ source: win, origin: 'https://evil.example', data: { type: 'mcp-notification', method: 'turn/started', params: { threadId: 't-1', turnId: 'u-1' } } });
+  assert.equal(chip.dataset.phase, 'working', 'cross-origin mcp-notification must be ignored');
+
+  emitMsg({ source: win, origin: 'app://-', data: { type: 'mcp-notification', method: 'turn/started', params: { threadId: 't-1', turnId: 'u-1' } } });
+  assert.equal(chip.dataset.phase, 'thinking');
+  assert.equal(findAll(chip, (n) => n.className === 'cp-status-title')[0].textContent, '思考中');
+
+  emitMsg({
+    source: win, origin: 'app://-',
+    data: {
+      type: 'mcp-notification', method: 'thread/tokenUsage/updated',
+      params: { threadId: 't-1', turnId: 'u-1', tokenUsage: { total: { inputTokens: 10000, cachedInputTokens: 9000, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 10000 }, last: { inputTokens: 10000, cachedInputTokens: 9000 } } },
+    },
+  });
+  now += 500;
+  emitMsg({
+    source: win, origin: 'app://-',
+    data: {
+      type: 'mcp-notification', method: 'thread/tokenUsage/updated',
+      params: { threadId: 't-1', turnId: 'u-1', tokenUsage: { total: { inputTokens: 10000, cachedInputTokens: 9000, outputTokens: 25, reasoningOutputTokens: 10, totalTokens: 10035 }, last: { inputTokens: 10000, cachedInputTokens: 9000 } } },
+    },
+  });
+  assert.equal(chip.dataset.phase, 'generating');
+  assert.equal(findAll(chip, (n) => n.className === 'cp-status-title')[0].textContent, '生成中');
+  assert.match(findAll(chip, (n) => n.className === 'cp-status-tps')[0].textContent, /50\.0 tok\/s/);
+
+  // Explicit activity phases still take priority over generic stream stage
+  tf.apply(composer, pane, { phase: 'working', activity: 'editing', files: 2 });
+  assert.equal(chip.dataset.phase, 'editing');
+  assert.ok(findAll(chip, (n) => n.className === 'cp-status-meta')[0].children.some((c) => c.textContent === '2 个文件'));
+
+  // 3. Hover expands detail drawer with model & read-only scrollToLatest button
+  chip.dispatch('pointerenter');
+  flushTimers(150);
+  assert.equal(chip.getAttribute('data-expanded'), '1');
+  assert.equal(findAll(chip, (n) => n.className === 'cp-ti-model')[0].textContent, '模型：GPT-5.3 Codex · High');
+  const scrollBtn = findAll(chip, (n) => n.className === 'cp-ti-scroll-btn')[0];
+  scrollBtn.dispatch('click', { stopPropagation() {} });
+  assert.equal(scrollBox.scrollTop, 2400);
+  chip.dispatch('pointerleave');
+  flushTimers(200);
+  assert.equal(chip.getAttribute('data-expanded'), null);
+
+  // 4. Completion while window is hidden holds pendingReturn and shows return pulse when user returns
+  doc.hidden = true;
+  tf.apply(composer, pane, { phase: 'done', files: 2, test: 'passed' });
+  assert.equal(body.children.find((n) => n.id === 'codex-prism-task-island'), undefined, 'hidden window detaches island');
+  tf.apply(composer, pane, { phase: 'idle' });
+
+  doc.hidden = false;
+  for (const fn of (docListeners.get('visibilitychange') || [])) fn();
+  const returnedChip = body.children.find((n) => n.id === 'codex-prism-task-island');
+  assert.ok(returnedChip, 'returning from background must re-mount completion island');
+  assert.equal(returnedChip.dataset.phase, 'done');
+  assert.equal(returnedChip.getAttribute('data-return-pulse'), '1');
+
+  // Return hold cleans up cleanly after 4.5s
+  flushTimers(4600);
+  assert.equal(body.children.find((n) => n.id === 'codex-prism-task-island'), undefined);
+
+  tf.clear();
+});

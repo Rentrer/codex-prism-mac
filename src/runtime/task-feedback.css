@@ -1,4 +1,7 @@
-/* Codex Prism · GPL-3.0-only. Limit the sweep to a single short pass. */
+/* Codex Prism · GPL-3.0-only
+ * Dynamic Task Island & Perimeter Flow — Obsidian Prism optical glass,
+ * prism orbit indicator, smooth width morphing & hover detail drawer. */
+
 .cp-task-flow {
   position:absolute!important;top:0;left:0;z-index:16;display:block!important;
   width:100%!important;height:100%!important;pointer-events:none!important;
@@ -11,45 +14,237 @@
   &[data-finish="true"] {stroke:#86d9b0}
   &[data-finish="true"] rect:last-child {stroke:#bef9d6}
 }
+
 #codex-prism-task-island {
-  --signal:var(--cp-tint);
-  position:fixed;translate:-50% -50%;z-index:42;
-  display:flex;align-items:center;gap:9px;padding:0 12px 0 9px;height:32px;
-  background:linear-gradient(112deg,color-mix(in srgb,var(--signal) 12%,transparent),transparent 70%),
-    color-mix(in srgb,var(--cp-card) 97%,transparent);
-  color:var(--cp-ink);border:1px solid color-mix(in srgb,var(--signal) 34%,var(--cp-line));
-  box-shadow:inset 0 1px #ffffff15,0 4px 13px -5px #0005;
-  border-radius:20px;font:500 12px/1.3 system-ui,sans-serif;
-  pointer-events:none!important;user-select:none;white-space:nowrap;overflow:hidden;
-  &[data-phase="approval"] {--signal:light-dark(#985612,#ffc06a)}
-  &[data-phase="done"] {--signal:light-dark(#157046,#89dfb0)}
-  &[data-phase="error"] {--signal:light-dark(#aa3b42,#ffa194)}
-  &[data-phase="stopped"] {--signal:var(--cp-ink)}
-  & .cp-status-title {overflow:hidden;text-overflow:ellipsis}
-  & .cp-status-glyph {display:flex;gap:2px;align-items:center;justify-content:center;flex:none;
-    width:20px;height:20px;color:var(--signal);font-size:13px;font-weight:750}
-  & .cp-status-glyph i {display:block;width:2px;height:14px;border-radius:2px;background:currentColor;
-    animation:cp-audio 940ms ease-in-out infinite alternate;transform-origin:50% 50%}
-  & .cp-status-glyph i:nth-child(1) {height:7px;animation-delay:-.33s}
-  & .cp-status-glyph i:nth-child(2) {height:12px;animation-delay:-.78s}
-  & .cp-status-glyph i:nth-child(4) {height:11px;animation-delay:-.48s}
-  & .cp-status-glyph i:nth-child(5) {height:6px;animation-delay:-.18s}
-  &[data-still] i {animation:none}
-  & .cp-status-meta {display:flex;gap:8px;font-size:11px;color:color-mix(in srgb,var(--cp-ink) 78%,transparent)}
-  & .cp-status-meta:empty, &[data-compact] .cp-status-meta {display:none}
-  & .cp-pass {color:light-dark(#136434,#90e2b4)}
-  & .cp-fail {color:light-dark(#a33530,#ff958a)}
-  & .cp-status-clock {color:var(--signal);padding-left:9px;border-left:1px solid var(--cp-line);
-    font:500 11.5px/1.15 "SF Mono",Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+  --signal:var(--cp-tint,#669df6);
+  --ti-bg:rgba(13,14,18,.94);
+  --ti-bd:#dce6ff22;
+  --ti-sheen:radial-gradient(108% 28px at 50% 0,#a8c8ff16,transparent 76%),linear-gradient(#b6ceff12,#ffffff05 28%,transparent 60%);
+  --ti-shadow:inset 0 1px 0 #ebf3ff26,inset 0 0 0 1px #ffffff08,0 14px 32px -10px #000000b8,0 2px 8px -2px #00000066;
+  --ti-well:rgba(255,255,255,.045);
+  --ti-muted:color-mix(in srgb,var(--cp-ink,#f2f2f5) 58%,transparent);
+  position:fixed;translate:-50% 0;z-index:42;
+  display:flex;flex-direction:column;box-sizing:border-box;
+  background-color:var(--ti-bg);
+  background-image:var(--ti-sheen);
+  backdrop-filter:blur(14px) saturate(1.18);
+  color:var(--cp-ink,#f2f2f5);
+  border:1px solid var(--ti-bd);
+  box-shadow:var(--ti-shadow);
+  border-radius:18px;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",system-ui,sans-serif;
+  font-size:12px;line-height:1.3;font-weight:500;
+  font-variant-numeric:tabular-nums;
+  -webkit-font-smoothing:antialiased;
+  pointer-events:auto;user-select:none;overflow:hidden;
+  -webkit-app-region:no-drag;
 }
-@keyframes cp-audio {0%{transform:scaleY(.4)}45%{transform:scaleY(1)}100%{transform:scaleY(.56)}}
-html:has([role="dialog"][aria-modal="true"]:not([hidden])) #codex-prism-task-island {visibility:hidden}
-@media(prefers-reduced-motion:reduce){#codex-prism-task-island .cp-status-glyph i {animation:none}}
+
+#codex-prism-task-island[data-morph="1"] {
+  transition:
+    left 260ms cubic-bezier(.22,1,.36,1),
+    top 240ms cubic-bezier(.22,1,.36,1),
+    width 280ms cubic-bezier(.22,1,.36,1),
+    border-radius 240ms cubic-bezier(.22,1,.36,1),
+    border-color 200ms ease,
+    box-shadow 260ms ease;
+}
+
+#codex-prism-task-island[data-expanded="1"] {
+  border-radius:15px;
+}
+
+/* Subtle 1px prism-tinted rim edge matching Obsidian Prism cards */
+#codex-prism-task-island::after {
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;padding:1px;
+  background:linear-gradient(120deg,color-mix(in srgb,var(--signal) 48%,transparent),transparent 42%,color-mix(in srgb,var(--signal) 24%,transparent) 86%,transparent);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  -webkit-mask-composite:xor;mask-composite:exclude;opacity:.72;
+}
+
+/* Skin parity */
+html[data-codex-prism-skin="warm"] #codex-prism-task-island {
+  --ti-bg:rgba(24,22,20,.95);
+  --ti-bd:#f5ebdc24;
+  --ti-sheen:radial-gradient(108% 28px at 50% 0,#f0b48c16,transparent 76%),linear-gradient(#f0b48c12,#fff8ec05 28%,transparent 60%);
+}
+
+html[data-codex-prism-theme="light"] #codex-prism-task-island {
+  --ti-bg:rgba(252,253,254,.96);
+  --ti-bd:#0f172a1f;
+  --ti-sheen:radial-gradient(108% 28px at 50% 0,#3b82f612,transparent 76%),linear-gradient(#ffffffeb,#ffffff60 36%,transparent 64%);
+  --ti-shadow:inset 0 1px 0 #fffffff5,0 0 0 1px #0f172a0f,0 14px 30px -10px #0f172a28;
+  --ti-well:rgba(15,23,42,.04);
+}
+
+html[data-codex-prism-skin="alabaster"] #codex-prism-task-island {
+  --ti-bg:rgba(253,251,247,.97);
+  --ti-bd:#2a20141f;
+  --ti-sheen:radial-gradient(108% 28px at 50% 0,#c2593412,transparent 76%),linear-gradient(#fffffff5,#faf6ee68 36%,transparent 64%);
+  --ti-well:rgba(42,32,20,.04);
+}
+
+html[data-codex-prism-perf-mode="performance"] #codex-prism-task-island {
+  backdrop-filter:none!important;
+}
+
+/* Phase semantic signals */
+#codex-prism-task-island[data-phase="thinking"] { --signal:light-dark(#7c3aed,#a78bfa); }
+#codex-prism-task-island[data-phase="editing"] { --signal:light-dark(#0284c7,#38bdf8); }
+#codex-prism-task-island[data-phase="testing"] { --signal:light-dark(#059669,#34d399); }
+#codex-prism-task-island[data-phase="approval"] { --signal:light-dark(#b45309,#fbbf24); }
+#codex-prism-task-island[data-phase="done"] { --signal:light-dark(#157046,#34d399); }
+#codex-prism-task-island[data-phase="error"] { --signal:light-dark(#b91c1c,#f87171); }
+#codex-prism-task-island[data-phase="stopped"] { --signal:var(--cp-ink); }
+
+/* Long-task return celebration halo */
+#codex-prism-task-island[data-return-pulse="1"] {
+  animation:cp-ti-return 1.5s ease-in-out infinite;
+}
+@keyframes cp-ti-return {
+  0%,100% { box-shadow:var(--ti-shadow),0 0 0 0 color-mix(in srgb,var(--signal) 0%,transparent); }
+  50% { box-shadow:var(--ti-shadow),0 0 0 4px color-mix(in srgb,var(--signal) 20%,transparent),0 0 20px -2px color-mix(in srgb,var(--signal) 44%,transparent); }
+}
+
+/* Top compact pill row (width: max-content enables exact intrinsic measurement) */
+.cp-ti-row {
+  display:flex;align-items:center;gap:8px;height:32px;padding:0 12px 0 9px;
+  width:max-content;max-width:100%;white-space:nowrap;box-sizing:border-box;
+}
+
+#codex-prism-task-island[data-expanded="1"] .cp-ti-row {
+  width:100%;
+}
+
+.cp-status-title {
+  overflow:hidden;text-overflow:ellipsis;letter-spacing:-.01em;
+}
+
+/* Prism Orbit Micro-Glow Indicator */
+.cp-status-glyph {
+  display:inline-flex;align-items:center;justify-content:center;flex:none;
+  width:18px;height:18px;color:var(--signal);font-size:12px;font-weight:700;
+}
+
+.cp-status-orbit {
+  position:relative;width:18px;height:18px;border-radius:999px;
+  display:inline-flex;align-items:center;justify-content:center;
+  overflow:hidden;background:color-mix(in srgb,var(--signal) 14%,transparent);
+}
+
+.cp-status-orbit::before {
+  content:"";position:absolute;inset:-40%;
+  background:conic-gradient(from 0deg,transparent 0deg,transparent 210deg,var(--signal) 315deg,#ffffff 352deg,transparent 360deg);
+  animation:cp-orbit-spin 1.8s linear infinite;
+}
+
+.cp-status-orbit::after {
+  content:"";position:absolute;inset:1.8px;border-radius:999px;background:var(--ti-bg);
+}
+
+.cp-status-orbit > i {
+  position:relative;z-index:2;display:block;width:5px;height:5px;border-radius:999px;
+  background:var(--signal);box-shadow:0 0 8px var(--signal);
+  animation:cp-orbit-core 1.6s ease-in-out infinite;
+}
+
+@keyframes cp-orbit-spin { to { transform:rotate(360deg); } }
+@keyframes cp-orbit-core { 0%,100% { transform:scale(.85);opacity:.78; } 50% { transform:scale(1.18);opacity:1; } }
+
+#codex-prism-task-island[data-still] .cp-status-orbit::before,
+#codex-prism-task-island[data-still] .cp-status-orbit > i,
+#codex-prism-task-island[data-still][data-return-pulse="1"] {
+  animation:none!important;
+}
+
+.cp-status-meta {
+  display:inline-flex;align-items:center;gap:7px;font-size:11px;
+  color:color-mix(in srgb,var(--cp-ink) 76%,transparent);
+}
+.cp-status-meta:empty,
+#codex-prism-task-island[data-compact] .cp-status-meta { display:none; }
+.cp-status-tps { font-family:"SF Mono",Menlo,Consolas,ui-monospace,monospace;font-size:11px; }
+.cp-pass { color:light-dark(#136434,#90e2b4); }
+.cp-fail { color:light-dark(#a33530,#ff958a); }
+
+.cp-status-clock {
+  margin-left:auto;color:var(--signal);padding-left:8px;border-left:1px solid var(--cp-line);
+  font-family:"SF Mono",Menlo,Consolas,ui-monospace,monospace;font-size:11.5px;font-weight:500;line-height:1.15;
+}
+
+/* Hover-Expanded Dynamic Island Drawer */
+.cp-ti-detail {
+  display:grid;grid-template-rows:0fr;opacity:0;
+  transition:grid-template-rows 240ms cubic-bezier(.22,1,.36,1),opacity 180ms ease;
+}
+
+#codex-prism-task-island[data-expanded="1"] .cp-ti-detail {
+  grid-template-rows:1fr;opacity:1;
+}
+
+.cp-ti-detail-inner {
+  overflow:hidden;min-height:0;
+}
+
+.cp-ti-stats {
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;
+  padding:8px 10px 6px;border-top:1px solid var(--cp-line);
+}
+
+.cp-ti-stat {
+  display:flex;flex-direction:column;gap:2px;min-width:0;
+  padding:5px 7px;border-radius:7px;background:var(--ti-well);border:1px solid var(--cp-line);
+}
+
+.cp-ti-stat-lbl {
+  font-size:10px;line-height:13px;color:var(--ti-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+
+.cp-ti-stat-val {
+  font-family:"SF Mono",Menlo,Consolas,ui-monospace,monospace;
+  font-size:11.5px;font-weight:600;line-height:15px;color:var(--cp-ink);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+
+.cp-ti-foot {
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:2px 10px 9px;
+}
+
+.cp-ti-model {
+  font-size:11px;color:var(--ti-muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+
+.cp-ti-scroll-btn {
+  appearance:none;flex:none;height:22px;padding:0 8px;border-radius:6px;
+  border:1px solid color-mix(in srgb,var(--signal) 30%,var(--cp-line));
+  background:color-mix(in srgb,var(--signal) 10%,transparent);
+  color:var(--signal);font-family:inherit;font-size:11px;font-weight:500;line-height:1;
+  cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease;
+}
+
+.cp-ti-scroll-btn:hover {
+  background:color-mix(in srgb,var(--signal) 18%,transparent);
+  border-color:color-mix(in srgb,var(--signal) 48%,var(--cp-line));
+}
+
+html:has([role="dialog"][aria-modal="true"]:not([hidden])) #codex-prism-task-island { visibility:hidden; }
+
+@media (prefers-reduced-motion:reduce) {
+  #codex-prism-task-island,
+  #codex-prism-task-island .cp-status-orbit::before,
+  #codex-prism-task-island .cp-status-orbit > i,
+  #codex-prism-task-island .cp-ti-detail {
+    animation:none!important;transition:none!important;
+  }
+}
+
 /* No size containment or content hiding on the host's virtualized rows. */
 html[data-codex-prism-enabled="1"] #root [data-turn-transcript][data-cp-distant] :is([data-user-message-bubble],.bg-user-message) {
   backdrop-filter:none!important;box-shadow:none!important;
 }
 
-html[data-codex-prism-win-blur="1"] #codex-prism-task-island .cp-status-glyph i {
+html[data-codex-prism-win-blur="1"] #codex-prism-task-island .cp-status-orbit::before,
+html[data-codex-prism-win-blur="1"] #codex-prism-task-island .cp-status-orbit > i {
   animation-play-state:paused;
 }

@@ -1,205 +1,563 @@
 /* Codex Prism · GPL-3.0-only
- * One passive view of the current turn. No click handlers on the app's
- * controls, no reading messages, no simulated sends or approvals. */
+ * Dynamic Task Island & Perimeter Flow — main-pane centered below titlebar,
+ * live mcp-notification stream awareness (thinking / generating tok/s / delta),
+ * smooth width morphing + hover detail drawer, and long-task return hold.
+ * Strictly passive: never reads message text or clicks host business controls. */
 function mountTaskFeedback() {
-  let box,pane,bar,chip,label,clock,meta,glyph,beam,flowAnim,enter,expiry,clockTimer;
-  let live={phase:'idle'}, demo, started=0, stamp='', lastPhase='idle', placed=false;
-  const size=new ResizeObserver(position);
-  // A first send can replace the home composer with a new thread composer.
-  // Remember only its timing. A confirmed running state still gates the effect.
-  let intent=-Infinity, liveStarted=0, parked;
-  listen(doc,'keydown',e=>{
-    if(e.key==='Enter' && !e.shiftKey && !e.isComposing && box?.contains(e.target))intent=performance.now();
-  },{capture:true});
-  listen(doc,'click',e=>{
-    if(box?.contains(e.target) && e.target.closest?.('button:is([type=submit],[aria-label^="发送"],[aria-label^="Send" i])'))intent=performance.now();
-  },{capture:true});
-  function stopFlow(){
-    flowAnim?.cancel();flowAnim=null;
-    beam?.remove();beam=null;
+  const LONG_TASK_MS = 20_000;
+  let box, pane, bar, chip, rowEl, label, clock, meta, glyph, detailEl, beam, flowAnim, enter, expiry, clockTimer;
+  let detTokEl, detCacheEl, detFilesEl, detModelEl, scrollBtnEl;
+  let live = { phase: 'idle' }, demo, started = 0, stamp = '', lastPhase = 'idle', placed = false;
+  let intent = -Infinity, liveStarted = 0, parked = null;
+  let hovered = false, expanded = false, hoverTimer = 0, leaveTimer = 0, maxIslandW = 356;
+  let pendingReturn = null, returnHoldTimer = 0, returnPulse = false;
+
+  // Passive live token stream state (numeric counts only, zero text)
+  let stream = null;
+  const resetStream = () => { stream = null; };
+
+  function fmtTok(n) {
+    const v = Number(n) || 0;
+    if (v >= 1e6) return (v / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
+    if (v >= 1e3) return (v / 1e3).toFixed(v >= 1e5 ? 0 : 1).replace(/\.0$/, '') + 'K';
+    return String(Math.round(v));
   }
-  function sweep(end=false){
-    stopFlow();
-    if(!config.taskFlow || !moving() || !box?.isConnected || doc.hidden)return;
-    const w=box.offsetWidth,h=box.offsetHeight;
-    if(w<40 || h<16)return;
-    const ns='http://www.w3.org/2000/svg';
-    beam=doc.createElementNS(ns,'svg');
-    beam.classList.add('cp-task-flow');
-    beam.setAttribute('aria-hidden','true');
-    const radius=parseFloat(getComputedStyle(box).borderTopLeftRadius)||18;
-    const path=doc.createElementNS(ns,'rect');
-    for(const [k,v] of Object.entries({x:1,y:1,width:w-2,height:h-2,rx:radius-1,pathLength:1000})) path.setAttribute(k,v);
-    beam.setAttribute('viewBox','0 0 '+w+' '+h);
-    beam.setAttribute('preserveAspectRatio','none');
-    beam.dataset.finish=String(end);
-    beam.append(path.cloneNode(),path.cloneNode(),path.cloneNode(),path);
-    box.append(beam);
-    // Follow the perimeter from the send corner back toward the stage.
-    const from=end?-965:-472,to=end?-1400:-1380;
-    flowAnim=beam.animate([
-      {strokeDashoffset:String(from),opacity:0},
-      {opacity:1,offset:.12},{opacity:1,offset:.8},
-      {strokeDashoffset:String(to),opacity:0}
-    ],{duration:end?690:1020,easing:'cubic-bezier(.3,.12,.2,1)'});
-    const animation=flowAnim;
-    animation.onfinish=()=>{if(animation===flowAnim)stopFlow();};
+
+  function fmtInt(n) {
+    return String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   }
-  function position(){
-    if(!chip || !pane?.isConnected)return;
-    const r=pane.getBoundingClientRect();
-    const top=bar?.getBoundingClientRect();
-    let x=r.left+r.width/2, y=r.top+22, space=r.width-26;
-    if(top?.width && top.height>=31){
-      // Keep a clear gap on either side of the header's live controls.
-      let left=Math.max(top.left,r.left)+10,right=Math.min(top.right,r.right)-10;
-      for(const node of bar.querySelectorAll('button,a,input,h1,[role="button"]')){
-        const rect=node.getBoundingClientRect();
-        if(!rect.width||rect.bottom<=top.top||rect.top>=top.bottom)continue;
-        if(rect.left+rect.width/2<x)left=Math.max(left,rect.right+8);
-        else right=Math.min(right,rect.left-8);
-      }
-      if(right-left>=154){
-        space=right-left;
-        const margin=Math.min(186,space/2);
-        x=Math.max(left+margin,Math.min(right-margin,x));
-        y=top.top+top.height/2;
-      }else y=top.bottom+20;
+
+  function fmtElapsed(ms) {
+    const secs = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+    return Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0');
+  }
+
+  function readModelLabel(target) {
+    if (!target?.querySelector) return '';
+    const effortBtn = target.querySelector('[data-selected-reasoning-effort],[data-composer-navigation-target="reasoning"]');
+    const effort = effortBtn?.getAttribute?.('data-selected-reasoning-effort') ||
+      effortBtn?.querySelector?.('[data-reasoning-effort]')?.textContent?.trim() || '';
+    let model = target.querySelector('[data-model-selection-label],[data-selected-model]')?.textContent?.trim() || '';
+    if (!model && effortBtn?.parentElement) {
+      const sib = [...effortBtn.parentElement.querySelectorAll('button')].find(
+        (b) => b !== effortBtn && b.textContent?.trim() && /gpt|codex|o[134]|astra|sol|terra|luna/i.test(b.textContent)
+      );
+      if (sib) model = sib.textContent.trim();
     }
-    chip.style.left=Math.round(x)+'px';
-    chip.style.top=Math.round(y)+'px';
-    chip.style.maxWidth=Math.max(60,Math.min(372,space))+'px';
-    setAttr(chip,'data-compact',space<288?'':null);
+    return model ? (effort ? `${model} · ${effort}` : model) : '';
   }
-  function dropIsland(){
-    clearInterval(clockTimer);clockTimer=0;
-    clearTimeout(expiry);expiry=0;
-    enter?.cancel();enter=null;size.disconnect();
-    chip?.remove();chip=bar=meta=glyph=label=clock=null;
-    stamp='';placed=false;
-  }
-  function tick(){
-    const secs=Math.max(0,Math.floor((performance.now()-started)/1000));
-    if(clock)clock.textContent=Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0');
-  }
-  function updateIsland(state) {
-    if(!config.taskIsland || !pane || doc.hidden || state.phase==='idle'){
-      if(chip)dropIsland();
+
+  function onStreamMessage(event) {
+    const msg = event?.data;
+    if (msg?.type !== 'mcp-notification' || (msg.method !== 'thread/tokenUsage/updated' && msg.method !== 'turn/started')) return;
+    if (event.source !== win || event.origin !== win.location?.origin || disposed || !config.enabled || !config.taskIsland) return;
+    const { threadId, turnId, turn, tokenUsage } = msg.params || {};
+    const key = turnId || turn?.id || '';
+    if (typeof threadId !== 'string' || !/^[\w-]{1,100}$/.test(threadId)) return;
+    const now = performance.now();
+
+    if (msg.method === 'turn/started') {
+      stream = {
+        threadId, turnKey: key, stage: 'thinking', tps: 0, cachePct: null,
+        baseOut: null, baseReason: null, baseTotal: null,
+        lastOut: 0, lastReason: 0, lastTotal: 0,
+        turnOut: 0, turnReason: 0, turnTotal: 0,
+        lastSampleAt: now, lastSampleOut: 0,
+      };
+      if (live.phase === 'working' && chip) updateIsland(demo || live);
       return;
     }
-    const {phase,activity='working',files,test}=state;
-    const running=phase==='working', kind=running?activity:phase;
-    const names={
-      working:text('处理中','Working'),editing:text('正在编辑','Editing'),running:text('运行命令','Running'),
-      testing:text('正在测试','Testing'),approval:text('等待确认','Needs input'),
-      done:text('回复完成','Reply ready'),error:text('任务出错','Task error'),stopped:text('已停止','Stopped'),
+
+    const tot = tokenUsage?.total || tokenUsage?.total_token_usage;
+    const last = tokenUsage?.last || tokenUsage?.last_token_usage;
+    const pick = (o, a, b) => {
+      const v = o?.[a] ?? o?.[b];
+      return Number.isSafeInteger(v) && v >= 0 ? v : null;
     };
-    if(!chip){
-      label=el('span','cp-status-title');
-      meta=el('span','cp-status-meta');
-      glyph=el('span','cp-status-glyph');
-      clock=el('span','cp-status-clock');
-      clock.setAttribute('aria-hidden','true');
-      glyph.setAttribute('aria-hidden','true');
-      chip=el('div','cp-task-island',glyph,label,meta,clock);
-      chip.setAttribute('role','status');
-      chip.id='codex-prism-task-island';
+    const tOut = pick(tot, 'outputTokens', 'output_tokens');
+    const tReason = pick(tot, 'reasoningOutputTokens', 'reasoning_output_tokens') ?? 0;
+    const tIn = pick(tot, 'inputTokens', 'input_tokens');
+    const tTotal = pick(tot, 'totalTokens', 'total_tokens') ?? (tIn != null && tOut != null ? tIn + tOut : null);
+    if (tOut == null && tTotal == null) return;
+
+    const lIn = pick(last, 'inputTokens', 'input_tokens') ?? tIn;
+    const lCached = pick(last, 'cachedInputTokens', 'cached_input_tokens') ?? pick(tot, 'cachedInputTokens', 'cached_input_tokens') ?? 0;
+    const cachePct = lIn > 0 ? Math.min(100, Math.max(0, (lCached / lIn) * 100)) : null;
+
+    if (!stream || stream.threadId !== threadId || (key && stream.turnKey && stream.turnKey !== key)) {
+      stream = {
+        threadId, turnKey: key, stage: 'working', tps: 0, cachePct,
+        baseOut: tOut ?? 0, baseReason: tReason, baseTotal: tTotal ?? 0,
+        lastOut: tOut ?? 0, lastReason: tReason, lastTotal: tTotal ?? 0,
+        turnOut: 0, turnReason: 0, turnTotal: 0,
+        lastSampleAt: now, lastSampleOut: tOut ?? 0,
+      };
+    }
+
+    if (stream.baseOut === null) {
+      stream.baseOut = tOut ?? 0;
+      stream.baseReason = tReason;
+      stream.baseTotal = tTotal ?? 0;
+      stream.lastOut = stream.baseOut;
+      stream.lastReason = stream.baseReason;
+      stream.lastTotal = stream.baseTotal;
+      stream.lastSampleOut = stream.baseOut;
+      stream.lastSampleAt = now;
+    }
+
+    const dOut = Math.max(0, (tOut ?? 0) - stream.lastOut);
+    const dReason = Math.max(0, tReason - stream.lastReason);
+    if (dReason > 0 && dOut === 0) stream.stage = 'thinking';
+    else if (dOut > 0) stream.stage = 'generating';
+
+    const dt = now - stream.lastSampleAt;
+    const sampleD = Math.max(0, (tOut ?? 0) - stream.lastSampleOut);
+    if (dt >= 180 && sampleD > 0) {
+      const inst = (sampleD / dt) * 1000;
+      stream.tps = stream.tps > 0 ? stream.tps * 0.55 + inst * 0.45 : inst;
+      stream.lastSampleAt = now;
+      stream.lastSampleOut = tOut ?? 0;
+    }
+
+    stream.lastOut = Math.max(stream.lastOut, tOut ?? 0);
+    stream.lastReason = Math.max(stream.lastReason, tReason);
+    stream.lastTotal = Math.max(stream.lastTotal, tTotal ?? 0);
+    stream.turnOut = Math.max(0, stream.lastOut - stream.baseOut);
+    stream.turnReason = Math.max(0, stream.lastReason - stream.baseReason);
+    stream.turnTotal = Math.max(stream.turnOut + stream.turnReason, stream.lastTotal - stream.baseTotal);
+    if (cachePct != null) stream.cachePct = cachePct;
+
+    if (live.phase === 'working' && chip && !doc.hidden) updateIsland(demo || live);
+  }
+
+  listen(win, 'message', onStreamMessage);
+
+  const size = new ResizeObserver(position);
+  listen(doc, 'keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && box?.contains(e.target)) intent = performance.now();
+  }, { capture: true });
+  listen(doc, 'click', (e) => {
+    if (box?.contains(e.target) && e.target.closest?.('button:is([type=submit],[aria-label^="发送"],[aria-label^="Send" i])')) intent = performance.now();
+  }, { capture: true });
+
+  function stopFlow() {
+    flowAnim?.cancel(); flowAnim = null;
+    beam?.remove(); beam = null;
+  }
+
+  function sweep(end = false) {
+    stopFlow();
+    if (!config.taskFlow || !moving() || !box?.isConnected || doc.hidden) return;
+    const w = box.offsetWidth, h = box.offsetHeight;
+    if (w < 40 || h < 16) return;
+    const ns = 'http://www.w3.org/2000/svg';
+    beam = doc.createElementNS(ns, 'svg');
+    beam.classList.add('cp-task-flow');
+    beam.setAttribute('aria-hidden', 'true');
+    const radius = parseFloat(getComputedStyle(box).borderTopLeftRadius) || 18;
+    const path = doc.createElementNS(ns, 'rect');
+    for (const [k, v] of Object.entries({ x: 1, y: 1, width: w - 2, height: h - 2, rx: radius - 1, pathLength: 1000 })) path.setAttribute(k, v);
+    beam.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+    beam.setAttribute('preserveAspectRatio', 'none');
+    beam.dataset.finish = String(end);
+    beam.append(path.cloneNode(), path.cloneNode(), path.cloneNode(), path);
+    box.append(beam);
+    const from = end ? -965 : -472, to = end ? -1400 : -1380;
+    flowAnim = beam.animate([
+      { strokeDashoffset: String(from), opacity: 0 },
+      { opacity: 1, offset: 0.12 }, { opacity: 1, offset: 0.8 },
+      { strokeDashoffset: String(to), opacity: 0 },
+    ], { duration: end ? 690 : 1020, easing: 'cubic-bezier(.3,.12,.2,1)' });
+    const animation = flowAnim;
+    animation.onfinish = () => { if (animation === flowAnim) stopFlow(); };
+  }
+
+  function syncIslandWidth() {
+    if (!chip || !rowEl) return;
+    if (expanded) {
+      const target = Math.max(240, Math.min(348, maxIslandW));
+      chip.style.width = target + 'px';
+      return;
+    }
+    const r = rowEl.getBoundingClientRect?.();
+    const w = r && r.width > 0 ? Math.ceil(r.width) + 2 : 0;
+    if (w > 0) chip.style.width = Math.min(maxIslandW, Math.max(104, w)) + 'px';
+    else chip.style.width = '';
+  }
+
+  // Always center to the active main pane directly below the titlebar.
+  // Top-anchored (translateX(-50%)) so hover-expanding grows smoothly downward.
+  function position() {
+    if (!chip || !pane?.isConnected) return;
+    const r = pane.getBoundingClientRect();
+    const top = bar?.isConnected ? bar.getBoundingClientRect() : null;
+    const x = r.left + r.width / 2;
+    const y = (top?.width && top.height >= 24) ? top.bottom + 12 : r.top + 12;
+    maxIslandW = Math.max(120, Math.min(368, Math.round(r.width - 24)));
+    chip.style.left = Math.round(x) + 'px';
+    chip.style.top = Math.round(y) + 'px';
+    chip.style.maxWidth = maxIslandW + 'px';
+    setAttr(chip, 'data-compact', r.width < 360 ? '' : null);
+    syncIslandWidth();
+  }
+
+  function scrollToLatest() {
+    if (!pane?.isConnected) return;
+    const candidates = [
+      pane.querySelector?.('[data-thread-scroll-container],[data-autoscroll-viewport]'),
+      ...[...(pane.querySelectorAll?.('[role="main"], .overflow-y-auto, [style*="overflow"]') || [])],
+      pane,
+    ].filter(Boolean);
+    for (const elNode of candidates) {
+      if (elNode.scrollHeight > elNode.clientHeight + 24) {
+        try { elNode.scrollTo({ top: elNode.scrollHeight, behavior: moving() ? 'smooth' : 'auto' }); }
+        catch { elNode.scrollTop = elNode.scrollHeight; }
+        return;
+      }
+    }
+  }
+
+  function dropIsland() {
+    clearInterval(clockTimer); clockTimer = 0;
+    clearTimeout(expiry); expiry = 0;
+    clearTimeout(hoverTimer); hoverTimer = 0;
+    clearTimeout(leaveTimer); leaveTimer = 0;
+    clearTimeout(returnHoldTimer); returnHoldTimer = 0;
+    enter?.cancel(); enter = null; size.disconnect();
+    chip?.remove();
+    chip = bar = rowEl = meta = glyph = label = clock = detailEl = null;
+    detTokEl = detCacheEl = detFilesEl = detModelEl = scrollBtnEl = null;
+    stamp = ''; placed = false; hovered = expanded = returnPulse = false;
+  }
+
+  function tick() {
+    if (clock) clock.textContent = fmtElapsed(performance.now() - started);
+  }
+
+  function scheduleFade(phase, customMs = 0) {
+    clearTimeout(expiry); expiry = 0;
+    if (!moving() || hovered || expanded) return;
+    const delay = customMs || (phase === 'stopped' ? 810 : 2200);
+    expiry = setTimeout(() => {
+      if (chip && !hovered && !expanded) {
+        enter = chip.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(-3px) scale(.96)' }], { duration: 180, fill: 'forwards' });
+      }
+    }, delay);
+  }
+
+  function resolveKind(state) {
+    const { phase, activity = 'working' } = state;
+    if (phase !== 'working') return phase;
+    if (activity && activity !== 'working') return activity;
+    if (stream?.stage === 'thinking') return 'thinking';
+    if (stream?.stage === 'generating') return 'generating';
+    return 'working';
+  }
+
+  function setExpanded(next) {
+    if (!chip || expanded === next) return;
+    expanded = next;
+    setAttr(chip, 'data-expanded', expanded ? '1' : null);
+    syncIslandWidth();
+  }
+
+  function renderDetails(state, kind) {
+    if (!detTokEl) return;
+    const running = state.phase === 'working';
+    const tokStr = stream?.turnTotal > 0
+      ? `+${fmtInt(stream.turnTotal)} tok`
+      : stream?.tps > 0 ? `${stream.tps.toFixed(1)} tok/s` : '—';
+    const cacheStr = stream?.cachePct != null ? `${stream.cachePct.toFixed(1)}%` : '—';
+    const fileParts = [];
+    if (state.files > 0) fileParts.push(state.files + text(' 文件', state.files === 1 ? ' file' : ' files'));
+    if (state.test === 'passed') fileParts.push(text('通过', 'Passed'));
+    else if (state.test === 'failed') fileParts.push(text('失败', 'Failed'));
+    else if (kind === 'testing') fileParts.push(text('测试中', 'Testing'));
+    const filesStr = fileParts.length ? fileParts.join(' · ') : (running ? text('进行中', 'Active') : text('无改动', 'Clean'));
+    detTokEl.textContent = tokStr;
+    detCacheEl.textContent = cacheStr;
+    detFilesEl.textContent = filesStr;
+    const modelStr = readModelLabel(box) || 'Codex';
+    detModelEl.textContent = `${text('模型', 'Model')}：${modelStr}`;
+  }
+
+  function updateIsland(state, opts = null) {
+    const activeReturn = opts?.returnHold && pendingReturn;
+    if (!config.taskIsland || !pane || doc.hidden || (state.phase === 'idle' && !activeReturn)) {
+      if (chip) dropIsland();
+      return;
+    }
+    const effective = activeReturn ? pendingReturn.state : state;
+    const { phase, files, test } = effective;
+    const running = phase === 'working';
+    const kind = resolveKind(effective);
+    const names = {
+      working: text('处理中', 'Working'),
+      thinking: text('思考中', 'Thinking'),
+      generating: text('生成中', 'Generating'),
+      editing: text('正在编辑', 'Editing'),
+      running: text('运行命令', 'Running'),
+      testing: text('正在测试', 'Testing'),
+      approval: text('等待确认', 'Needs input'),
+      done: text('回复完成', 'Reply ready'),
+      error: text('任务出错', 'Task error'),
+      stopped: text('已停止', 'Stopped'),
+    };
+
+    if (!chip) {
+      label = el('span', 'cp-status-title');
+      meta = el('span', 'cp-status-meta');
+      glyph = el('span', 'cp-status-glyph');
+      clock = el('span', 'cp-status-clock');
+      clock.setAttribute('aria-hidden', 'true');
+      glyph.setAttribute('aria-hidden', 'true');
+      rowEl = el('div', 'cp-ti-row', glyph, label, meta, clock);
+
+      const mkStat = (lblText) => {
+        const valNode = el('span', 'cp-ti-stat-val', '—');
+        const card = el('div', 'cp-ti-stat', el('span', 'cp-ti-stat-lbl', lblText), valNode);
+        return [card, valNode];
+      };
+      const [c1, v1] = mkStat(text('本轮产出', 'Turn'));
+      const [c2, v2] = mkStat(text('缓存命中', 'Cache'));
+      const [c3, v3] = mkStat(text('改动 / 测试', 'Changes'));
+      detTokEl = v1; detCacheEl = v2; detFilesEl = v3;
+      detModelEl = el('span', 'cp-ti-model');
+      scrollBtnEl = el('button', 'cp-ti-scroll-btn', text('跳到最新 ↓', 'Latest ↓'));
+      scrollBtnEl.type = 'button';
+      scrollBtnEl.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        scrollToLatest();
+      });
+      const detailInner = el('div', 'cp-ti-detail-inner',
+        el('div', 'cp-ti-stats', c1, c2, c3),
+        el('div', 'cp-ti-foot', detModelEl, scrollBtnEl)
+      );
+      detailEl = el('div', 'cp-ti-detail', detailInner);
+
+      chip = el('div', 'cp-task-island', rowEl, detailEl);
+      chip.setAttribute('role', 'status');
+      chip.id = 'codex-prism-task-island';
+      chip.addEventListener('pointerenter', () => {
+        hovered = true;
+        clearTimeout(leaveTimer); leaveTimer = 0;
+        clearTimeout(expiry); expiry = 0;
+        clearTimeout(returnHoldTimer); returnHoldTimer = 0;
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(() => {
+          hoverTimer = 0;
+          if (hovered && chip) setExpanded(true);
+        }, 120);
+      });
+      chip.addEventListener('pointerleave', () => {
+        hovered = false;
+        clearTimeout(hoverTimer); hoverTimer = 0;
+        clearTimeout(leaveTimer);
+        leaveTimer = setTimeout(() => {
+          leaveTimer = 0;
+          if (!hovered && chip) {
+            setExpanded(false);
+            if (live.phase !== 'working' && live.phase !== 'idle') {
+              scheduleFade(live.phase, returnPulse ? 2600 : 0);
+            } else if (pendingReturn?.shown) {
+              scheduleFade(pendingReturn.state.phase, 2200);
+              scheduleReturnCleanup(2450);
+            }
+          }
+        }, 180);
+      });
       doc.body.append(chip);
-      bar=[...doc.querySelectorAll('[data-app-shell-titlebar]')].find(n=>n.offsetWidth);
-      size.observe(pane);if(bar)size.observe(bar);
+      bar = [...doc.querySelectorAll('[data-app-shell-titlebar]')].find((n) => n.offsetWidth);
+      size.observe(pane);
+      if (bar) size.observe(bar);
       position();
     }
-    if(!running||doc.hidden){clearInterval(clockTimer);clockTimer=0;}
-    else if(!clockTimer){tick();clockTimer=setInterval(tick,1000);}
-    const key=[kind,files,test,!!demo,config.language,de.lang,moving()].join(':');
-    if(key===stamp)return;
-    const prior=chip.dataset.phase;
-    stamp=key;chip.dataset.phase=kind;
-    setAttr(chip,'data-still',moving()?null:'');
-    label.textContent=(demo?text('预览 · ','Preview · '):'')+names[kind];
+
+    if (!running || doc.hidden) {
+      clearInterval(clockTimer); clockTimer = 0;
+    } else if (!clockTimer) {
+      tick();
+      clockTimer = setInterval(tick, 1000);
+    }
+
+    const tpsRounded = running && stream?.tps > 0 ? stream.tps.toFixed(1) : '';
+    const tokDelta = stream?.turnTotal > 0 ? fmtTok(stream.turnTotal) : '';
+    const cacheKey = stream?.cachePct != null ? Math.round(stream.cachePct) : '';
+    const key = [kind, files, test, tpsRounded, tokDelta, cacheKey, !!demo, +returnPulse, config.language, de.lang, moving()].join(':');
+    if (key === stamp) return;
+
+    const prior = chip.dataset.phase;
+    stamp = key;
+    chip.dataset.phase = kind;
+    setAttr(chip, 'data-still', moving() ? null : '');
+    setAttr(chip, 'data-morph', moving() ? '1' : null);
+    setAttr(chip, 'data-return-pulse', returnPulse ? '1' : null);
+    label.textContent = (demo ? text('预览 · ', 'Preview · ') : '') + (names[kind] || names.working);
+
     glyph.replaceChildren();
-    if(running && kind!=='approval') {
-      for(let i=0;i<5;i++)glyph.append(el('i'));
-    }else glyph.append(kind==='done'?icon('check',15):kind==='stopped'?'■':'!');
+    if (running && kind !== 'approval') {
+      glyph.append(el('span', 'cp-status-orbit', el('i')));
+    } else {
+      glyph.append(kind === 'done' ? icon('check', 14) : kind === 'stopped' ? '■' : '!');
+    }
+
     meta.replaceChildren();
-    if(files>0)meta.append(el('span','',files+text(' 个文件',files===1?' file':' files')));
-    if(test==='passed'||test==='failed'){
-      const ok=test==='passed';
-      meta.append(el('span',ok?'cp-pass':'cp-fail',ok?text('测试通过','Tests passed'):text('测试失败','Tests failed')));
+    if (files > 0) meta.append(el('span', '', files + text(' 个文件', files === 1 ? ' file' : ' files')));
+    if (test === 'passed' || test === 'failed') {
+      const ok = test === 'passed';
+      meta.append(el('span', ok ? 'cp-pass' : 'cp-fail', ok ? text('测试通过', 'Tests passed') : text('测试失败', 'Tests failed')));
+    } else if (running && tpsRounded) {
+      meta.append(el('span', 'cp-status-tps', `${tpsRounded} tok/s`));
+    } else if (running && kind === 'thinking' && stream?.turnReason > 0) {
+      meta.append(el('span', 'cp-status-tps', `+${fmtTok(stream.turnReason)}`));
+    } else if (!running && kind === 'done' && tokDelta) {
+      meta.append(el('span', 'cp-status-tps', `+${tokDelta} tok`));
     }
-    if(!running) tick();
-    if(moving() && prior!==kind) {
+
+    if (activeReturn && pendingReturn?.durationMs > 0) {
+      clock.textContent = fmtElapsed(pendingReturn.durationMs);
+    } else if (!running) {
+      tick();
+    }
+    renderDetails(effective, kind);
+    syncIslandWidth();
+
+    if (moving() && !placed) {
       enter?.cancel();
-      enter=chip.animate(placed?[{transform:'scale(.975)'},{transform:'scale(1)'}]:
-        [{transform:'translateY(-6px) scale(.86)',opacity:0},{transform:'scale(1)',opacity:1}],
-        {duration:placed?180:330,easing:'cubic-bezier(.2,.85,.23,1.1)'});
+      enter = chip.animate(
+        [{ transform: 'translateY(-6px) scale(.9)', opacity: 0 }, { transform: 'translateY(0) scale(1)', opacity: 1 }],
+        { duration: 300, easing: 'cubic-bezier(.22,1,.36,1)' }
+      );
     }
-    placed=true;
-    clearTimeout(expiry);
-    if(!running && moving())expiry=setTimeout(()=>{
-      if(chip)enter=chip.animate([{opacity:1},{opacity:0,transform:'translateY(-3px) scale(.96)'}],{duration:180,fill:'forwards'});
-    },phase==='stopped'?810:2200);
-  }
-  function paint(state,trigger=false) {
-    if(!box||!pane)return;
-    const phase=state.phase;
-    if(phase!==lastPhase || trigger){
-      if(phase==='working'){
-        started=demo?performance.now():liveStarted;
-        if(clock)tick();
-        if(trigger)sweep();
-      } else if(phase==='done' && lastPhase==='working')sweep(true);
-      else stopFlow();
-      lastPhase=phase;
+    placed = true;
+
+    clearTimeout(expiry); expiry = 0;
+    if (!running) {
+      const elapsedMs = activeReturn ? (pendingReturn?.durationMs || 0) : Math.max(0, performance.now() - started);
+      const isLongDone = (phase === 'done' || phase === 'error') && elapsedMs >= LONG_TASK_MS;
+      if (isLongDone) {
+        returnPulse = true;
+        setAttr(chip, 'data-return-pulse', '1');
+      }
+      scheduleFade(phase, activeReturn || isLongDone ? 4200 : 0);
     }
-    if(!config.taskFlow||!moving())stopFlow();
-    mascot.apply(box,phase,state.activity,!!demo);
-    updateIsland(state);
   }
+
+  function scheduleReturnCleanup(delayMs = 4500) {
+    clearTimeout(returnHoldTimer);
+    returnHoldTimer = setTimeout(() => {
+      returnHoldTimer = 0;
+      if (hovered || expanded) return;
+      pendingReturn = null;
+      returnPulse = false;
+      if (live.phase === 'idle') dropIsland();
+    }, delayMs);
+  }
+
+  function triggerPendingReturn() {
+    if (!pendingReturn || pendingReturn.shown || doc.hidden || disposed || !config.enabled || !config.taskIsland || !pane?.isConnected) return;
+    if (live.phase === 'working') { pendingReturn = null; return; }
+    pendingReturn.shown = true;
+    returnPulse = true;
+    updateIsland(pendingReturn.state, { returnHold: true });
+    scheduleReturnCleanup(4500);
+  }
+
+  listen(win, 'focus', triggerPendingReturn);
+  listen(doc, 'visibilitychange', () => {
+    if (!doc.hidden) triggerPendingReturn();
+  });
+
+  function paint(state, trigger = false) {
+    if (!box || !pane) return;
+    const phase = state.phase;
+    if (phase !== lastPhase || trigger) {
+      if (phase === 'working') {
+        pendingReturn = null;
+        returnPulse = false;
+        clearTimeout(returnHoldTimer); returnHoldTimer = 0;
+        started = demo ? performance.now() : liveStarted;
+        if (clock) tick();
+        if (trigger) sweep();
+      } else if ((phase === 'done' || phase === 'error') && lastPhase === 'working') {
+        if (phase === 'done') sweep(true);
+        else stopFlow();
+        const dur = Math.max(0, performance.now() - started);
+        const away = doc.hidden || (typeof doc.hasFocus === 'function' && !doc.hasFocus());
+        if (!demo && (away || dur >= LONG_TASK_MS)) {
+          pendingReturn = { state: { ...state }, durationMs: dur, shown: !away };
+          if (!away) {
+            returnPulse = true;
+            scheduleReturnCleanup(4500);
+          }
+        }
+      } else {
+        stopFlow();
+      }
+      lastPhase = phase;
+    }
+    if (!config.taskFlow || !moving()) stopFlow();
+    mascot.apply(box, phase, state.activity, !!demo);
+    if (phase === 'idle' && pendingReturn?.shown && !doc.hidden) {
+      updateIsland(pendingReturn.state, { returnHold: true });
+    } else {
+      updateIsland(state);
+    }
+  }
+
   let demoTimer;
-  function endDemo(){
-    if(demo){lastPhase=live.phase;started=liveStarted;dropIsland();stopFlow();}
-    clearTimeout(demoTimer);demo=null;
+  function endDemo() {
+    if (demo) { lastPhase = live.phase; started = liveStarted; dropIsland(); stopFlow(); }
+    clearTimeout(demoTimer); demo = null;
   }
-  function clear(){
-    endDemo();dropIsland();stopFlow();
-    live={phase:'idle'};lastPhase='idle';pane=box=null;started=0;
+
+  function clear() {
+    endDemo(); dropIsland(); stopFlow(); resetStream();
+    pendingReturn = null;
+    live = { phase: 'idle' }; lastPhase = 'idle'; pane = box = null; started = 0;
   }
-  function apply(target,main,state) {
-    const same=box===target && pane===main;
-    if(!same){clear();box=target;pane=main;}
-    if(!box||!main){mascot.apply(null,'idle');return;}
-    if(state.phase!==live.phase || !config.enabled)endDemo();
-    const began=live.phase!=='working' && state.phase==='working';
-    const start=began && (same || performance.now()-intent<2800);
-    if(began){
-      intent=-Infinity;
-      liveStarted=parked?.owner.deref()===target && parked.turn?.deref()===state.turn ? parked.time : performance.now();
+
+  function apply(target, main, state) {
+    const same = box === target && pane === main;
+    if (!same) { clear(); box = target; pane = main; }
+    if (!box || !main) { mascot.apply(null, 'idle'); return; }
+    if (state.phase !== live.phase || !config.enabled) endDemo();
+    const began = live.phase !== 'working' && state.phase === 'working';
+    const start = began && (same || performance.now() - intent < 2800);
+    if (began) {
+      intent = -Infinity;
+      liveStarted = parked?.owner.deref() === target && parked.turn?.deref() === state.turn ? parked.time : performance.now();
+      if (!parked) resetStream();
     }
-    parked=null;
-    live=state;
-    paint(demo||live,start);
+    parked = null;
+    live = state;
+    paint(demo || live, start);
   }
+
   function preview(activity) {
-    if(!box || !config.enabled || doc.hidden)return false;
-    endDemo();stopFlow();
-    demo={phase:'working',activity};
-    paint(demo,true);
-    demoTimer=setTimeout(()=>{
-      demo={phase:'done'};
+    if (!box || !config.enabled || doc.hidden) return false;
+    endDemo(); stopFlow();
+    demo = { phase: 'working', activity };
+    paint(demo, true);
+    demoTimer = setTimeout(() => {
+      demo = { phase: 'done' };
       paint(demo);
-      demoTimer=setTimeout(()=>{
-        endDemo();paint(live);
-      },1400);
-    },2900);
+      demoTimer = setTimeout(() => {
+        endDemo(); paint(live);
+      }, 1400);
+    }, 2900);
     return true;
   }
-  function suspend(){
-    if(box && live.phase==='working' && live.turn) {
-      parked={owner:new WeakRef(box),turn:new WeakRef(live.turn),time:liveStarted};
+
+  function suspend() {
+    if (box && live.phase === 'working' && live.turn) {
+      parked = { owner: new WeakRef(box), turn: new WeakRef(live.turn), time: liveStarted };
     }
+    const savedReturn = pendingReturn;
     clear();
+    pendingReturn = savedReturn;
   }
-  listen(win,'resize',position);
-  return {apply,preview,clear,suspend};
+
+  listen(win, 'resize', position);
+  return { apply, preview, clear, suspend };
 }

@@ -919,7 +919,8 @@ html:is([data-codex-prism-motion="off"],[data-codex-prism-motion="reduced"]) .cp
   width:100%; display:block; pointer-events:none; user-select:none;
   -webkit-app-region:no-drag;
 }
-html:has([role="dialog"][aria-modal="true"]:not([hidden]),[role="menu"][data-state="open"]) .cp-dual-stage { visibility:hidden; }
+/* Scoped to direct-child Radix/dialog portals on body so streaming DOM mutations inside #root never invalidate root :has(). */
+body:has(> [role="dialog"][aria-modal="true"]:not([hidden]), > [data-radix-portal] [role="dialog"][aria-modal="true"]:not([hidden]), > [data-radix-popper-content-wrapper] [role="menu"][data-state="open"]) .cp-dual-stage { visibility:hidden; }
 
 html[data-codex-prism-docked="1"] #root [data-app-shell-workspace-row] {
   width:calc(100% - var(--codex-prism-dock-space))!important;
@@ -950,11 +951,13 @@ html[data-codex-prism-glass="1"] #root [data-composer-surface-variant][data-cp-g
   box-shadow:inset 0 0 0 1px var(--cp-line),inset 0 1px 1px rgb(255 255 255 / .14),
     inset 0 -1px 2px var(--cp-shade),0 10px 32px -8px var(--cp-shade),0 2px 5px #0000000d!important;
   & [data-composer-body] { background-color:transparent!important; }
-  /* Pause displacement alone. Switching the tint or blur here flashes the glow. */
-  &[data-cp-glass="lens"]:not([data-cp-scrolling]) { backdrop-filter:var(--cp-lens-blur) url("#codex-prism-lens")!important; }
+  /* Only run heavy SVG feDisplacementMap shader when wallpaper is visible behind the composer;
+   * solid themes keep fast CSS blur + specular highlight with a fraction of Metal GPU load. */
+  &[data-cp-glass="lens"]:not([data-cp-scrolling]) { backdrop-filter:var(--cp-lens-blur)!important; }
 }
 html[data-codex-prism-wallpaper="1"][data-codex-prism-glass="1"] #root [data-composer-surface-variant][data-cp-glass] {
   --cp-pane-density:calc(var(--codex-prism-panel-alpha) * 100%);
+  &[data-cp-glass="lens"]:not([data-cp-scrolling]) { backdrop-filter:var(--cp-lens-blur) url("#codex-prism-lens")!important; }
 }
 .cp-glass-light {
   border-radius:inherit; position:absolute; inset:0; z-index:13; pointer-events:none;

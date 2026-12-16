@@ -603,7 +603,7 @@ test('local Codex telemetry parses model catalog, exact thread tokens and 5h/wee
   assert.equal(viewingOld.rateLimits.primary.remainingPercent,81);
   assert.equal(viewingOld.rateLimits.secondary.remainingPercent,31);
 
-  assert.deepEqual(parseRolloutTail('not-json\n'),{tokenCount:null,rateLimits:null,turnContext:null});
+  assert.deepEqual(parseRolloutTail('not-json\n'),{tokenCount:null,rateLimits:null,turnContext:null,activeTaskStartedAt:0});
 });
 
 test('context vial fuses live mcp-notification usage with local telemetry and guards thread ownership',()=>{
@@ -1188,150 +1188,6 @@ test('scroll settle waits for two steady frames and reading clock ignores idle s
   clock.stop();
 });
 
-test('Star Tavern atlas, WebGL2 guard and 2D fallback panel toggle slots and dispose cleanly with zero rAF leaks', () => {
-  const atlasSrc = fs.readFileSync(new URL('../src/runtime/optics/tavern-atlas.js', import.meta.url), 'utf8');
-  const stageSrc = fs.readFileSync(new URL('../src/runtime/optics/tavern-stage.js', import.meta.url), 'utf8');
-  const panelSrc = fs.readFileSync(new URL('../src/runtime/tavern-panel.js', import.meta.url), 'utf8');
-
-  let fid = 0;
-  const rafs = new Map();
-  const makeNode = (tag) => {
-    const attrs = new Map();
-    const listeners = new Map();
-    const classes = new Set();
-    const node = {
-      tagName: String(tag).toUpperCase(),
-      className: '',
-      textContent: '',
-      hidden: false,
-      width: 0,
-      height: 0,
-      children: [],
-      parentNode: null,
-      dataset: {},
-      style: {
-        props: Object.create(null),
-        setProperty(k, v) { this.props[k] = String(v); },
-      },
-      classList: {
-        toggle(c, on) { if (on) classes.add(c); else classes.delete(c); },
-        contains(c) { return classes.has(c); },
-      },
-      setAttribute(k, v) { attrs.set(k, String(v)); },
-      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
-      append(...items) {
-        for (const it of items) {
-          if (!it) continue;
-          it.parentNode = node;
-          node.children.push(it);
-        }
-      },
-      replaceChildren(...items) {
-        node.children.length = 0;
-        node.append(...items);
-      },
-      addEventListener(ev, fn) { (listeners.get(ev) || listeners.set(ev, []).get(ev)).push(fn); },
-      removeEventListener(ev, fn) {
-        const list = listeners.get(ev);
-        if (!list) return;
-        const i = list.indexOf(fn);
-        if (i >= 0) list.splice(i, 1);
-      },
-      dispatch(ev, payload = {}) {
-        for (const fn of (listeners.get(ev) || [])) fn(payload);
-      },
-      getContext(type) {
-        if (type === '2d') {
-          return {
-            fillStyle: '', globalAlpha: 1, imageSmoothingEnabled: true,
-            setTransform() {}, clearRect() {}, fillRect() {}, beginPath() {},
-            moveTo() {}, lineTo() {}, closePath() {}, fill() {}, save() {}, restore() {},
-          };
-        }
-        return null;
-      },
-      getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 360 }),
-    };
-    return node;
-  };
-  const win = {
-    devicePixelRatio: 1,
-    requestAnimationFrame(fn) { const id = ++fid; rafs.set(id, fn); return id; },
-    cancelAnimationFrame(id) { rafs.delete(id); },
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  const doc = {
-    hidden: false,
-    documentElement: makeNode('html'),
-    createElement: makeNode,
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  const ctx = vm.createContext({
-    window: win, document: doc, performance: { now: () => 1000 },
-    Float32Array, Uint16Array, Math, Date, Number, Object, Array, Set, Map,
-    setTimeout, clearTimeout,
-  });
-  vm.runInContext(atlasSrc + '\n' + stageSrc + '\n' + panelSrc, ctx);
-  const atlas = vm.runInContext('starTavernAtlas', ctx);
-  const glEng = vm.runInContext('starTavernWebGL', ctx);
-  const panelApi = vm.runInContext('starTavernPanel', ctx);
-
-  assert.equal(atlas.version, 1);
-  assert.ok(atlas.wallDataUrl.startsWith('data:image/webp;base64,'));
-  assert.ok(atlas.propsDataUrl.startsWith('data:image/webp;base64,'));
-  assert.equal(Object.keys(atlas.rects).length, 16);
-  assert.equal(glEng.STAGE_W, 640);
-  assert.equal(glEng.STAGE_H, 360);
-  assert.equal(glEng.SLOT_WORLD_POS.length, 5);
-  assert.equal(glEng.isSupported(makeNode('canvas')), false);
-
-  const roster = { c: 1, k: 0, d: 0, w: 0, m: 0 };
-  const toggled = [];
-  const presets = [];
-  const stage = panelApi.createTavernStage({
-    doc, win, text: (zh) => zh,
-    isLight: () => false, isReduced: () => false,
-    getRoster: () => ({ ...roster }),
-    onToggleSlot(kind, key) {
-      toggled.push([kind, key]);
-      roster[key] = roster[key] ? 0 : 1;
-    },
-    onPreset(pid) {
-      presets.push(pid);
-      if (pid === 'quad-minis') Object.assign(roster, { c: 1, k: 1, d: 1, w: 1, m: 1 });
-    },
-  });
-
-  assert.equal(stage.getStats().backend, '2d');
-  assert.equal(stage.getStats().hasRaf, true);
-  assert.equal(rafs.size, 1);
-
-  const slotsContainer = stage.el.children[3];
-  assert.equal(slotsContainer.children.length, 5);
-  assert.equal(slotsContainer.children[0].dataset.active, '1');
-  assert.equal(slotsContainer.children[1].dataset.active, '0');
-
-  // Clicking the Cat slot toggles it ON and updates active state immediately
-  slotsContainer.children[1].dispatch('click');
-  assert.deepEqual(toggled, [['cat', 'k']]);
-  assert.equal(slotsContainer.children[1].dataset.active, '1');
-
-  // Clicking the All + Minis preset enables all 5 slots
-  const presetBar = stage.el.children[4];
-  assert.equal(presetBar.children.length, 4);
-  presetBar.children[2].dispatch('click');
-  assert.deepEqual(presets, ['quad-minis']);
-  for (const btn of slotsContainer.children) assert.equal(btn.dataset.active, '1');
-
-  // Dispose must stop all rAF loops cleanly
-  stage.dispose();
-  assert.equal(stage.getStats().disposed, true);
-  assert.equal(stage.getStats().hasRaf, false);
-  assert.equal(rafs.size, 0);
-});
-
 test('18-entry interaction codex UI renders 4 pet cards, masks secret entry until discovered, and filters by pet', () => {
   const bondSrc = fs.readFileSync(new URL('../src/runtime/optics/bond.js', import.meta.url), 'utf8');
   const viewsSrc = fs.readFileSync(new URL('../src/runtime/dock-views.js', import.meta.url), 'utf8');
@@ -1430,19 +1286,17 @@ test('18-entry interaction codex UI renders 4 pet cards, masks secret entry unti
   assert.equal(titleEl.textContent, '七彩星虹猫');
 });
 
-test('mascot hop transition rules and compiled bundle include all four physics states and Star Tavern stage', () => {
+test('mascot hop transition rules and compiled bundle include all four physics states and battery guard', () => {
   const css = fs.readFileSync(new URL('../src/runtime/theme-styles.css', import.meta.url), 'utf8');
   for (const state of ['dive-out', 'pop-in', 'hop-up', 'gravity-land']) {
     assert.ok(css.includes(`data-cp-hop="${state}"`), `missing hop CSS state: ${state}`);
   }
   const bundle = compileRuntimeBundle(createDefaultConfig());
-  assert.ok(bundle.script.includes('starTavernAtlas'));
-  assert.ok(bundle.script.includes('starTavernWebGL'));
-  assert.ok(bundle.script.includes('starTavernPanel'));
   assert.ok(bundle.script.includes('triggerHop'));
-  assert.ok(bundle.script.includes('rippleWorker'));
   assert.ok(bundle.script.includes('mountBatteryGuard'));
-  assert.ok(bundle.script.includes('mountSidebarMotion'));
+  assert.ok(!bundle.script.includes('starTavernAtlas'));
+  assert.ok(!bundle.script.includes('rippleWorker'));
+  assert.ok(!bundle.script.includes('mountSidebarMotion'));
 });
 
 test('beta.5 dual-layer Prism/Aura bubbles, Live Optical Specimen, and Ultra/Focus/Eco scene presets', () => {
@@ -1552,80 +1406,6 @@ test('battery power guard transiently enables saving on discharge and restores o
 
   guard.destroy();
   assert.equal(listener, null);
-});
-
-test('sidebar FLIP motion animates Codex main pane on toggle click and ignores options buttons', async () => {
-  const src = fs.readFileSync(new URL('../src/runtime/sidebar-motion.js', import.meta.url), 'utf8');
-  let mainLeft = 290;
-  const animCalls = [];
-  const rowAttrs = new Map();
-  const row = {
-    isConnected: true,
-    setAttribute(k, v) { rowAttrs.set(k, String(v)); },
-    removeAttribute(k) { rowAttrs.delete(k); },
-  };
-  const main = {
-    isConnected: true,
-    getBoundingClientRect: () => ({ left: mainLeft, width: 1200 }),
-    querySelector: () => null,
-    animate(frames, opts) {
-      animCalls.push({ frames, opts });
-      return { cancel() {}, finished: Promise.resolve() };
-    },
-  };
-  const winListeners = new Map();
-  const doc = {
-    hidden: false,
-    documentElement: { getAttribute: () => null },
-    querySelector(sel) {
-      if (sel === '[data-app-shell-workspace-row]') return row;
-      if (sel === '[data-app-shell-main-pane]') return main;
-      return null;
-    },
-  };
-  const win = {
-    addEventListener(ev, fn) { winListeners.set(ev, fn); },
-    removeEventListener(ev) { winListeners.delete(ev); },
-  };
-  const ctx = vm.createContext({ doc, win, Set, Promise, Math, String, Object });
-  vm.runInContext(src, ctx);
-  const ctl = vm.runInContext('mountSidebarMotion', ctx)({ doc, win, getMotion: () => 'smooth', isPerf: () => false });
-
-  // Clicking sidebar options button must NOT trigger FLIP
-  const optBtn = {
-    closest: (s) => (s === 'button' ? optBtn : null),
-    getAttribute: (k) => (k === 'aria-label' ? '项目侧边栏选项' : ''),
-  };
-  winListeners.get('click')({ target: optBtn, button: 0, defaultPrevented: false });
-  await Promise.resolve(); await Promise.resolve();
-  assert.equal(animCalls.length, 0);
-
-  // Clicking real hide-sidebar toggle button triggers FLIP animation across delta
-  const toggleBtn = {
-    closest: (s) => (s === 'button' ? toggleBtn : null),
-    getAttribute: (k) => (k === 'aria-label' ? '隐藏侧边栏' : ''),
-  };
-  winListeners.get('click')({ target: toggleBtn, button: 0, defaultPrevented: false });
-  mainLeft = 0; // React collapses sidebar before microtask flush
-  await new Promise((r) => setTimeout(r, 0));
-  assert.equal(animCalls.length, 1);
-  assert.equal(animCalls[0].frames[0].translate, '290px 0');
-  assert.equal(animCalls[0].opts.duration, 250);
-
-  ctl.destroy();
-  assert.equal(winListeners.size, 0);
-});
-
-test('rippleWorker gracefully reports unsupported and disposes with zero active workers in Node', async () => {
-  const src = fs.readFileSync(new URL('../src/runtime/optics/ripple-worker.js', import.meta.url), 'utf8');
-  const ctx = vm.createContext({ window: {}, document: {}, Math, Object, Set, Number, Date, Promise, setTimeout, clearTimeout });
-  vm.runInContext(src, ctx);
-  const rw = vm.runInContext('rippleWorker', ctx);
-  const probe = await rw.probeWorkerWebGL2();
-  assert.equal(probe.ok, false);
-  assert.equal(probe.reason, 'unsupported');
-  assert.equal(rw.getActiveWorkerCount(), 0);
-  rw.disposeAll();
 });
 
 test('Home atmosphere enables full-height horizon glow, darkAura/neon options, skimmer/tide/calm hooks, and clean Home Studio header order', () => {
@@ -1867,6 +1647,149 @@ test('Dynamic Task Island centers to main pane below titlebar, tracks live mcp s
   // Return hold cleans up cleanly after 4.5s
   flushTimers(4600);
   assert.equal(body.children.find((n) => n.id === 'codex-prism-task-island'), undefined);
+
+  tf.clear();
+});
+
+test('telemetry tracks activeTaskStartedAt and refreshes resumed rollout files immediately', async () => {
+  const { parseRolloutTail, readCodexTelemetry } = await import('../src/daemon/codex-telemetry.mjs');
+  const startIso = '2026-12-16T10:00:00.000Z';
+  const startMs = Date.parse(startIso);
+  const runningTail = [
+    JSON.stringify({ timestamp: startIso, type: 'turn_context', payload: { model: 'gpt-5.3-codex', effort: 'high' } }),
+    JSON.stringify({ timestamp: startIso, type: 'event_msg', payload: { type: 'task_started' } }),
+  ].join('\n');
+  assert.equal(parseRolloutTail(runningTail).activeTaskStartedAt, startMs);
+
+  const doneTail = runningTail + '\n' + JSON.stringify({ timestamp: '2026-12-16T10:03:00.000Z', type: 'event_msg', payload: { type: 'task_complete' } });
+  assert.equal(parseRolloutTail(doneTail).activeTaskStartedAt, 0);
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-tel-resume-'));
+  try {
+    const tid = '12345678-1234-1234-1234-123456789abc';
+    const dir = path.join(tmpHome, '.codex', 'sessions', '2026', '12', '16');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `rollout-2026-12-16T10-00-00-${tid}.jsonl`);
+    fs.writeFileSync(file, runningTail + '\n', 'utf8');
+    const first = readCodexTelemetry({ homeDir: tmpHome, threadId: tid, force: true });
+    assert.equal(first.session?.activeTaskStartedAt, startMs);
+
+    // Append a resumed token_count & task_complete without waiting for 8s index TTL.
+    const appended =
+      JSON.stringify({
+        timestamp: '2026-12-16T10:01:30.000Z',
+        type: 'event_msg',
+        payload: { type: 'token_count', info: { model_context_window: 258400, last_token_usage: { input_tokens: 12000, cached_input_tokens: 9600, output_tokens: 500, total_tokens: 12500 } } },
+      }) + '\n' +
+      JSON.stringify({ timestamp: '2026-12-16T10:02:00.000Z', type: 'event_msg', payload: { type: 'task_complete' } }) + '\n';
+    fs.appendFileSync(file, appended, 'utf8');
+    const second = readCodexTelemetry({ homeDir: tmpHome, threadId: tid, force: false });
+    assert.equal(second.session?.lastUsage?.totalTokens, 12500);
+    assert.equal(second.session?.activeTaskStartedAt, 0);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('task island syncs elapsed clock from host elapsed text and telemetry activeTaskStartedAt', () => {
+  const src = fs.readFileSync(new URL('../src/runtime/task-feedback.js', import.meta.url), 'utf8');
+  let nowPerf = 10_000;
+  let nowEpoch = 1_765_880_000_000;
+  const makeNode = (tag, cls = '') => {
+    const node = {
+      tagName: tag.toUpperCase(), className: cls, id: '', textContent: '',
+      dataset: {}, style: {}, attrs: {}, children: [], isConnected: true,
+      offsetWidth: 400, offsetHeight: 40,
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      removeAttribute(k) { delete this.attrs[k]; },
+      append(...items) {
+        for (const it of items) {
+          if (it == null || it === false) continue;
+          if (typeof it === 'string') { this.textContent += it; continue; }
+          it.parentElement = this; it.isConnected = true; this.children.push(it);
+        }
+      },
+      replaceChildren(...items) { this.children = []; this.textContent = ''; this.append(...items); },
+      remove() {
+        this.isConnected = false;
+        if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(c => c !== this);
+      },
+      addEventListener() {}, removeEventListener() {},
+      contains(target) { let cur = target; while (cur) { if (cur === this) return true; cur = cur.parentElement; } return false; },
+      closest() { return null; },
+      querySelectorAll() { return []; },
+      querySelector() { return null; },
+      getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 600, bottom: 600, right: 800 }; },
+      animate() { return { cancel() {} }; },
+    };
+    return node;
+  };
+  const findAll = (root, pred, out = []) => {
+    if (pred(root)) out.push(root);
+    for (const c of root.children || []) findAll(c, pred, out);
+    return out;
+  };
+  const body = makeNode('body');
+  const pane = makeNode('main');
+  const footer = makeNode('div');
+  const elapsedNode = makeNode('span', 'tabular-nums');
+  elapsedNode.textContent = '15分钟 14秒';
+  footer.querySelectorAll = (sel) => sel.includes('tabular-nums') ? [elapsedNode] : [];
+  const box = makeNode('div');
+  box.closest = (sel) => sel === '[data-thread-scroll-footer]' ? footer : null;
+  const doc = {
+    hidden: false, body,
+    hasFocus: () => true,
+    createElement: (t) => makeNode(t),
+    createElementNS: (_ns, t) => makeNode(t),
+    querySelectorAll: () => [],
+  };
+  const FakeDate = class extends Date { static now() { return nowEpoch; } };
+  const ctx = vm.createContext({
+    win: { location: { origin: 'app://codex' }, innerWidth: 1200 },
+    doc, de: { lang: 'zh-CN' }, Date: FakeDate,
+    performance: { now: () => nowPerf },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    WeakRef,
+    setTimeout: () => 1, clearTimeout() {},
+    setInterval: () => 1, clearInterval() {},
+    config: { enabled: true, taskIsland: true, taskFlow: false, language: 'zh-CN' },
+    disposed: false,
+    inactiveSurface: () => false,
+    moving: () => true,
+    text: (zh, _en) => zh,
+    el: (tag, cls, ...items) => { const n = makeNode(tag, cls); n.append(...items); return n; },
+    icon: () => makeNode('svg'),
+    setAttr: (n, k, v) => { if (v == null) n.removeAttribute(k); else n.setAttribute(k, v); },
+    listen() {},
+    mascot: { apply() {} },
+  });
+  vm.runInContext(src, ctx);
+  const tf = vm.runInContext('mountTaskFeedback()', ctx);
+
+  // 1. Entering a thread whose host footer already shows "15分钟 14秒" syncs immediately
+  tf.apply(box, pane, { phase: 'working', activity: 'working' });
+  const chip = body.children.find(n => n.id === 'codex-prism-task-island');
+  assert.ok(chip);
+  assert.equal(findAll(chip, n => n.className === 'cp-status-clock')[0].textContent, '15:14');
+
+  // 2. Hour-scale elapsed text formats cleanly as H:MM:SS
+  elapsedNode.textContent = '1h 2m 3s';
+  const box2 = makeNode('div');
+  box2.closest = (sel) => sel === '[data-thread-scroll-footer]' ? footer : null;
+  tf.apply(box2, pane, { phase: 'working', activity: 'working' });
+  const chip2 = body.children.find(n => n.id === 'codex-prism-task-island');
+  assert.equal(findAll(chip2, n => n.className === 'cp-status-clock')[0].textContent, '1:02:03');
+
+  // 3. Fallback to telemetry activeTaskStartedAt when host DOM has no elapsed label
+  elapsedNode.textContent = '';
+  const box3 = makeNode('div');
+  box3.closest = (sel) => sel === '[data-thread-scroll-footer]' ? footer : null;
+  tf.apply(box3, pane, { phase: 'working', activity: 'working' });
+  tf.setTelemetry({ session: { activeTaskStartedAt: nowEpoch - 125_000, matchedExact: true } });
+  const chip3 = body.children.find(n => n.id === 'codex-prism-task-island');
+  assert.equal(findAll(chip3, n => n.className === 'cp-status-clock')[0].textContent, '2:05');
 
   tf.clear();
 });

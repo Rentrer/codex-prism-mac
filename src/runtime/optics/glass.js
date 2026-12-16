@@ -33,7 +33,7 @@ function lensMap(w,h,radius) {
 
 function mountLiquidGlass(pacer, deferring) {
   const ns='http://www.w3.org/2000/svg', id='codex-prism-lens';
-  let box, specular, svg, image, displacement, geometry='', frame=0, pointer=null;
+  let box, specular, svg, image, displacement, geometry='', frame=0, pointer=null, boxRect=null, boxRectAt=0;
   const maps=new Map();
   let pending=0, deferred;
   const reduced=win.matchMedia('(prefers-reduced-transparency: reduce)');
@@ -75,7 +75,7 @@ function mountLiquidGlass(pacer, deferring) {
     }
     box?.removeAttribute('data-cp-glass');
     specular?.remove(); svg?.remove();
-    box=specular=svg=image=displacement=null; geometry='';
+    box=specular=svg=image=displacement=null; geometry=''; boxRect=null; boxRectAt=0;
   }
   function refreshMap(w,h,radius,key){
     pending=0;
@@ -112,6 +112,7 @@ function mountLiquidGlass(pacer, deferring) {
     const w=box.offsetWidth, h=box.offsetHeight;
     if (w<4 || h<4) return;
     const key=[w,h,radius].join('/');
+    boxRect=null;
     if (geometry!==key) {
       const initial=!geometry;
       geometry=key;
@@ -130,9 +131,11 @@ function mountLiquidGlass(pacer, deferring) {
   function paint(now) {
     frame=0;
     if (!pointer || !specular || !box?.isConnected) return;
-    if (now-paintedAt<pacer.gap(now)) {frame=requestAnimationFrame(paint);return;}
+    const gapMs=pacer.gap(now);
+    if (now-paintedAt<gapMs) return;
     paintedAt=now;
-    const r=box.getBoundingClientRect();
+    if (!boxRect || now-boxRectAt>350) { boxRect=box.getBoundingClientRect(); boxRectAt=now; }
+    const r=boxRect;
     const x=pointer.x-r.x, y=pointer.y-r.y;
     const gap=Math.hypot(Math.max(-x,0,x-r.width),Math.max(-y,0,y-r.height));
     const s=specular.style;
@@ -150,6 +153,7 @@ function mountLiquidGlass(pacer, deferring) {
   listen(doc,'pointerleave',resetLight);
   listen(reduced,'change',()=>effects?.apply());
   function flush() {
+    boxRect=null;
     const draft=deferred; deferred=null;
     if (draft) refreshMap(...draft);
   }

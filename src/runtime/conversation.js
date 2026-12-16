@@ -5,8 +5,12 @@ function mountConversation() {
   let pane, composer, rim, layer, sky, glyphs, waves, gridKey;
   let streaming = false, home = false, wasHome = false, focused = false;
   let tideAt = 0, lastSkimX = null, lastSkimY = null, lastSkimAt = 0, skimCarry = 0;
-  let rescanId = 0, frameId = 0, last = 0, wakeUntil = 0, finishAt = 0;
-  let pointer = null, lastPointer = 0, skyKey = '';
+  let rescanId = 0, frameId = 0, wakeTimer = 0, last = 0, wakeUntil = 0, finishAt = 0;
+  let pointer = null, lastPointer = 0, skyKey = '', paneRect = null, paneRectAt = 0;
+  const cancelDraw = () => {
+    if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = 0; }
+    if (frameId) { cancelAnimationFrame(frameId); frameId = 0; }
+  };
   let driftTimer = 0, driftFrame = 0, lastGlyph = 0, scrollingList = false;
   let holdUntil = 0, idleTimer = 0, scrolled = false, inChat = false, pickerOpen = false;
   const settle = createScrollSettle(() => { endScroll(); resume(); });
@@ -19,7 +23,7 @@ function mountConversation() {
     away = next;
     setAttr(de,'data-codex-prism-win-blur',away?'1':null);
     if (away) {
-      cancelAnimationFrame(frameId); frameId=wakeUntil=0;
+      cancelDraw(); wakeUntil=0;
       rim?.cancelPendingRaf();
     } else if (!sleeping) resume();
     syncDrift();
@@ -32,7 +36,7 @@ function mountConversation() {
     mascot.rest(resting);
     if (resting && !streaming) {
       rim?.cancelPendingRaf();
-      if (last) {cancelAnimationFrame(frameId); frameId=wakeUntil=0;}
+      if (last) { cancelDraw(); wakeUntil=0; }
     } else if (!resting && sky && moving() && !paused()) {
       wake();
     }
@@ -125,8 +129,7 @@ function mountConversation() {
   }
   function releaseSky() {
     stopDrift(); lastGlyph = 0;
-    cancelAnimationFrame(frameId);
-    frameId = 0;
+    cancelDraw();
     sky?.dispose();
     glyphs?.dispose();
     layer?.remove();
@@ -159,35 +162,10 @@ function mountConversation() {
     if (!w || !h || skyKey===key) return;
     skyKey=key;
     if (config.ambientGlow && !sky) {
-      let skyCv = doc.createElement('canvas');
+      const skyCv = doc.createElement('canvas');
       skyCv.className = 'cp-horizon' + (home ? '' : ' cp-conv-glow');
       layer.prepend(skyCv);
-      const swapSkyCv = () => {
-        const next = doc.createElement('canvas');
-        next.className = skyCv.className;
-        if (skyCv.isConnected) skyCv.replaceWith(next);
-        else layer.prepend(next);
-        skyCv = next;
-        return skyCv;
-      };
-      sky = typeof rippleWorker !== 'undefined' && rippleWorker?.mountManagedGlow
-        ? rippleWorker.mountManagedGlow({
-            getCanvas: () => skyCv,
-            swapCanvas: swapSkyCv,
-            rippleCore,
-            doc,
-            allowWorker: !perfActive(),
-            onFallbackDone: () => {
-              if (disposed || !layer?.isConnected) return null;
-              swapSkyCv();
-              sky = rippleCore.mountBrandHorizonGlow(skyCv, { width:0, height:0, conv:!home });
-              sky?.resize(w, home ? h : Math.min(h, horizonH), Math.min(.85, devicePixelRatio));
-              sky?.invalidate();
-              wake();
-              return sky;
-            },
-          })
-        : rippleCore.mountBrandHorizonGlow(skyCv, { width:0, height:0, conv:!home });
+      sky = rippleCore.mountBrandHorizonGlow(skyCv, { width:0, height:0, conv:!home });
     } else if (!config.ambientGlow && sky) {
       sky.dispose(); sky = null;
       layer.querySelector('.cp-horizon')?.remove();
@@ -198,41 +176,15 @@ function mountConversation() {
       const cols = Math.ceil(w / rippleCore.RIPPLE.cellWidth), rows = Math.ceil(h / rippleCore.RIPPLE.cellHeight);
       waves = rippleCore.createWaveField(cols,rows);
       if (glyphs) {
-        if (glyphs.mode !== 'worker-webgl2') {
-          const curCv = layer.querySelector('.cp-runes');
-          if (curCv) { curCv.width = w; curCv.height = h; }
-        }
+        const curCv = layer.querySelector('.cp-runes');
+        if (curCv) { curCv.width = w; curCv.height = h; }
         glyphs.resize(cols,rows,waves,1);
       } else {
-        let runeCv = layer.querySelector('.cp-runes') || doc.createElement('canvas');
+        const runeCv = layer.querySelector('.cp-runes') || doc.createElement('canvas');
         runeCv.className = 'cp-runes';
         if (!runeCv.isConnected) layer.append(runeCv);
         runeCv.width = w; runeCv.height = h;
-        const swapRuneCv = () => {
-          const next = doc.createElement('canvas');
-          next.className = 'cp-runes';
-          next.width = w; next.height = h;
-          if (runeCv.isConnected) runeCv.replaceWith(next);
-          else layer.append(next);
-          runeCv = next;
-          return runeCv;
-        };
-        glyphs = typeof rippleWorker !== 'undefined' && rippleWorker?.mountManagedField
-          ? rippleWorker.mountManagedField({
-              getCanvas: () => runeCv,
-              swapCanvas: swapRuneCv,
-              cols, rows, dpr: 1, waves, rippleCore, doc,
-              allowWorker: !perfActive(),
-              onFallbackDone: () => {
-                if (disposed || !layer?.isConnected) return null;
-                swapRuneCv();
-                glyphs = rippleCore.createGlyphField(runeCv, cols, rows, waves, {});
-                glyphs?.invalidate();
-                wake();
-                return glyphs;
-              },
-            })
-          : rippleCore.createGlyphField(runeCv,cols,rows,waves,{});
+        glyphs = rippleCore.createGlyphField(runeCv,cols,rows,waves,{});
       }
       gridKey = w + '/' + h;
     } else if (!field && glyphs) {
@@ -333,11 +285,22 @@ function mountConversation() {
        (node!==doc && !pane.contains(node) && !node.contains?.(pane)))return;
     beginScroll(true);
   }
-  function wake(duration = 0) {
+  function wake(duration = 0, delayMs = 0) {
     if (!layer || doc.hidden || disposed || perfActive()) return;
     if (paused() && !(away && !last)) {needsPaint=true;return;}
     needsPaint=false;
     if (moving() && doc.hasFocus() && (!resting || streaming)) wakeUntil = Math.max(wakeUntil, performance.now() + duration);
+    if (delayMs > 12) {
+      if (frameId || wakeTimer) return;
+      wakeTimer = setTimeout(() => {
+        wakeTimer = 0;
+        if (!disposed && layer && !doc.hidden && !perfActive() && !paused() && !frameId) {
+          frameId = requestAnimationFrame(draw);
+        }
+      }, delayMs);
+      return;
+    }
+    if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = 0; }
     if (!frameId) frameId = requestAnimationFrame(draw);
   }
   function draw(now) {
@@ -353,8 +316,8 @@ function mountConversation() {
     const activeFx = now < wakeUntil || streaming || inTide || auraOpt.phase !== 'idle';
     const still = !moving() || !doc.hasFocus() || (!activeFx && !breathing);
     const dt = now - last;
-    const minGap = activeFx ? pacer.gap(now, 'sky') : Math.max(pacer.gap(now, 'sky'), auraOpt.frameMs);
-    if (!still && last && dt < minGap) return wake();
+    const minGap = activeFx ? Math.max(24, pacer.gap(now, 'sky')) : Math.max(120, pacer.gap(now, 'sky'), auraOpt.frameMs);
+    if (!still && last && dt < minGap) return wake(0, Math.ceil(minGap - dt));
     last = now;
     const intensity = config.intensity / 100;
     const daScale = dark ? ({ subtle: 0.72, vivid: 1.24 }[config.darkAura] || 1) : 1;
@@ -377,7 +340,7 @@ function mountConversation() {
       semantic: homeIdle ? 'none' : auraOpt.semantic,
     });
     if (glyphs) paintGlyphs(now, (still || !activeFx) && !canDrift());
-    if (!still) wake();
+    if (!still) wake(0, Math.ceil(minGap));
   }
   function paintGlyphs(now, still) {
     const dark = mode() === 'dark', intensity = config.intensity / 100;
@@ -435,8 +398,9 @@ function mountConversation() {
     if (press && home) mascot.notify('ripple', { x: ev.clientX - composer.getBoundingClientRect().left });
     if (!glyphs) return;
     const now = performance.now();
-    if (!press && now - lastPointer < 24) return;
-    const r = pane.getBoundingClientRect();
+    if (!press && now - lastPointer < 28) return;
+    if (!paneRect || now - paneRectAt > 350) { paneRect = pane.getBoundingClientRect(); paneRectAt = now; }
+    const r = paneRect;
     const px = ev.clientX - r.left, py = ev.clientY - r.top;
     pointer = { x: px, y: py };
     lastPointer = now;
@@ -487,7 +451,7 @@ function mountConversation() {
     const same = next && composer === next;
     pendingScan=false;
     if (composer !== next) { endTyping(); endScroll(); releaseRim(); composer = next; rimDirty=true;pickerOpen=false; dock?.reposition?.(); }
-    if (pane !== main) { releaseSky(); pane = main; }
+    if (pane !== main) { releaseSky(); pane = main; paneRect = null; }
     const targets = new Set([...candidates, ...(pane ? [pane] : [])]);
     for (const el of observed) if (!targets.has(el)) { resize.unobserve(el); observed.delete(el); }
     for (const el of targets) if (!observed.has(el)) { observed.add(el); resize.observe(el); }
@@ -710,9 +674,9 @@ function mountConversation() {
   });
   return {
     apply:refresh, fastVisual, preview:feedback.preview,
-    setTelemetry(payload) { vial.setTelemetry(payload); studio.setRateLimits(payload?.rateLimits); },
+    setTelemetry(payload) { vial.setTelemetry(payload); studio.setRateLimits(payload?.rateLimits); feedback.setTelemetry?.(payload); },
     setHomeStats: studio.setStats,
     tintChanged() { rim?.refreshWpSpec(); vial.applyTheme(); studio.applyTheme(); sky?.invalidate(); glyphs?.invalidate(); wake(280); },
-    destroy(){ readingClock.stop(); release(); typeof rippleWorker !== 'undefined' && rippleWorker?.disposeAll?.(); },
+    destroy(){ readingClock.stop(); release(); },
   };
 }

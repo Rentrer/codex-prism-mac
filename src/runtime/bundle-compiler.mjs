@@ -5,14 +5,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { Script } from 'node:vm';
 import { SPECTRUM, readSpectrumAsset, spectrumPoster } from '../config/spectrum.mjs';
-import { readSupportCode, supportImages } from './support-codes.mjs';
 import { createDefaultConfig, normalizeConfig, SCENES, HABITATS, MAX_LIBRARY } from '../config/schema.mjs';
 
 const scripts = [
-  'optics/spring.js', 'optics/ripple-core.js', 'optics/ripple-worker.js', 'optics/conv-aura.js', 'optics/rim.js', 'optics/caret.js',
-  'optics/bond.js', 'optics/winter.js', 'optics/rig.js', 'optics/tavern-atlas.js', 'optics/tavern-stage.js', 'optics/snow-scene.js', 'optics/vial-core.js',
+  'optics/spring.js', 'optics/ripple-core.js', 'optics/conv-aura.js', 'optics/rim.js', 'optics/caret.js',
+  'optics/bond.js', 'optics/winter.js', 'optics/rig.js', 'optics/snow-scene.js', 'optics/vial-core.js',
   'optics/color.js', 'optics/glass.js', 'scenes.js', 'spectrum-loop.js', 'reading-frame.js', 'wallpaper-engine.js', 'smooth-caret.js', 'mascot-companion.js',
-  'tavern-panel.js', 'battery-guard.js', 'sidebar-motion.js', 'scheduling.js', 'task-signals.js', 'task-feedback.js', 'context-vial.js', 'home-studio.js', 'composer-controls.js', 'conversation.js', 'native-theme.js', 'dock-views.js', 'prism-dock.js', 'runtime-entry.js',
+  'battery-guard.js', 'scheduling.js', 'task-signals.js', 'task-feedback.js', 'context-vial.js', 'home-studio.js', 'composer-controls.js', 'conversation.js', 'native-theme.js', 'dock-views.js', 'prism-dock.js', 'runtime-entry.js',
 ];
 const styles = ['theme-styles.css','composer-controls.css','context-vial.css','home-studio.css','task-feedback.css'];
 const dock = ['optics/dock-tokens.css', 'optics/dock-layout.css', 'dock.css'];
@@ -36,16 +35,15 @@ function readPart(name) {
 
 // Signed updates supply only the fixed list of UI sources. The wrapper, target
 // checks, packaged assets and host protocol always come from the installation.
-export function compileRuntimeBundle(initialConfig = createDefaultConfig(), update = null) {
-  if (!update) UI_PARTS.forEach(readPart);
+export function compileRuntimeBundle(initialConfig = createDefaultConfig(), update = null, { checkDisk = true } = {}) {
+  if (!update && (checkDisk || !lastTemplate)) UI_PARTS.forEach(readPart);
   if (!lastTemplate || lastTemplate.update !== update) {
     const part = update ? name => update.files[name] : readPart;
-    const support = Object.fromEntries(supportImages.map(asset => [asset.key, readSupportCode(asset)]));
     // Ship only the poster to idle windows. The daemon sends the MP4 on selection.
     const jpeg = readSpectrumAsset(spectrumPoster);
     const videoPreview = jpeg ? 'data:image/jpeg;base64,' + jpeg.toString('base64') : '';
     const data = JSON.stringify({ scenes: SCENES, habitats: HABITATS, maxLibrary: MAX_LIBRARY,
-      support, spectrum: SPECTRUM, videoPreview });
+      support: {}, spectrum: SPECTRUM, videoPreview });
     const body = `(() => {
       'use strict';
       const win = window, doc = document;

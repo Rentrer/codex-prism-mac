@@ -6,7 +6,7 @@ function mountPrismDock() {
   const shadow = host.attachShadow({mode:'open'});
   let open = false, activeTab = 'appearance', previous, titlebar, endSlot;
   let importing = false, updateTimer;
-  let toastTimer, busyTimer, confirmNode, tavernOverlay, tavernInst, dragging, lastRender, lastWidth, positionId;
+  let toastTimer, busyTimer, confirmNode, dragging, lastRender, lastWidth, positionId;
   const views = {appearance:appearanceView,wallpaper:wallpaperView,motion:motionView,mascot:mascotView,system:systemView};
   const isMac=/Mac|iPhone|iPad/i.test(navigator.platform||navigator.userAgent);
   const opener = button('trigger','Prism Dock',()=>setOpen(!open),mark());
@@ -35,7 +35,7 @@ function mountPrismDock() {
   shadow.append(el('style','',DOCK_CSS),opener,panel,upload);
   doc.body.append(host);
   const ui = {
-    filter:'all',busy:false,toast,hide,ask,openTavern,closeTavern,refresh:()=>render(true),
+    filter:'all',busy:false,toast,hide,ask,refresh:()=>render(true),
     update:{phase:'idle',current:UI_VERSION,bytes:0},requestUpdate,
     pick:()=>upload.click(),
     loading() {
@@ -191,7 +191,6 @@ function mountPrismDock() {
       render(false);
       panel.focus({preventScroll:true});
     } else {
-      closeTavern(false);
       dismiss();
       notice.hidden=true;
       if (restore) (previous?.isConnected ? previous : opener).focus({preventScroll:true});
@@ -221,75 +220,6 @@ function mountPrismDock() {
     notice.replaceChildren(el('span','',message));
     if (actionLabel) notice.append(button('text-button',actionLabel,()=>{notice.hidden=true;run();}));
     toastTimer=setTimeout(()=>{notice.hidden=true;},actionLabel?5300:2750);
-  }
-  function closeTavern(restoreFocus = true) {
-    if (tavernInst) {
-      const inst = tavernInst;
-      tavernInst = null;
-      try { inst.dispose(); } catch {}
-    }
-    if (tavernOverlay) {
-      tavernOverlay.remove();
-      tavernOverlay = null;
-    }
-    if (restoreFocus && open && !disposed) panel.focus({ preventScroll: true });
-  }
-  function openTavern() {
-    if (disposed || typeof starTavernPanel === 'undefined') return;
-    closeTavern(false);
-    const getRoster = () => {
-      const pet = config.mascot;
-      const active = pet.enabled ? petLineup(pet) : [];
-      return {
-        c: active.includes('clawd') ? 1 : 0,
-        k: active.includes('cat') ? 1 : 0,
-        d: active.includes('dragon') ? 1 : 0,
-        w: active.includes('whale') ? 1 : 0,
-        m: pet.enabled && pet.minis ? 1 : 0,
-        lineup: active,
-      };
-    };
-    const onToggleSlot = (kind, key) => {
-      const pet = config.mascot;
-      if (key === 'm') {
-        const nextMinis = !(pet.enabled && pet.minis);
-        patchConfig({ enabled: true, mascot: { enabled: nextMinis ? true : pet.enabled, minis: nextMinis } });
-        return;
-      }
-      const cur = pet.enabled ? petLineup(pet) : [];
-      const next = cur.includes(kind) ? cur.filter(k => k !== kind) : [...cur, kind];
-      if (!next.length) patchConfig({ mascot: { enabled: false } });
-      else patchConfig({ enabled: true, mascot: { enabled: true, customTeam: true, lineup: next } });
-    };
-    const onPreset = (pid) => {
-      if (pid === 'solo') patchConfig({ enabled: true, mascot: { enabled: true, customTeam: false, group: 'solo', species: 'clawd', minis: false } });
-      else if (pid === 'quad') patchConfig({ enabled: true, mascot: { enabled: true, customTeam: false, group: 'quad', minis: false } });
-      else if (pid === 'quad-minis') patchConfig({ enabled: true, mascot: { enabled: true, customTeam: false, group: 'quad', minis: true } });
-      else if (pid === 'off') patchConfig({ mascot: { enabled: false } });
-    };
-    tavernInst = starTavernPanel.createTavernStage({
-      doc, win, text,
-      isLight: () => mode() === 'light',
-      isReduced: () => !moving(),
-      getArt: () => mascotRig.mascotArt,
-      getEngine: () => typeof starTavernWebGL !== 'undefined' ? starTavernWebGL : null,
-      getRoster, onToggleSlot, onPreset,
-    });
-    const closeBtn = action('close', text('关闭', 'Close'), () => closeTavern(true));
-    const doneBtn = button('chip primary', text('完成', 'Done'), () => closeTavern(true));
-    const titleEl = el('h3', 'tavern-modal-title', text('星辰酒馆舞台', 'Star Tavern Stage'));
-    const header = el('div', 'tavern-modal-head', titleEl, closeBtn);
-    const footer = el('div', 'tavern-modal-foot', doneBtn);
-    const dialog = el('section', 'tavern-modal', header, tavernInst.el, footer);
-    dialog.setAttribute('role', 'dialog');
-    dialog.setAttribute('aria-modal', 'true');
-    dialog.setAttribute('aria-label', text('星辰酒馆舞台', 'Star Tavern Stage'));
-    dialog.tabIndex = -1;
-    const backdrop = el('div', 'tavern-modal-backdrop', dialog);
-    backdrop.addEventListener('pointerdown', ev => { if (ev.target === backdrop) closeTavern(true); });
-    tavernOverlay = backdrop;
-    shadow.append(backdrop);
-    dialog.focus({ preventScroll: true });
   }
   function dismiss() {
     confirmNode?.remove();
@@ -386,7 +316,6 @@ function mountPrismDock() {
     setAttr(opener,'aria-expanded',open);
     if (!dragging) width(config.dockWidth);
     if (isMac || !titlebar?.isConnected) schedulePosition();
-    tavernInst?.sync?.();
     render();
   }
   function mediaError(reason) {
@@ -434,9 +363,8 @@ function mountPrismDock() {
     if (!open || !inside || ev.isComposing || ev.altKey || ev.ctrlKey || ev.metaKey) return;
     if (ev.key==='Escape') {
       ev.preventDefault();ev.stopPropagation();
-      if (tavernOverlay) closeTavern(true);
-      else if (confirmNode) {dismiss();panel.focus();} else setOpen(false);
-    } else if (!confirmNode && !tavernOverlay && /^[1-5]$/.test(ev.key) && !ev.composedPath()[0]?.matches?.('input:not([type="range"]),textarea,[contenteditable]')) {
+      if (confirmNode) {dismiss();panel.focus();} else setOpen(false);
+    } else if (!confirmNode && /^[1-5]$/.test(ev.key) && !ev.composedPath()[0]?.matches?.('input:not([type="range"]),textarea,[contenteditable]')) {
       ev.preventDefault();ev.stopPropagation();
       show(tabInfo()[Number(ev.key)-1][0]);
     }

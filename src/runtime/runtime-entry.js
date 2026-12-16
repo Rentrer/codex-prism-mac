@@ -1,5 +1,5 @@
 /* Renderer coordinator · Codex Prism · GPL-3.0-only · 2026-12-14 */
-let config = initial, disposed = false, dock, effects, mascot, caret, paper, colors, styleEl, batteryGuard, sidebarMotion;
+let config = initial, disposed = false, dock, effects, mascot, caret, paper, colors, styleEl, batteryGuard;
 let thumbs = Object.create(null);
 const lifetime = new AbortController();
 const reducedQuery = win.matchMedia('(prefers-reduced-motion: reduce)');
@@ -217,7 +217,7 @@ function dispose() {
   disposed = true;
   clearTimeout(themeSwitchTimer); themeSwitchTimer = 0;
   lifetime.abort();
-  for (const object of [sidebarMotion, batteryGuard, dock, effects, mascot, caret, colors, paper]) {
+  for (const object of [batteryGuard, dock, effects, mascot, caret, colors, paper]) {
     try { object?.destroy(); } catch (error) { console.warn('Prism cleanup', error.name); }
   }
   styleEl?.remove();
@@ -243,7 +243,6 @@ function boot() {
     paper = mountWallpaperEngine({ doc, win });
     colors = mountWallpaperColors();
     batteryGuard = mountBatteryGuard({ doc, win, onChange: () => applyAll() });
-    sidebarMotion = mountSidebarMotion({ doc, win, getMotion: motion, isPerf: perfActive });
     caret = mountSmoothCaret();
     mascot = mountMascotCompanion();
     effects = mountConversation();

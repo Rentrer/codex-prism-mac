@@ -23,8 +23,9 @@ Notice of Modification (2026-12-14):
   - Adapted `assertNoSymlink` for macOS system root symlinks (`/var`, `/tmp`, `/etc`).
   - Adapted macOS titlebar dock anchor, `⌥ + ⇧ + P` shortcut hints, macOS font
     presets, and DOM compatibility probe.
-  - Removed upstream maintainer personal reward QR images and Windows CNG signing
-    helper (`src/tools/publisher.mjs` migrated to pure Node.js P-256).
+  - Removed upstream maintainer personal reward QR images and legacy Windows CNG /
+    UI-only signing update path in favor of unified full-version macOS updates
+    (`src/updates/full-updater.mjs`).
   - Adapted shallow-water physical glass vial (`src/runtime/optics/vial-core.js`)
     from `RMvdesi/obsidian-prism @ 7d228e9` (GPL-3.0-only) and paired it with
     local read-only Codex model/quota telemetry (`src/daemon/codex-telemetry.mjs`).
@@ -34,15 +35,10 @@ Notice of Modification (2026-12-14):
     (`src/daemon/codex-home-stats.mjs`).
   - Adapted mascot physical hop transitions (`src/runtime/mascot-companion.js`,
     `src/runtime/theme-styles.css`), 18-entry interaction codex & bond UI
-    (`src/runtime/dock-views.js`, `src/runtime/dock.css`), on-demand 3D
-    parallax Star Tavern WebGL2 stage + pixel atlas
-    (`src/runtime/optics/tavern-atlas.js`, `src/runtime/optics/tavern-stage.js`,
-    `src/runtime/tavern-panel.js`), beta.5 dual-layer Prism/Aura user bubbles,
-    Live Optical Specimen & scene presets, transient laptop battery power guard
-    (`src/runtime/battery-guard.js`), OffscreenCanvas WebGL2 ripple worker
-    (`src/runtime/optics/ripple-worker.js`), and sidebar FLIP motion
-    (`src/runtime/sidebar-motion.js`) from `RMvdesi/obsidian-prism @ 41c4070`
-    (GPL-3.0-only).
+    (`src/runtime/dock-views.js`, `src/runtime/dock.css`), beta.5 dual-layer
+    Prism/Aura user bubbles, Live Optical Specimen & scene presets, and
+    transient laptop battery power guard (`src/runtime/battery-guard.js`) from
+    `RMvdesi/obsidian-prism @ 41c4070` (GPL-3.0-only).
 
 All original upstream notices from `XiGuaOhh/codex-prism` and
 `RMvdesi/obsidian-prism` are preserved verbatim below:

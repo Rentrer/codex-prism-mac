@@ -817,23 +817,9 @@ function mascotView(ui) {
   }
   const habitats=text('昼夜自动,台灯,灯笼,蜡烛,篝火,水晶,星光瓶,仙人掌,沙漏,咖啡,书堆,黑胶',
     'Auto,Lamp,Lantern,Candle,Campfire,Crystal,Star jar,Cactus,Sandglass,Coffee,Books,Vinyl').split(',');
-  const tavernLaunch = button(
-    'chip tavern-launch-btn',
-    text('打开星辰酒馆舞台 (3D)', 'Open Star Tavern Stage (3D)'),
-    () => ui.openTavern?.(),
-    icon('play', 12),
-    text('星辰酒馆 3D 选宠舞台', 'Star Tavern 3D Stage')
-  );
-  tavernLaunch.dataset.openTavern = '1';
-  const tavernCard = card(
-    heading(text('星辰酒馆舞台', 'Star Tavern Stage'), el('span', 'metric', '3D WebGL2')),
-    note(text('按需打开 3D 视差像素酒馆，点击桌宠直接编队并触发专属动作；关闭即零占用释放显存。', 'Open the on-demand 3D parallax pixel tavern to click & cast companions with signature poses; zero GPU cost when closed.')),
-    tavernLaunch
-  );
   return [
     el('section','themes',heading(title,toggle(title,pet.enabled,v=>update({enabled:v}),
       text('在输入框上方显示选中的像素桌宠。','Show your selected pixel companions above the input box.'))),roster),
-    tavernCard,
     team,wardrobe,
     card(line(sizeTitle,segments(sizeTitle,[['sm',text('小巧','Small')],['md',text('标准','Regular')]],pet.size,v=>update({size:v}))),
       line(tiny,toggle(tiny,pet.minis,v=>update({minis:v}),

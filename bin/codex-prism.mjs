@@ -16,7 +16,6 @@ import {
   startDaemonDetached,
   uninstallEntrypoints,
 } from '../src/platform/mac-launcher.mjs';
-import { resetUi } from '../src/updates/service.mjs';
 import { probeCodexCompat } from '../src/tools/probe-codex-compat.mjs';
 import {
   collectDoctorReport,
@@ -126,13 +125,6 @@ switch (cmd) {
   case 'daemon':
     await runDaemon();
     break;
-  case 'reset-ui': {
-    const stopped=await stopDaemonAndWait();
-    const reset=resetUi();
-    if(stopped.wasRunning)startDaemonDetached();
-    console.log(JSON.stringify({reset,restartRequested:stopped.wasRunning}));
-    break;
-  }
   case 'stop':
     console.log(JSON.stringify(await stopDaemonAndWait(), null, 2));
     break;
@@ -149,6 +141,6 @@ switch (cmd) {
     break;
   }
   default:
-    console.log('Usage: node bin/codex-prism.mjs <install [--launch] [--restart]|uninstall [--purge]|launch [--restart]|manage|daemon|stop|reset-ui|status|doctor [--json]|probe>');
+    console.log('Usage: node bin/codex-prism.mjs <install [--launch] [--restart]|uninstall [--purge]|launch [--restart]|manage|daemon|stop|status|doctor [--json]|probe>');
     break;
 }

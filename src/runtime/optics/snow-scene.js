@@ -95,7 +95,7 @@ const snowSceneCore = (() => {
     let moving = opts.moving !== false;
     let dark = opts.dark !== false;
     let paused = !!opts.paused;
-    let frameId = 0, lastPaint = 0, simTime = 0, lastBrush = 0, lastPointerX = null;
+    let frameId = 0, loopTimer = 0, lastPaint = 0, simTime = 0, lastBrush = 0, lastPointerX = null;
     let destroyed = false;
 
     function ensureSprites() {
@@ -160,7 +160,7 @@ const snowSceneCore = (() => {
       if (destroyed || !ctx) return false;
       const nextW = Math.round(composer?.clientWidth || host?.clientWidth || 0);
       if (nextW < 40) return false;
-      const nextDpr = Math.min(2, w.devicePixelRatio || 1);
+      const nextDpr = 1;
       const nextRadius = readCornerRadius();
       if (!force && nextW === width && nextDpr === dpr && Math.abs(nextRadius - radius) < 0.5) return false;
       width = nextW;
@@ -506,28 +506,47 @@ const snowSceneCore = (() => {
     }
 
     function stopLoop() {
+      if (loopTimer) {
+        w.clearTimeout?.(loopTimer);
+        loopTimer = 0;
+      }
       if (frameId) {
         w.cancelAnimationFrame(frameId);
         frameId = 0;
       }
     }
 
-    function loop(now) {
-      frameId = 0;
-      if (destroyed || paused || !moving) return;
-      if (lastPaint && now - lastPaint < FRAME_GAP_MS) {
-        frameId = w.requestAnimationFrame(loop);
+    function scheduleNext(delayMs) {
+      if (destroyed || paused || !moving || frameId || loopTimer) return;
+      if (delayMs > 12 && typeof w.setTimeout === 'function') {
+        loopTimer = w.setTimeout(() => {
+          loopTimer = 0;
+          if (!destroyed && !paused && moving && !frameId) {
+            frameId = w.requestAnimationFrame(loop);
+          }
+        }, delayMs);
         return;
       }
-      const dt = lastPaint ? Math.min(0.06, Math.max(0.004, (now - lastPaint) / 1000)) : 0.016;
-      lastPaint = now;
-      step(dt);
-      paint();
       frameId = w.requestAnimationFrame(loop);
     }
 
+    function loop(now) {
+      frameId = 0;
+      if (destroyed || paused || !moving) return;
+      const targetGap = pool.length > 0 ? Math.max(FRAME_GAP_MS, 33) : 55;
+      if (lastPaint && now - lastPaint < targetGap - 2) {
+        scheduleNext(Math.ceil(targetGap - (now - lastPaint)));
+        return;
+      }
+      const dt = lastPaint ? Math.min(0.08, Math.max(0.004, (now - lastPaint) / 1000)) : 0.033;
+      lastPaint = now;
+      step(dt);
+      paint();
+      scheduleNext(pool.length > 0 ? Math.max(FRAME_GAP_MS, 33) : 55);
+    }
+
     function ensureLoop() {
-      if (destroyed || paused || !moving || frameId) return;
+      if (destroyed || paused || !moving || frameId || loopTimer) return;
       lastPaint = 0;
       frameId = w.requestAnimationFrame(loop);
     }
@@ -574,7 +593,7 @@ const snowSceneCore = (() => {
       getStats: () => {
         let mist = 0, dust = 0;
         for (const p of pool) { if (p.kind === 0) mist++; else dust++; }
-        return { width, cols, flakes: flakes.length, shed: dust, puffs: mist, particles: pool.length, moving, paused, active: !!frameId };
+        return { width, cols, flakes: flakes.length, shed: dust, puffs: mist, particles: pool.length, moving, paused, active: !!(frameId || loopTimer) };
       },
       destroy() {
         if (destroyed) return;

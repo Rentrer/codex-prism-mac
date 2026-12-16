@@ -124,7 +124,7 @@ const rimCore = (function (root) {
       if (dead() || !isFn(G.setTimeout)) return;
       const ok = (e) => e?.cl && e.cv && (e.cv.width > 0 || e.cv.height > 0);
       if (!ok(oE) && !pB.some(ok)) return clrIdle();
-      if (!idleT) idleT = setTimeout(() => shrinkRims(0), 15000);
+      if (!idleT) idleT = setTimeout(() => shrinkRims(0), 4000);
     };
     const clrEnt = (e) => {
       const cv = e?.cv, st = cv?.style;

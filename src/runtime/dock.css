@@ -379,52 +379,6 @@ svg { flex:none; }
   :host(:is([data-motion="smooth"],[data-motion="ultra"])) .portrait-button:hover .portrait {transform:translateY(-2px);}
 }
 
-/* Star Tavern 3D Stage launcher & modal */
-.tavern-launch-btn {
-  width:100%; justify-content:center; gap:6px; min-height:34px; font-weight:600;
-  border:1px solid var(--accent-edge); background:var(--accent-soft); color:var(--accent);
-}
-.tavern-launch-btn:hover { background:color-mix(in srgb,var(--accent) 22%,transparent); }
-.tavern-modal-backdrop {
-  position:fixed; inset:0; z-index:9998; display:grid; place-items:center; padding:20px;
-  background:rgba(7,10,18,.64); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px);
-  pointer-events:auto; -webkit-app-region:no-drag; app-region:no-drag;
-}
-.tavern-modal {
-  width:min(720px,92vw); max-height:90vh; display:flex; flex-direction:column; gap:12px;
-  padding:14px 16px; border-radius:16px; border:1px solid var(--hairline-strong);
-  background:var(--dock-solid); color:var(--ink-primary); box-shadow:0 24px 60px rgba(0,0,0,.5);
-  overflow-y:auto; outline:none;
-}
-.tavern-modal-head { display:flex; align-items:center; justify-content:space-between; gap:10px; }
-.tavern-modal-title { margin:0; font-size:14.5px; font-weight:650; color:var(--ink-primary); }
-.tavern-modal-foot { display:flex; justify-content:flex-end; gap:8px; }
-.tavern-stage { display:flex; flex-direction:column; gap:10px; min-width:0; }
-.tavern-hint, .tavern-mode-note { margin:0; font-size:11.5px; line-height:1.45; color:var(--ink-muted); }
-.tavern-frame {
-  position:relative; width:100%; aspect-ratio:16 / 9; border-radius:12px; overflow:hidden;
-  border:1px solid var(--hairline-strong); background:#0c1020; line-height:0;
-}
-.tavern-canvas { width:100%; height:100%; display:block; image-rendering:pixelated; cursor:pointer; }
-.tavern-slots { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:6px; }
-@media (max-width:560px) { .tavern-slots { grid-template-columns:repeat(3,minmax(0,1fr)); } }
-.tavern-slot {
-  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
-  padding:7px 4px; border-radius:9px; border:1px solid var(--hairline); background:var(--recessed);
-  color:var(--ink-primary); cursor:pointer; min-width:0; transition:border-color 140ms ease,background 140ms ease;
-}
-.tavern-slot:hover { border-color:var(--hairline-strong); }
-.tavern-slot[data-active="1"] {
-  border-color:rgba(var(--slot-rgb,96,165,250),.72);
-  background:rgba(var(--slot-rgb,96,165,250),.16);
-}
-.tavern-slot-head { display:inline-flex; align-items:center; gap:4px; max-width:100%; }
-.tavern-slot-dot { width:7px; height:7px; border-radius:2px; flex-shrink:0; }
-.tavern-slot-name { font-size:11.5px; font-weight:650; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.tavern-slot-state { font-size:10px; color:var(--ink-muted); }
-.tavern-presets { display:flex; flex-wrap:wrap; gap:6px; }
-.tavern-preset-btn { min-height:28px; padding:4px 10px; font-size:11.5px; }
-
 /* Beta.5 Live Optical Specimen & Scene Presets (ported from RMvdesi/obsidian-prism dock-specimen.js) */
 .swiss-specimen {
   position:relative; height:146px; border-radius:10px; padding:9px 12px 11px;

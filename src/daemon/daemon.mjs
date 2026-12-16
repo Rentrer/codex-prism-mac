@@ -37,6 +37,7 @@ import { compileRuntimeBundle, UPDATE_ACCESS, UI_INSTANCE } from '../runtime/bun
 import { createFullUpdater } from '../updates/full-updater.mjs';
 
 const POLL_MS = 2500;
+const STEADY_POLL_MS = 5000;
 const FAST_POLL_MS = 120;
 const CHUNK_CHARS = 200_000;
 
@@ -131,7 +132,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
     if (!entry || entry.session.closed || stopping) return Promise.resolve();
     let payload;
     try {
-      payload = readCodexTelemetry({ homeDir, threadId: entry.threadId || '' });
+      payload = readCodexTelemetry({ homeDir, threadId: entry.threadId || '', force });
     } catch {
       return Promise.resolve();
     }
@@ -419,7 +420,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
     const cfg = readConfig(homeDir);
     const nextCfgRev = computeConfigRev(cfg);
     try {
-      lastBundle = compileRuntimeBundle(cfg,updater.ui);
+      lastBundle = compileRuntimeBundle(cfg, updater.ui, { checkDisk: !lastBundle || sessions.size === 0 });
     } catch {
       // Incomplete local upgrade. Leave already mounted windows alone.
       if(!lastBundle){
@@ -498,7 +499,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
               await mount(entry,lastBundle,cfg);
             } else if(nextCfgRev!==configRev || entry.pushedRevision!==nextCfgRev || entry.pushedMediaKey!==currentMediaKey(cfg)){
               await pushStateToSession(entry,cfg);
-            } else if (!entry.lastTelemetryAt || Date.now() - entry.lastTelemetryAt >= 5000) {
+            } else if (cfg.enabled && (cfg.contextVial || cfg.taskIsland) && (!entry.lastTelemetryAt || Date.now() - entry.lastTelemetryAt >= 10000)) {
               pushTelemetry(entry, false);
             }
             entry.ready=true;
@@ -535,8 +536,12 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
           bundleVersion=lastBundle.version;
         }
         configRev = nextCfgRev;
-        if (ready.length > 0 && complete) fastUntil = 0;
-        else nextPollMs = FAST_POLL_MS;
+        if (ready.length > 0 && complete) {
+          fastUntil = 0;
+          nextPollMs = STEADY_POLL_MS;
+        } else {
+          nextPollMs = FAST_POLL_MS;
+        }
         report({
           status: ready.length ? 'ready' : complete ? 'waiting-for-window' : 'ui-unavailable',
           daemonPid: process.pid,

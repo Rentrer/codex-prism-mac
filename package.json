@@ -31,9 +31,6 @@
     "probe": "node bin/codex-prism.mjs probe",
     "test": "node --test test/*.test.mjs",
     "test:renderer": "node --test test/renderer.browser.mjs",
-    "update:pack": "node src/tools/publisher.mjs pack",
-    "update:reset": "node bin/codex-prism.mjs reset-ui",
-    "update:key": "node src/tools/publisher.mjs init",
     "test:gates": "node src/tools/privacy-gate.mjs"
   },
   "keywords": [

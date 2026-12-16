@@ -7,7 +7,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import { readSpectrumAsset, spectrumPoster, spectrumVideo, spectrumReading } from '../config/spectrum.mjs';
-import { readSupportCode, supportImages } from '../runtime/support-codes.mjs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -70,12 +69,8 @@ export function runPrivacyAndLicenseGate({ rootDir = REPO_ROOT } = {}) {
     }
   }
 
-  // Require an exact path and digest for each public code. Reject other media as before.
+  // Require an exact path and digest for pinned public media. Reject other media as before.
   const approved = new Set();
-  for (const asset of supportImages) {
-    if (readSupportCode(asset, rootDir)) approved.add(asset.file);
-    else errors.push('Missing or modified support image: ' + asset.file);
-  }
   for (const asset of [spectrumPoster, spectrumVideo, spectrumReading]) {
     if (readSpectrumAsset(asset, rootDir)) approved.add(asset.file);
     else errors.push('Missing or modified wallpaper asset: ' + asset.file);

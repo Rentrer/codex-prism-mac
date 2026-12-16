@@ -12,6 +12,7 @@ import { getPaths, readConfig, readRuntimeState } from '../config/store.mjs';
 import { readExistingDaemonPid, stopDaemonAndWait } from '../daemon/daemon.mjs';
 import { discoverActiveCodexEndpoint, probeCodexPackage } from '../platform/codex-env.mjs';
 import {
+  detectInstallOrigin,
   getLauncherAppPath,
   getScheduledTaskStatus,
   installEntrypoints,
@@ -20,6 +21,10 @@ import {
   startDaemonDetached,
   uninstallEntrypoints,
 } from '../platform/mac-launcher.mjs';
+import { BASE_VERSION } from '../runtime/bundle-compiler.mjs';
+import { latestReleaseTag } from '../updates/github.mjs';
+import { performFullUpgrade } from '../updates/full-updater.mjs';
+import { compare } from '../updates/release.mjs';
 import { probeCodexCompat } from './probe-codex-compat.mjs';
 
 const ISSUE_LABELS = Object.freeze({
@@ -84,6 +89,7 @@ export async function collectDoctorReport(homeDir = os.homedir()) {
   } catch {}
   const launcherAppPath = getLauncherAppPath(homeDir);
   const launcherAppExists = fs.existsSync(launcherAppPath);
+  const installOrigin = detectInstallOrigin();
   let probeRes = null;
   if (endpoint.reachable) {
     probeRes = await probeCodexCompat({ port: endpoint.port }).catch((err) => ({
@@ -95,6 +101,8 @@ export async function collectDoctorReport(homeDir = os.homedir()) {
   return {
     ok: Boolean(pkg?.ok && daemonPid && compatOk),
     nodeVersion: process.version,
+    prismVersion: BASE_VERSION,
+    installKind: installOrigin.kind,
     installed: isInstalled(homeDir),
     launcherAppPath,
     launcherAppExists,
@@ -382,6 +390,53 @@ async function doDoctorAndAutoFix(rl) {
   }
 }
 
+async function doCheckAndUpgrade(rl) {
+  const c = makeAnsi(Boolean(process.stdout.isTTY));
+  const origin = detectInstallOrigin();
+  console.log(c.cyan(`\n▶ 正在检查 GitHub 最新正式版（当前 v${BASE_VERSION}，安装方式: ${origin.kind}）...`));
+  let latestInfo;
+  try {
+    latestInfo = await latestReleaseTag();
+  } catch (err) {
+    const code = err?.message || 'network';
+    if (code === 'unpublished') {
+      console.log(c.dim('ℹ️ 仓库暂未发布正式 Release。'));
+    } else {
+      console.log(c.red(`❌ 检查更新失败 (${code})，请检查网络后重试。`));
+    }
+    return;
+  }
+  if (compare(latestInfo.version, BASE_VERSION) <= 0) {
+    console.log(c.green(`✅ 当前已是最新版本（本机 v${BASE_VERSION} / 线上 v${latestInfo.version}）。`));
+    return;
+  }
+  console.log(c.green(`✨ 发现新版本 v${latestInfo.version}：${latestInfo.releaseUrl}`));
+  if (origin.kind === 'archive') {
+    console.log(c.yellow('ℹ️ 当前为独立压缩包解压安装，请从上方链接下载新版压缩包，解压后双击 Codex-Prism-Manager.command 选 [1] 覆盖安装（壁纸与配置会自动保留）。'));
+    return;
+  }
+  const ok = await askYesNo(rl, `是否立即通过 ${origin.kind} 统一升级到 v${latestInfo.version} 并自动热重启后台？`, true);
+  if (!ok) {
+    console.log(c.dim('已取消升级。'));
+    return;
+  }
+  console.log(c.cyan(`▶ 正在执行升级（${origin.upgradeCommand}）...`));
+  try {
+    const up = await performFullUpgrade({ origin, autoReload: true });
+    console.log(c.green(`✅ 升级完成（磁盘版本 v${up.diskVersion || latestInfo.version}），后台正在自动热重启刷新所有 Codex 窗口！`));
+  } catch (err) {
+    const code = err?.message || 'failed';
+    if (code === 'dirty') {
+      console.log(c.yellow('⚠️ 检测到当前 Git 目录存在未提交的本地修改，为保护你的改动未自动拉取。请先提交或暂存后重试。'));
+    } else {
+      console.log(c.red(`❌ 自动升级失败: ${code}`));
+      if (origin.upgradeCommand) {
+        console.log(c.dim(`   可在终端手动运行: ${origin.upgradeCommand}`));
+      }
+    }
+  }
+}
+
 export async function runInteractiveManager() {
   const c = makeAnsi(Boolean(process.stdout.isTTY));
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -409,15 +464,16 @@ export async function runInteractiveManager() {
       console.log('  [1] 🚀 一键安装 / 更新并启动 Codex (Prism)');
       console.log('  [2] ▶️  启动 / 重启 Codex (Prism)（含卡死启动恢复）');
       console.log('  [3] 🩺 一键体检与 Codex 26.1212 兼容诊断（支持自动修复）');
-      console.log('  [4] ⏹️  停止后台守护进程');
-      console.log('  [5] 🧹 卸载（保留壁纸与个人设置）');
-      console.log('  [6] 🗑️  彻底卸载（同时删除壁纸与全部本地配置）');
+      console.log('  [4] ⬆️  检查并一键统一升级到最新版本（Homebrew / Git）');
+      console.log('  [5] ⏹️  停止后台守护进程');
+      console.log('  [6] 🧹 卸载（保留壁纸与个人设置）');
+      console.log('  [7] 🗑️  彻底卸载（同时删除壁纸与全部本地配置）');
       console.log('  [0] 退出');
       console.log('');
 
       let choice = '';
       try {
-        choice = (await rl.question(c.bold('请选择操作编号 [0-6]: '))).trim();
+        choice = (await rl.question(c.bold('请选择操作编号 [0-7]: '))).trim();
       } catch {
         break;
       }
@@ -433,13 +489,15 @@ export async function runInteractiveManager() {
         } else if (choice === '3') {
           await doDoctorAndAutoFix(rl);
         } else if (choice === '4') {
+          await doCheckAndUpgrade(rl);
+        } else if (choice === '5') {
           const stopRes = await stopDaemonAndWait();
           console.log(
             stopRes.wasRunning
               ? c.green(`✅ 后台守护进程已停止（PID ${stopRes.pid}）。`)
               : c.dim('ℹ️ 后台守护进程当前未在运行。')
           );
-        } else if (choice === '5') {
+        } else if (choice === '6') {
           const ok = await askYesNo(rl, '确认卸载启动器与自启服务（保留 ~/.codex-prism 壁纸与设置）？', false);
           if (ok) {
             await stopDaemonAndWait();
@@ -448,7 +506,7 @@ export async function runInteractiveManager() {
           } else {
             console.log(c.dim('已取消卸载。'));
           }
-        } else if (choice === '6') {
+        } else if (choice === '7') {
           const ans = (await rl.question(c.red('⚠️ 这将永久删除 ~/.codex-prism 下全部壁纸与配置！输入 DELETE 确认: '))).trim();
           if (ans === 'DELETE') {
             await stopDaemonAndWait();
@@ -458,7 +516,7 @@ export async function runInteractiveManager() {
             console.log(c.dim('输入不匹配，已取消彻底卸载。'));
           }
         } else {
-          console.log(c.yellow('请输入有效的数字编号 0-6。'));
+          console.log(c.yellow('请输入有效的数字编号 0-7。'));
         }
       } catch (err) {
         console.log(c.red(`❌ 执行出错: ${err?.message || err}`));

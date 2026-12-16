@@ -876,53 +876,121 @@ function supportCard(ui) {
   return group;
 }
 function updateCard(ui) {
-  const {phase,current,previous,available,bytes,published,base}=ui.update;
-  const busy=['checking','fetching','applying'].includes(phase);
-  const size=Math.ceil(bytes/1024)+' KB';
-  const messages={
-    idle:['手动检查 GitHub 正式版，确认后更新界面。','Manually check stable releases on GitHub. Confirm before updating.'],
-    checking:['正在检查 GitHub 正式版…','Checking GitHub for releases…'],
-    current:published && published!==current ?
-      ['本机界面版本高于 GitHub 正式版 v'+published+'，已保留本机版本。','Your local UI is newer than the GitHub release v'+published+'. No changes made.'] :
-      ['暂时没有更新的正式版。','No newer release is available.'],
-    available:['发现 v'+available+' · '+size+'，安装前将验证发布签名。','v'+available+' available · '+size+'. The signature will be verified.'],
-    fetching:['正在下载并验证签名…','Downloading and verifying the signature…'],
-    applying:['正在切换并检查所有窗口…','Switching and checking all windows…'],
-    installed:['已更新所有窗口，设置和图库已保留。','All windows updated. Settings and gallery preserved.'],
-    rolledBack:['已恢复上一版界面。','Previous interface restored.'],
-    unpublished:['暂未找到正式发布的版本。','No published release found.'],
-    incompatible:['这个版本需要完整安装包。请查看项目发布说明。','This release needs a full install. See the project releases.'],
-    network:['无法连接 GitHub 更新接口，请检查网络后重试。','Cannot reach the GitHub API. Check your connection and try again.'],
-    timeout:['连接 GitHub 超时，原版本已保留。请稍后重新检查。','GitHub timed out. Your version is unchanged. Check again later.'],
-    denied:['GitHub 拒绝访问，请检查网络或稍后重试。','GitHub denied access. Check your connection or try again later.'],
-    rate:['GitHub 暂时限制了请求，请稍后重试。','GitHub request limit reached. Try again later.'],
-    download:['GitHub 下载失败，当前版本已保留。请重新检查更新。','GitHub download failed. Your version is unchanged. Check again to retry.'],
-    rejected:['更新包未通过校验，已拒绝安装。','Update verification failed. Nothing was installed.'],
-    expired:['版本信息已过期，请重新检查。','The offer expired. Check again.'],
-    interrupted:['更新中断，已保留原版本。请等所有对话窗口加载完毕再试。','Update interrupted. Wait for all chat windows to load and try again. Your version is unchanged.'],
-    recovery:['已启用恢复保护，请检查本地安装。','Recovery mode. Check the local installation.'],
-    offline:['守护进程未响应，请检查 Prism 是否运行。','No response from the Prism service.'],
+  const {
+    phase,
+    current,
+    available,
+    published,
+    installKind,
+    releaseUrl,
+    upgradeCommand,
+  } = ui.update;
+  const busy = ['checking', 'fetching', 'applying', 'updating', 'restarting'].includes(phase);
+  const canAutoUpgrade = installKind === 'homebrew' || installKind === 'git';
+  const viaLabel = installKind === 'homebrew'
+    ? text('Homebrew 自动升级并热重启', 'Homebrew upgrade + auto reload')
+    : text('Git 拉取并热重启', 'Git pull + auto reload');
+  const messages = {
+    idle: [
+      '手动检查 GitHub 正式版，前后端将统一升级至同一版本。',
+      'Manually check GitHub releases. Frontend and daemon stay on one unified version.',
+    ],
+    checking: ['正在检查 GitHub 正式版…', 'Checking GitHub for releases…'],
+    current: published && published !== current
+      ? [
+          '本机版本（v' + current + '）高于 GitHub 正式版 v' + published + '，无需更新。',
+          'Your local build (v' + current + ') is newer than release v' + published + '.',
+        ]
+      : ['已是最新版本。', 'You are up to date.'],
+    available: canAutoUpgrade
+      ? [
+          '发现新版本 v' + available + '，支持一键统一升级（' + viaLabel + '），设置与壁纸将完整保留。',
+          'v' + available + ' is available. One-click unified upgrade (' + viaLabel + ') preserves all settings and wallpapers.',
+        ]
+      : [
+          '发现新版本 v' + available + '。下载新版解压后双击 Codex-Prism-Manager.command 选 [1] 覆盖安装即可，壁纸与设置自动保留。',
+          'v' + available + ' is available. Download the archive and run Codex-Prism-Manager.command [1] to upgrade in place; settings and wallpapers stay intact.',
+        ],
+    updating: [
+      '正在升级到 v' + (available || '') + '，请稍候（完成后将自动热重启，无需重开 Codex）…',
+      'Upgrading to v' + (available || '') + '… Daemon will auto-reload without restarting Codex.',
+    ],
+    restarting: [
+      '升级完成，正在重启后台并热刷新所有窗口…',
+      'Upgrade complete. Restarting daemon and refreshing windows…',
+    ],
+    manual: [
+      '当前为独立压缩包安装，请打开发布页下载新版，解压后双击 Codex-Prism-Manager.command 选 [1] 覆盖安装（无需先卸载旧版）。',
+      'Archive installation detected. Download the latest release and run Codex-Prism-Manager.command [1] to upgrade in place.',
+    ],
+    dirty: [
+      '检测到当前 Git 仓库有未提交的本地修改，为保护你的改动未自动拉取。请先提交或暂存后再试。',
+      'Uncommitted local Git changes detected. Commit or stash them before auto-upgrading.',
+    ],
+    unpublished: ['暂未找到正式发布的版本。', 'No published release found yet.'],
+    incompatible: ['线上版本格式暂不兼容，请前往发布页查看说明。', 'Release format is incompatible. Check the releases page.'],
+    network: ['无法连接 GitHub，请检查网络后重试。', 'Cannot reach GitHub. Check your connection and try again.'],
+    timeout: ['连接或升级超时，原版本已保留。请稍后重试。', 'Connection or upgrade timed out. Your current version is unchanged.'],
+    denied: ['GitHub 拒绝访问，请检查网络或稍后重试。', 'GitHub denied access. Check your connection and try again.'],
+    rate: ['GitHub 暂时限制了请求，请稍后重试。', 'GitHub request limit reached. Try again later.'],
+    expired: ['版本信息已过期，请重新检查更新。', 'The update check expired. Please check again.'],
+    failed: [
+      '自动升级未完成，原版本已保留。可复制升级命令在终端运行，或打开发布页查看。',
+      'Auto-upgrade did not finish. Copy the command to run in Terminal or open the releases page.',
+    ],
+    offline: ['守护进程未响应，请检查 Prism 是否正在运行。', 'No response from the Prism daemon.'],
   };
-  const detail=note(text(...(messages[phase]||messages.idle)));
-  if(base && base!==current)detail.append(' ',text('后台仍为 v'+base+'，热更新只替换界面。','Service v'+base+' is unchanged by UI updates.'));
-  detail.setAttribute('role','status');
-  const check=button('chip',text('检查更新','Check for updates'),ev=>ui.requestUpdate(ev,'check'),icon('reload',14),text('检查更新','Check for updates'));
-  check.disabled=busy;
-  const actions=el('div','wrap update-actions',check);
-  function confirm(action,version,title,question){
-    const b=button('chip'+(action==='install'?' primary':''),title,ev=>{
-      if(ev.isTrusted) ui.ask(question,title,event=>ui.requestUpdate(event,action,version,current));
+
+  const detail = note(text(...(messages[phase] || messages.idle)));
+  detail.setAttribute('role', 'status');
+  const check = button(
+    'chip',
+    text('检查更新', 'Check for updates'),
+    (ev) => ui.requestUpdate(ev, 'check'),
+    icon('reload', 14),
+    text('检查更新', 'Check for updates')
+  );
+  check.disabled = busy;
+  const actions = el('div', 'wrap update-actions', check);
+
+  if (phase === 'available' && available && canAutoUpgrade) {
+    const label = text('一键升级到 v' + available, 'Upgrade to v' + available);
+    const cmdPreview = upgradeCommand || (installKind === 'homebrew' ? 'brew upgrade codex-prism-mac' : 'git pull --ff-only');
+    const question = text(
+      '确认将前后端统一升级到 v' + available + '？（将执行 ' + cmdPreview + ' 并自动热重启后台，壁纸与配置完整保留，无需重开 Codex）',
+      'Upgrade both daemon and UI to v' + available + '? Runs ' + cmdPreview + ' and reloads automatically without restarting Codex.'
+    );
+    const upBtn = button('chip primary', label, (ev) => {
+      if (ev.isTrusted) ui.ask(question, label, (event) => ui.requestUpdate(event, 'upgrade', available, current));
     });
-    actions.append(b);
+    actions.append(upBtn);
   }
-  if(phase==='available')confirm('install',available,text('更新到 v','Install v')+available,
-    text('从 GitHub 下载并在所有窗口运行 v'+available+' 的界面代码？保留当前设置，可回退一次。','Download v'+available+' from GitHub and run its UI code in all windows? Settings stay in place. One rollback is available.'));
-  if(previous && !busy)confirm('rollback',previous,text('回退到 v','Restore v')+previous,
-    text('离线恢复到 v'+previous+'？当前更新将被移除。','Restore v'+previous+' offline? The current update will be removed.'));
-  const badge=el('span','update-version',el('i'),'v'+current);
-  const group=card(heading(text('界面热更新','Live UI updates'),badge),detail,actions);
+
+  if (upgradeCommand && ['failed', 'timeout', 'dirty'].includes(phase)) {
+    const copyLabel = text('复制升级命令', 'Copy upgrade command');
+    const copyBtn = button('chip', copyLabel, async () => {
+      try {
+        await navigator.clipboard.writeText(upgradeCommand);
+        ui.toast(text('已复制升级命令，可在终端粘贴运行', 'Upgrade command copied'));
+      } catch {
+        ui.toast(upgradeCommand);
+      }
+    });
+    actions.append(copyBtn);
+  }
+
+  if (releaseUrl && ['available', 'manual', 'failed', 'dirty', 'incompatible'].includes(phase)) {
+    const relLink = el('a', 'chip link-chip', text('打开发布页', 'Release notes'));
+    relLink.href = releaseUrl;
+    relLink.target = '_blank';
+    relLink.rel = 'noopener noreferrer';
+    actions.append(relLink);
+  }
+
+  const badge = el('span', 'update-version', el('i'), 'v' + current);
+  const group = card(heading(text('软件更新', 'Software updates'), badge), detail, actions);
   group.classList.add('update-card');
-  group.dataset.phase=phase;
+  group.dataset.phase = phase;
   return group;
 }
 function systemView(ui) {

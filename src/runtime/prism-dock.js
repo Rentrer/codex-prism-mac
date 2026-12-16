@@ -201,8 +201,9 @@ function mountPrismDock() {
   function updateState(state,restore=false) {
     clearTimeout(updateTimer);
     ui.update=state;
-    if (['checking','fetching','applying'].includes(state.phase)) {
-      updateTimer=setTimeout(()=>updateState({...state,phase:'offline'}),state.phase==='checking'?15000:90000);
+    if (['checking','fetching','applying','updating','restarting'].includes(state.phase)) {
+      const ms=state.phase==='checking'?15000:state.phase==='updating'?190000:90000;
+      updateTimer=setTimeout(()=>updateState({...state,phase:'offline'}),ms);
     }
     if (restore && !open && !doc.hidden) { activeTab='system';setOpen(true); }
     else if (activeTab==='system') render(true);
@@ -210,7 +211,7 @@ function mountPrismDock() {
   function requestUpdate(event,action,version,current) {
     if(!(event instanceof MouseEvent) || !event.isTrusted || !panel.contains(event.currentTarget) ||
        !open || activeTab!=='system' || disposed) return;
-    const phase=action==='check'?'checking':action==='install'?'fetching':'applying';
+    const phase=action==='check'?'checking':action==='upgrade'?'updating':action==='install'?'fetching':'applying';
     updateState({...ui.update,phase});
     if(!sendHost({type:'uiUpdate',action,access:updateAccess,version,current}))updateState({...ui.update,phase:'offline'});
   }

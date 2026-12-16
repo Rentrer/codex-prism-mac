@@ -31,6 +31,8 @@ import {
 } from '../config/store.mjs';
 import { discoverActiveCodexEndpoint, probeCodexPackage, verifyLoopbackEndpoint } from '../platform/codex-env.mjs';
 import { activeMediaKey, selectWallpaperFile, transferWallpaper } from './wallpaper-media.mjs';
+import { readCodexTelemetry, sanitizeThreadId } from './codex-telemetry.mjs';
+import { createHomeStatsReader } from './codex-home-stats.mjs';
 import { compileRuntimeBundle, UPDATE_ACCESS, UI_INSTANCE } from '../runtime/bundle-compiler.mjs';
 import { createUpdater } from '../updates/service.mjs';
 
@@ -122,6 +124,40 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
     return entry.session.evaluate('window.__codexPrismUpdateState?.('+JSON.stringify(state)+','+restore+')')
       .catch(()=>{});
   }
+  const homeStatsReader = createHomeStatsReader({ homeDir });
+  // Warm the local home-stats cache asynchronously on daemon startup so Home paints immediately.
+  homeStatsReader.refresh({ force: false }).catch(() => {});
+  function pushTelemetry(entry, force = false) {
+    if (!entry || entry.session.closed || stopping) return Promise.resolve();
+    let payload;
+    try {
+      payload = readCodexTelemetry({ homeDir, threadId: entry.threadId || '' });
+    } catch {
+      return Promise.resolve();
+    }
+    if (!force && entry.pushedTelemetrySig === payload.sig) return Promise.resolve();
+    entry.pushedTelemetrySig = payload.sig;
+    entry.lastTelemetryAt = Date.now();
+    return entry.session
+      .evaluate('window.__codexPrismTelemetry?.(' + JSON.stringify(payload) + ')')
+      .catch(() => {});
+  }
+  async function pushHomeStats(entry, force = false) {
+    if (!entry || entry.session.closed || stopping) return;
+    let payload;
+    try {
+      payload = await homeStatsReader.refresh({ force });
+    } catch {
+      return;
+    }
+    if (!force && entry.pushedHomeStatsSig === payload.sig) return;
+    entry.pushedHomeStatsSig = payload.sig;
+    await entry.session
+      .evaluate('window.__codexPrismHomeStats?.(' + JSON.stringify(payload) + ')', { timeoutMs: 5000 })
+      .catch(() => {
+        entry.pushedHomeStatsSig = '';
+      });
+  }
   const updater=createUpdater({homeDir,notify(state,restore){
     for(const entry of sessions.values()) if(entry.ready && !entry.session.closed) {
       showUpdate(entry,state,entry===restore && !!entry.reopen);
@@ -203,9 +239,25 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
       if (entry.attaching) return;
       const cfg = readConfig(homeDir);
       showUpdate(entry,updater.state());
+      pushTelemetry(entry, true);
+      if (cfg.enabled && cfg.homeStudio) pushHomeStats(entry, false).catch(() => {});
       pushStateToSession(entry, cfg, true).catch((err) => {
         appendLog(`Initial sync warning: ${err?.message || err}`, homeDir);
       });
+      return;
+    }
+    if (type === 'requestTelemetry') {
+      if (entry.attaching) return;
+      if (typeof msg.threadId === 'string') entry.threadId = sanitizeThreadId(msg.threadId);
+      pushTelemetry(entry, Boolean(msg.force));
+      return;
+    }
+    if (type === 'requestHomeStats') {
+      if (entry.attaching) {
+        entry.pendingHomeStats = true;
+        return;
+      }
+      pushHomeStats(entry, Boolean(msg.force)).catch(() => {});
       return;
     }
     if (type === 'patchConfig') {
@@ -301,8 +353,17 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
       await pushStateToSession(entry,cfg,true);
       if(stopping || entry.session.closed)throw Error('Interrupted');
       entry.bundleVersion=bundle.version;
+      entry.pushedHomeStatsSig='';
       await showUpdate(entry,updater.state());
-    } finally { entry.attaching=false; }
+      pushTelemetry(entry, true);
+      if (cfg.enabled && cfg.homeStudio) pushHomeStats(entry, true).catch(() => {});
+    } finally {
+      entry.attaching=false;
+      if (entry.pendingHomeStats && !entry.session.closed && !stopping) {
+        entry.pendingHomeStats = false;
+        pushHomeStats(entry, false).catch(() => {});
+      }
+    }
   }
 
   async function activate(entry,ui){
@@ -434,6 +495,8 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
               await mount(entry,lastBundle,cfg);
             } else if(nextCfgRev!==configRev || entry.pushedRevision!==nextCfgRev || entry.pushedMediaKey!==currentMediaKey(cfg)){
               await pushStateToSession(entry,cfg);
+            } else if (!entry.lastTelemetryAt || Date.now() - entry.lastTelemetryAt >= 5000) {
+              pushTelemetry(entry, false);
             }
             entry.ready=true;
             ready.push(entry);

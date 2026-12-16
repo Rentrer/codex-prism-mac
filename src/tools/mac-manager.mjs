@@ -129,6 +129,12 @@ export function formatDoctorReport(report, { color = false, homeDir = os.homedir
   // 1. Environment & App
   lines.push('');
   lines.push(c.bold('1. 基础环境与应用'));
+  const kindLabels = { homebrew: 'Homebrew', git: 'Git 仓库', archive: '独立源码包' };
+  if (report?.prismVersion || report?.installKind) {
+    const verStr = report?.prismVersion ? `v${report.prismVersion}` : `v${BASE_VERSION}`;
+    const kindStr = kindLabels[report?.installKind] || report?.installKind || '未知';
+    lines.push(`  ✅ Codex Prism: ${verStr}（安装方式: ${kindStr}）`);
+  }
   const nodeMajor = parseNodeMajor(report?.nodeVersion);
   if (nodeMajor >= 22) {
     lines.push(`  ✅ Node.js: ${report.nodeVersion}`);
@@ -437,6 +443,19 @@ async function doCheckAndUpgrade(rl) {
   }
 }
 
+function doShowRecentLogs() {
+  const c = makeAnsi(Boolean(process.stdout.isTTY));
+  const { logFile } = getPaths();
+  if (!fs.existsSync(logFile)) {
+    console.log(c.dim('\nℹ️ 暂无守护进程日志（~/.codex-prism/daemon.log 尚未生成）。'));
+    return;
+  }
+  const raw = fs.readFileSync(logFile, 'utf8');
+  const tail = raw.split(/\r?\n/).filter(Boolean).slice(-25);
+  console.log(c.cyan(`\n━━━ 最近 ${tail.length} 行守护进程日志 (${shortenHome(logFile)}) ━━━`));
+  console.log(tail.length ? tail.join('\n') : c.dim('（日志文件为空）'));
+}
+
 export async function runInteractiveManager() {
   const c = makeAnsi(Boolean(process.stdout.isTTY));
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -468,12 +487,13 @@ export async function runInteractiveManager() {
       console.log('  [5] ⏹️  停止后台守护进程');
       console.log('  [6] 🧹 卸载（保留壁纸与个人设置）');
       console.log('  [7] 🗑️  彻底卸载（同时删除壁纸与全部本地配置）');
+      console.log('  [8] 📜 查看后台守护进程最近日志（排错用）');
       console.log('  [0] 退出');
       console.log('');
 
       let choice = '';
       try {
-        choice = (await rl.question(c.bold('请选择操作编号 [0-7]: '))).trim();
+        choice = (await rl.question(c.bold('请选择操作编号 [0-8]: '))).trim();
       } catch {
         break;
       }
@@ -515,8 +535,10 @@ export async function runInteractiveManager() {
           } else {
             console.log(c.dim('输入不匹配，已取消彻底卸载。'));
           }
+        } else if (choice === '8') {
+          doShowRecentLogs();
         } else {
-          console.log(c.yellow('请输入有效的数字编号 0-7。'));
+          console.log(c.yellow('请输入有效的数字编号 0-8。'));
         }
       } catch (err) {
         console.log(c.red(`❌ 执行出错: ${err?.message || err}`));

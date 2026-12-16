@@ -9,6 +9,8 @@ import { createDefaultConfig, normalizeConfig, MAX_LIBRARY, SCENES, HABITATS } f
 import { saveWallpaperBuffer, clearWallpaper, updateConfigPatch, readConfig, readPreviews, ensureDataDirs, resolveWallpaperFilePath } from '../src/config/store.mjs';
 import { SPECTRUM } from '../src/config/spectrum.mjs';
 import { activeMediaKey, selectWallpaperFile, transferWallpaper } from '../src/daemon/wallpaper-media.mjs';
+import { readCodexTelemetry, parseRolloutTail } from '../src/daemon/codex-telemetry.mjs';
+import { createHomeStatsReader, parseRolloutUsage } from '../src/daemon/codex-home-stats.mjs';
 import { compileRuntimeBundle } from '../src/runtime/bundle-compiler.mjs';
 
 test('older settings preserve the linked image and do not turn on a wallpaper', () => {
@@ -445,4 +447,1203 @@ test('conversation aurora state machine breathes calmly on idle, surges on strea
   const err=aura.optics(25200,true,false);
   assert.equal(err.phase,'error-halted');
   assert.equal(err.semantic,'error-halted');
+});
+
+test('shallow-water vial physics responds to slosh, droplets and fill changes then settles to zero-drain idle',()=>{
+  const src=fs.readFileSync(new URL('../src/runtime/optics/vial-core.js',import.meta.url),'utf8');
+  const core=vm.runInNewContext(src+'\nvialCore',{});
+
+  assert.equal(core.formatTickTokens(258400*0.5),'129k');
+  assert.equal(core.formatTickTokens(258400*0.75),'194k');
+  assert.equal(core.formatTickTokens(500000*0.5),'250k');
+  assert.equal(core.formatTickTokens(1000000),'1M');
+
+  const phys=core.createWaterVialPhysics({fill:0.35,streaming:false});
+  phys.injectSlosh(2.0);
+  phys.step(0.016);
+  const agitated=phys.getSnapshot();
+  assert.ok(agitated.waveEnergy>1,'expected wave energy after slosh');
+  assert.equal(phys.isSettled(),false);
+
+  phys.spawnDropletNow();
+  assert.equal(phys.getSnapshot().fallingCount,1);
+  for(let i=0;i<60;i++) phys.step(0.016);
+  assert.equal(phys.getSnapshot().fallingCount,0,'droplet should splash into meniscus');
+
+  phys.setTargetFill(0.82);
+  for(let i=0;i<420;i++) phys.step(0.016);
+  const calm=phys.getSnapshot();
+  assert.ok(Math.abs(calm.fill-0.82)<0.005);
+  assert.equal(phys.isSettled(),true);
+
+  assert.equal(normalizeConfig({contextVial:false}).contextVial,false);
+  assert.equal(normalizeConfig({}).contextVial,true);
+});
+
+test('local Codex telemetry parses model catalog, exact thread tokens and 5h/weekly quotas without reading prompts',t=>{
+  const home=isolated(t);
+  const codexDir=path.join(home,'.codex');
+  const sessDir=path.join(codexDir,'sessions','2026','12','15');
+  fs.mkdirSync(sessDir,{recursive:true});
+
+  fs.writeFileSync(path.join(codexDir,'models_cache.json'),JSON.stringify({
+    models:[
+      {
+        slug:'gpt-6.3-astra',
+        display_name:'GPT-6.3-Astra',
+        visibility:'list',
+        context_window:272000,
+        effective_context_window_percent:95,
+        default_reasoning_level:'low',
+        supported_reasoning_levels:[{effort:'low'},{effort:'medium'},{effort:'high'},{effort:'xhigh'}],
+        input_modalities:['text','image','audio'],
+      },
+      {
+        slug:'gpt-6.2-sol',
+        display_name:'GPT-6.2-Sol',
+        visibility:'list',
+        context_window:500000,
+        effective_context_window_percent:95,
+        default_reasoning_level:'medium',
+        supported_reasoning_levels:['low','medium','high'],
+        input_modalities:['text','image'],
+      },
+    ],
+  }));
+
+  const tidA='01a22bbe-92bf-7ab2-a7cf-53ba83e7cca7';
+  const tidB='01a277b4-7206-76c0-952d-d64d8e0120c8';
+  const rolloutA=path.join(sessDir,`rollout-2026-12-15T10-00-00-${tidA}.jsonl`);
+  const rolloutB=path.join(sessDir,`rollout-2026-12-15T11-00-00-${tidB}.jsonl`);
+
+  fs.writeFileSync(rolloutA,[
+    JSON.stringify({type:'response_item',payload:{role:'user',content:'SECRET_PROMPT_DO_NOT_READ'}}),
+    JSON.stringify({timestamp:'2026-12-15T04:09:50.000Z',type:'event_msg',payload:{type:'task_started'}}),
+    JSON.stringify({type:'turn_context',payload:{model:'gpt-6.3-astra',effort:'high'}}),
+    JSON.stringify({timestamp:'2026-12-15T04:09:53.500Z',type:'event_msg',payload:{type:'item_completed'}}),
+    JSON.stringify({
+      timestamp:'2026-12-15T04:10:00.000Z',
+      type:'event_msg',
+      payload:{
+        type:'token_count',
+        info:{
+          model_context_window:258400,
+          last_token_usage:{input_tokens:100000,cached_input_tokens:95000,output_tokens:400,reasoning_output_tokens:50,total_tokens:100400},
+          total_token_usage:{input_tokens:500000,cached_input_tokens:450000,output_tokens:12000,reasoning_output_tokens:2000,total_tokens:512000},
+        },
+        rate_limits:{
+          limit_id:'codex',
+          plan_type:'plus',
+          primary:{used_percent:19,window_minutes:300,resets_at:1797316369},
+          secondary:{used_percent:69,window_minutes:10080,resets_at:1797702043},
+          credits:{has_credits:false,unlimited:false,balance:'0'},
+        },
+      },
+    }),
+  ].join('\n'));
+
+  // Newer empty session without rate_limits should still inherit global rate_limits from rolloutA
+  fs.writeFileSync(rolloutB,JSON.stringify({type:'turn_context',payload:{model:'gpt-6.2-sol',effort:'medium'}})+'\n');
+  const now=Date.now()/1000;
+  fs.utimesSync(rolloutA,now-60,now-60);
+  fs.utimesSync(rolloutB,now,now);
+
+  const exact=readCodexTelemetry({homeDir:home,threadId:tidA});
+  assert.equal(exact.models.length,2);
+  assert.equal(exact.models[0].effectiveContextWindow,258400);
+  assert.equal(exact.models[1].effectiveContextWindow,475000);
+  assert.equal(exact.session.matchedExact,true);
+  assert.equal(exact.session.model,'gpt-6.3-astra');
+  assert.equal(exact.session.effort,'high');
+  assert.equal(exact.session.contextWindow,258400);
+  assert.equal(exact.session.lastUsage.totalTokens,100400);
+  assert.equal(exact.session.cacheHitRate,0.95);
+  assert.equal(exact.session.avgCacheRate,0.9);
+  assert.equal(exact.session.ttftSeconds,3.5);
+  assert.equal(exact.session.latestTps,40);
+  assert.equal(exact.session.avgTps,40);
+  assert.equal(exact.rateLimits.planType,'plus');
+  assert.equal(exact.rateLimits.primary.remainingPercent,81);
+  assert.equal(exact.rateLimits.secondary.remainingPercent,31);
+  assert.equal(JSON.stringify(exact).includes('SECRET_PROMPT_DO_NOT_READ'),false);
+
+  const emptySess=readCodexTelemetry({homeDir:home,threadId:tidB});
+  assert.equal(emptySess.session.model,'gpt-6.2-sol');
+  assert.equal(emptySess.rateLimits.primary.remainingPercent,81);
+
+  // Touching an older historical rollout file must NOT let its stale/expired rate_limits
+  // shadow a newer rate_limits event from an actively used thread.
+  const tidStale='019e0a69-7bab-7b61-a4bd-8cd1b4eb46ae';
+  const staleDir=path.join(codexDir,'sessions','2026','05','09');
+  fs.mkdirSync(staleDir,{recursive:true});
+  const rolloutStale=path.join(staleDir,`rollout-2026-05-09T09-45-45-${tidStale}.jsonl`);
+  fs.writeFileSync(rolloutStale,JSON.stringify({
+    timestamp:'2026-05-09T09:45:45.000Z',
+    type:'event_msg',
+    payload:{
+      type:'token_count',
+      info:{model_context_window:258400,last_token_usage:{input_tokens:5000,cached_input_tokens:0,output_tokens:100,total_tokens:5100}},
+      rate_limits:{
+        limit_id:'codex',
+        plan_type:'plus',
+        primary:{used_percent:56,window_minutes:300,resets_at:1778519563},
+        secondary:{used_percent:26,window_minutes:10080,resets_at:1778895975},
+      },
+    },
+  })+'\n');
+  fs.utimesSync(rolloutStale,now+30,now+30);
+
+  const home2=isolated(t);
+  fs.cpSync(codexDir,path.join(home2,'.codex'),{recursive:true});
+  const afterTouch=readCodexTelemetry({homeDir:home2});
+  assert.equal(afterTouch.rateLimits.primary.remainingPercent,81);
+  assert.equal(afterTouch.rateLimits.secondary.remainingPercent,31);
+  const viewingOld=readCodexTelemetry({homeDir:home2,threadId:tidStale});
+  assert.equal(viewingOld.session.threadId,tidStale);
+  assert.equal(viewingOld.rateLimits.primary.remainingPercent,81);
+  assert.equal(viewingOld.rateLimits.secondary.remainingPercent,31);
+
+  assert.deepEqual(parseRolloutTail('not-json\n'),{tokenCount:null,rateLimits:null,turnContext:null});
+});
+
+test('context vial fuses live mcp-notification usage with local telemetry and guards thread ownership',()=>{
+  const src=fs.readFileSync(new URL('../src/runtime/context-vial.js',import.meta.url),'utf8');
+  const listeners=new Map();
+  let fakeNow=1000;
+  const hostCalls=[];
+  const makeEl=(tag='div')=>{
+    const attrs=new Map(), styleMap=new Map();
+    const el={
+      tagName:tag.toUpperCase(), className:'', textContent:'', title:'', hidden:false, isConnected:true,
+      clientWidth:700, dataset:{}, children:[], parentElement:null,
+      style:{
+        setProperty(k,v){ styleMap.set(k,String(v)); },
+        removeProperty(k){ styleMap.delete(k); },
+        getPropertyValue(k){ return styleMap.get(k)||''; },
+      },
+      setAttribute(k,v){ attrs.set(k,String(v)); },
+      getAttribute(k){ return attrs.get(k)??null; },
+      removeAttribute(k){ attrs.delete(k); },
+      append(...nodes){ for(const n of nodes){ if(n && typeof n==='object'){ n.parentElement=el; n.isConnected=true; el.children.push(n); } } },
+      insertBefore(n,ref){
+        n.parentElement=el; n.isConnected=true;
+        const idx=el.children.indexOf(ref);
+        if(idx>=0)el.children.splice(idx,0,n); else el.children.push(n);
+      },
+      remove(){
+        el.isConnected=false;
+        if(el.parentElement){
+          const i=el.parentElement.children.indexOf(el);
+          if(i>=0)el.parentElement.children.splice(i,1);
+        }
+      },
+      addEventListener(){}, removeEventListener(){},
+      getBoundingClientRect(){ return {left:0,top:0,right:700,bottom:40,width:700,height:40}; },
+      matches(){ return false; },
+      closest(){ return null; },
+      querySelector(){ return null; },
+      querySelectorAll(){ return []; },
+    };
+    return el;
+  };
+  const tid='01a22bbe-92bf-7ab2-a7cf-53ba83e7cca7';
+  const selectedRow=makeEl('div');
+  selectedRow.dataset.appActionSidebarThreadId=tid;
+  selectedRow.matches=sel=>sel.includes('data-app-action-sidebar-thread-selected');
+  const frame=makeEl('div');
+  frame.querySelector=sel=>sel.includes('data-app-action-sidebar-thread-selected')?selectedRow:null;
+  const page=makeEl('main');
+  const trailing=makeEl('div');
+  const toolbarRow=makeEl('div');
+  toolbarRow.append(trailing);
+  const composer=makeEl('div');
+  composer.closest=sel=>sel.includes('frame')?frame:sel.includes('active-page')?page:null;
+  composer.querySelector=sel=>sel==='[data-composer-trailing-controls]'?trailing:null;
+  const de=makeEl('html');
+  const win={
+    location:{origin:'app://-',pathname:'/',search:'',hash:''},
+    innerWidth:1280, innerHeight:800,
+    addEventListener(type,fn){ (listeners.get(type)||listeners.set(type,[]).get(type)).push(fn); },
+    removeEventListener(){},
+  };
+  const doc={
+    hidden:false,
+    createElement:tag=>makeEl(tag),
+    querySelector:sel=>sel.includes('data-app-action-sidebar-thread-selected')?selectedRow:null,
+  };
+  const ctx=vm.createContext({
+    win, doc, de, location:win.location,
+    config:{enabled:true,contextVial:true,accent:'follow',darkPalette:'obsidian',lightPreset:'crystal'},
+    disposed:false,
+    editorSel:'.ProseMirror',
+    listen:(t,ev,fn)=>{ if(t===win)(listeners.get(ev)||listeners.set(ev,[]).get(ev)).push(fn); },
+    setAttr:(el,k,v)=>{ if(v==null)el.removeAttribute(k); else el.setAttribute(k,v); },
+    text:(_zh,en)=>en,
+    mode:()=>'dark', palette:()=>'obsidian', motion:()=>'smooth',
+    sendHost:p=>{ hostCalls.push(p); return true; },
+    vialCore:{},
+    performance:{now:()=>fakeNow},
+    CSS:{escape:s=>s},
+    MutationObserver:class { observe(){} disconnect(){} },
+    ResizeObserver:class { observe(){} disconnect(){} },
+    requestAnimationFrame:()=>1, cancelAnimationFrame:()=>{},
+    setTimeout, clearTimeout,
+  });
+  vm.runInContext(src,ctx);
+  const vial=vm.runInContext('mountContextVial()',ctx);
+  vial.update({box:composer,usage:20,streaming:true});
+  const bar=toolbarRow.children[0];
+  assert.equal(bar.className,'cp-pulse-bar');
+  const [chipQuota,chipTps,chipCache,chipCtx]=bar.children;
+
+  // Reject cross-origin and unrelated thread messages
+  const emit=msg=>{ for(const fn of listeners.get('message')||[]) fn(msg); };
+  emit({source:win,origin:'https://evil.example',data:{type:'mcp-notification',method:'thread/tokenUsage/updated',params:{threadId:tid,turnId:'t1',tokenUsage:{last:{inputTokens:1000,cachedInputTokens:900,outputTokens:50,totalTokens:1050},total:{inputTokens:1000,cachedInputTokens:900,outputTokens:50,totalTokens:1050}}}}});
+  assert.equal(chipCache.hidden,true);
+  emit({source:win,origin:'app://-',data:{type:'mcp-notification',method:'thread/tokenUsage/updated',params:{threadId:'other-thread',turnId:'t1',tokenUsage:{last:{inputTokens:1000,cachedInputTokens:900,outputTokens:50,totalTokens:1050},total:{inputTokens:1000,cachedInputTokens:900,outputTokens:50,totalTokens:1050}}}}});
+  assert.equal(chipCache.hidden,true);
+
+  // Accept matching thread updates and compute live cache + interval TPS
+  emit({source:win,origin:'app://-',data:{type:'mcp-notification',method:'thread/tokenUsage/updated',params:{threadId:tid,turnId:'t1',tokenUsage:{last:{inputTokens:10000,cachedInputTokens:8000,outputTokens:100,totalTokens:10100},total:{inputTokens:20000,cachedInputTokens:15000,outputTokens:100,totalTokens:20100}}}}});
+  assert.equal(chipCache.hidden,false);
+  assert.equal(chipCache.children[1].textContent,'80.0%');
+  assert.match(chipCache.title,/8,000 \/ 10,000 tok/);
+  assert.match(chipCache.title,/15,000 \/ 20,000 tok/);
+  assert.equal(chipTps.hidden,true);
+
+  fakeNow=2000;
+  emit({source:win,origin:'app://-',data:{type:'mcp-notification',method:'thread/tokenUsage/updated',params:{threadId:tid,turnId:'t1',tokenUsage:{last:{inputTokens:10000,cachedInputTokens:8000,outputTokens:150,totalTokens:10150},total:{inputTokens:20000,cachedInputTokens:15000,outputTokens:150,totalTokens:20150}}}}});
+  assert.equal(chipTps.hidden,false);
+  assert.equal(chipTps.children[0].textContent,'50.0');
+
+  // New turn preserves session total cache while resetting request cache and TPS
+  emit({source:win,origin:'app://-',data:{type:'mcp-notification',method:'turn/started',params:{threadId:tid,turnId:'t2'}}});
+  assert.equal(chipTps.hidden,true);
+  assert.equal(chipCache.children[1].textContent,'75.0%');
+  assert.equal(chipCtx.children[2].textContent,'20%');
+  assert.equal(chipQuota.hidden,true);
+  assert.ok(hostCalls.some(c=>c.type==='requestTelemetry' && c.threadId===tid));
+
+  // Inline quota chip automatically prioritizes whichever window (5h vs weekly) is tighter
+  const futureReset=Date.now()+7200_000;
+  vial.setTelemetry({
+    rateLimits:{
+      planType:'plus',
+      primary:{remainingPercent:55,usedPercent:45,windowMinutes:300,resetsAt:futureReset},
+      secondary:{remainingPercent:24,usedPercent:76,windowMinutes:10080,resetsAt:futureReset+86400_000},
+    },
+  });
+  assert.equal(chipQuota.hidden,false);
+  assert.equal(chipQuota.children[0].textContent,'Wk');
+  assert.equal(chipQuota.children[1].textContent,'24%');
+  assert.equal(chipQuota.dataset.warn,'1');
+  assert.match(chipQuota.title,/5h: 55%.*Weekly: 24%/);
+
+  vial.setTelemetry({
+    rateLimits:{
+      planType:'plus',
+      primary:{remainingPercent:12,usedPercent:88,windowMinutes:300,resetsAt:futureReset},
+      secondary:{remainingPercent:40,usedPercent:60,windowMinutes:10080,resetsAt:futureReset+86400_000},
+    },
+  });
+  assert.equal(chipQuota.children[0].textContent,'5h');
+  assert.equal(chipQuota.children[1].textContent,'12%');
+  assert.equal(chipQuota.dataset.warn,'2');
+
+  // Critical threshold & hysteresis: 86% triggers critical + near band, 79% holds warn, 77% clears
+  vial.update({box:composer,usage:86,streaming:false});
+  assert.equal(bar.dataset.critical,'1');
+  assert.equal(chipCtx.dataset.warn,'1');
+  vial.update({box:composer,usage:79,streaming:false});
+  assert.equal(bar.dataset.critical,'0');
+  assert.equal(chipCtx.dataset.warn,'1');
+  vial.update({box:composer,usage:77,streaming:false});
+  assert.equal(chipCtx.dataset.warn,'0');
+
+  // Cache cliff detection: sharp drop in latest request cache hit rate sets data-warn="2"
+  emit({source:win,origin:'app://-',data:{type:'mcp-notification',method:'thread/tokenUsage/updated',params:{threadId:tid,turnId:'t2',tokenUsage:{last:{inputTokens:10000,cachedInputTokens:2000,outputTokens:100,totalTokens:10100},total:{inputTokens:30000,cachedInputTokens:17000,outputTokens:250,totalTokens:30250}}}}});
+  assert.equal(chipCache.children[1].textContent,'20.0%');
+  assert.equal(chipCache.dataset.warn,'2');
+
+  // On Home view, inline composer telemetry strip must unmount cleanly and restore on thread view
+  vial.update({box:composer,home:true,streaming:false});
+  assert.equal(toolbarRow.children.some(n=>n.className==='cp-pulse-bar'),false);
+  assert.equal(de.getAttribute('data-codex-prism-vial'),null);
+  vial.update({box:composer,home:false,streaming:false});
+  assert.equal(toolbarRow.children.some(n=>n.className==='cp-pulse-bar'),true);
+  assert.equal(de.getAttribute('data-codex-prism-vial'),'1');
+
+  vial.destroy();
+});
+
+test('home stats reader aggregates rollout deltas, billable tokens, cache and subagent metadata without leaking prompts', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-home-stats-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const codexDir = path.join(home, '.codex');
+  const sessDir = path.join(codexDir, 'sessions', '2026', '12', '15');
+  const archDir = path.join(codexDir, 'archived_sessions');
+  fs.mkdirSync(sessDir, { recursive: true });
+  fs.mkdirSync(archDir, { recursive: true });
+
+  const tidMain = '01a22bbe-92bf-7ab2-a7cf-53ba83e7cca7';
+  const tidSub = '01a277b4-7206-76c0-952d-d64d8e0120c8';
+  const rolloutMain = path.join(sessDir, `rollout-2026-12-15T10-00-00-${tidMain}.jsonl`);
+  const rolloutSub = path.join(archDir, `rollout-2026-12-15T11-00-00-${tidSub}.jsonl`);
+
+  fs.writeFileSync(rolloutMain, [
+    JSON.stringify({ timestamp: '2026-12-15T04:00:00.000Z', type: 'session_meta', payload: { cwd: '/tmp/my-project' } }),
+    JSON.stringify({ timestamp: '2026-12-15T04:00:01.000Z', type: 'turn_context', payload: { model: 'gpt-6.3-astra' } }),
+    JSON.stringify({ timestamp: '2026-12-15T04:00:02.000Z', type: 'response_item', payload: { type: 'message', role: 'user', content: 'PRIVATE_PROMPT_SECRET' } }),
+    JSON.stringify({ timestamp: '2026-12-15T04:00:05.000Z', type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 10000, cached_input_tokens: 8000, output_tokens: 500, total_tokens: 10500 } } } }),
+    // Duplicate snapshot should not double count
+    JSON.stringify({ timestamp: '2026-12-15T04:00:06.000Z', type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 10000, cached_input_tokens: 8000, output_tokens: 500, total_tokens: 10500 } } } }),
+    JSON.stringify({ timestamp: '2026-12-15T04:00:10.000Z', type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 15000, cached_input_tokens: 12000, output_tokens: 1000, total_tokens: 16000 } } } }),
+  ].join('\n'));
+
+  fs.writeFileSync(rolloutSub, [
+    JSON.stringify({ timestamp: '2026-12-15T05:00:00.000Z', type: 'session_meta', payload: { cwd: '/tmp/my-project', parent_thread_id: tidMain } }),
+    JSON.stringify({ timestamp: '2026-12-15T05:00:01.000Z', type: 'turn_context', payload: { model: 'gpt-6.2-sol' } }),
+    JSON.stringify({ timestamp: '2026-12-15T05:00:05.000Z', type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 4000, cached_input_tokens: 2000, output_tokens: 200, total_tokens: 4200 } } } }),
+  ].join('\n'));
+
+  const parsed = parseRolloutUsage(fs.readFileSync(rolloutMain, 'utf8'));
+  const day = Object.values(parsed.days)[0];
+  assert.equal(day.t, 16000);
+  assert.equal(day.i, 15000);
+  assert.equal(day.c, 12000);
+  assert.equal(day.o, 1000);
+  assert.equal(day.b, 4000); // (15000 - 12000) + 1000
+  assert.deepEqual(day.ms['gpt-6.3-astra'], [16000, 4000, 15000, 12000, 1000]);
+
+  const reader = createHomeStatsReader({ homeDir: home });
+  const snap = await reader.refresh({ force: true });
+  assert.equal(snap.records.length, 2);
+  assert.equal(snap.records.filter(r => r.archived).length, 1);
+  assert.equal(snap.records.filter(r => r.subagent).length, 1);
+  assert.equal(snap.records.every(r => r.project === 'my-project'), true);
+  assert.equal(JSON.stringify(snap).includes('PRIVATE_PROMPT_SECRET'), false);
+  assert.equal(JSON.stringify(snap).includes('/tmp/my-project'), false);
+  assert.equal(fs.existsSync(path.join(home, '.codex-prism', 'home-stats-cache.json')), true);
+});
+
+test('home studio mounts only on Home, switches Overview/Models/Quotas tabs and unmounts in thread view', () => {
+  const src = fs.readFileSync(new URL('../src/runtime/home-studio.js', import.meta.url), 'utf8');
+  const hostCalls = [];
+  const makeEl = (tag = 'div') => {
+    const attrs = new Map(), styleMap = new Map();
+    const el = {
+      tagName: tag.toUpperCase(), className: '', textContent: '', title: '', value: '', hidden: false, disabled: false, isConnected: true,
+      clientWidth: 700, offsetLeft: 20, offsetTop: 40, offsetHeight: 12,
+      children: [], parentElement: null, nextSibling: null,
+      get childElementCount() { return el.children.length; },
+      style: {
+        setProperty(k, v) { styleMap.set(k, String(v)); },
+        removeProperty(k) { styleMap.delete(k); },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      append(...nodes) {
+        for (const n of nodes) {
+          if (n && typeof n === 'object') {
+            n.parentElement = el; n.isConnected = true; el.children.push(n);
+          }
+        }
+      },
+      replaceChildren(...nodes) { el.children = []; el.append(...nodes); },
+      insertBefore(n, ref) {
+        n.parentElement = el; n.isConnected = true;
+        const idx = el.children.indexOf(ref);
+        if (idx >= 0) el.children.splice(idx, 0, n); else el.children.push(n);
+        n.nextSibling = ref || null;
+      },
+      remove() {
+        el.isConnected = false;
+        if (el.parentElement) {
+          const i = el.parentElement.children.indexOf(el);
+          if (i >= 0) el.parentElement.children.splice(i, 1);
+        }
+      },
+      addEventListener() {}, removeEventListener() {},
+      closest() { return null; },
+    };
+    return el;
+  };
+  const pageContainer = makeEl('div');
+  const composerRoot = makeEl('div');
+  pageContainer.append(composerRoot);
+  const composer = makeEl('div');
+  composer.closest = sel => sel === '[data-codex-composer-root]' ? composerRoot : null;
+  const de = makeEl('html');
+  de.lang = 'zh-CN';
+  const doc = {
+    createElement: tag => makeEl(tag),
+    createElementNS: (_ns, tag) => makeEl(tag),
+  };
+  const ctx = vm.createContext({
+    win: {}, doc, de,
+    config: { enabled: true, homeStudio: true, language: 'zh-CN', mascot: { enabled: true } },
+    disposed: false,
+    listen() {},
+    setAttr: (el, k, v) => { if (v == null) el.removeAttribute(k); else el.setAttribute(k, v); },
+    text: (zh, _en) => zh,
+    mode: () => 'dark', palette: () => 'obsidian',
+    sendHost: p => { hostCalls.push(p); return true; },
+    setTimeout, clearTimeout,
+  });
+  vm.runInContext(src, ctx);
+  const studio = vm.runInContext('mountHomeStudio()', ctx);
+  studio.update({ box: composer, home: true });
+  assert.equal(hostCalls.some(c => c.type === 'requestHomeStats'), true);
+  assert.equal(pageContainer.children[0].getAttribute('id'), 'codex-prism-home-studio-seat');
+  assert.equal(pageContainer.children[0].getAttribute('data-mascot-clear'), '1');
+
+  const today = new Date();
+  const fmtD = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const dayKey = fmtD(today);
+  const prevDay = new Date(today);
+  prevDay.setDate(prevDay.getDate() - 1);
+  const prevKey = fmtD(prevDay);
+  let rimSyncs = 0;
+  const studio2 = vm.runInContext('mountHomeStudio(() => { rimSyncs += 1; })', Object.assign(ctx, { rimSyncs: 0 }));
+  studio.destroy();
+  studio2.update({ box: composer, home: true });
+  assert.ok(ctx.rimSyncs >= 1, 'mounting home studio should notify Prism Rim');
+  assert.equal(pageContainer.children[0].children[0].getAttribute('data-codex-prism-prism-box'), '1');
+  assert.equal(pageContainer.children[0].children[0].getAttribute('data-codex-prism-prism-mirror'), '1');
+
+  studio2.setStats({
+    sig: 's1',
+    modelNames: { 'gpt-6.3-astra': 'GPT-6.3-Astra', 'gpt-6.2-sol': 'GPT-6.2-Sol' },
+    rateLimits: { planType: 'plus', primary: { remainingPercent: 84, windowMinutes: 300, resetsAt: Date.now() + 3600000 } },
+    records: [{
+      id: 'r1', archived: false, subagent: false, project: 'demo', model: 'gpt-6.3-astra', messages: 12, updatedMs: Date.now(),
+      days: {
+        [dayKey]: {
+          t: 160000, b: 32000, i: 150000, c: 128000, o: 10000, m: 12,
+          ms: { 'gpt-6.3-astra': [160000, 32000, 150000, 128000, 10000] },
+        },
+        [prevKey]: {
+          t: 16000, b: 4000, i: 15000, c: 12000, o: 1000, m: 2,
+          ms: { 'gpt-6.2-sol': [16000, 4000, 15000, 12000, 1000] },
+        },
+      },
+    }],
+  });
+
+  const walk = (node, fn) => {
+    fn(node);
+    for (const c of node.children || []) walk(c, fn);
+  };
+  const collectText = (node, out = []) => {
+    walk(node, (n) => { if (n.textContent) out.push(n.textContent); });
+    return out;
+  };
+  const seatEl = pageContainer.children[0];
+  const overviewText = collectText(seatEl).join(' ');
+  assert.match(overviewText, /176K/);
+  assert.match(overviewText, /GPT-6\.3-Astra/);
+
+  // Heatmap uses 181-day Sunday-aligned grid and linear peak-ratio 5 levels (10% of peak -> level 1, peak -> level 5)
+  const cells = [];
+  walk(seatEl, (n) => { if (n.className === 'cp-hs-cell') cells.push(n); });
+  assert.ok(cells.length >= 182 && cells.length <= 189, `expected 182..189 cells, got ${cells.length}`);
+  assert.equal(cells[cells.length - 1].getAttribute('data-level'), '5');
+  assert.equal(cells[cells.length - 2].getAttribute('data-level'), '1');
+
+  // Billable pill switch updates KPI label & billable token total (32K + 4K = 36K)
+  let billableBtn = null;
+  walk(seatEl, (n) => { if (n.getAttribute('data-metric-mode') === 'billable') billableBtn = n; });
+  assert.ok(billableBtn, 'billable pill button should exist');
+  billableBtn.onclick();
+  const billableText = collectText(seatEl).join(' ');
+  assert.match(billableText, /计费 Token/);
+  assert.match(billableText, /36K/);
+
+  // Expand two-column toggle mounts side quotas rail
+  let expBtn = null;
+  walk(seatEl, (n) => { if (n.getAttribute('data-cp-hs-expand') === '1') expBtn = n; });
+  assert.ok(expBtn, 'expand toggle button should exist');
+  expBtn.onclick();
+  assert.equal(seatEl.getAttribute('data-expanded'), '1');
+  let hasSide = false;
+  walk(seatEl, (n) => { if (n.className === 'cp-hs-side') hasSide = true; });
+  assert.equal(hasSide, true, 'expanded overview must render right Live Quotas rail');
+
+  // Models tab renders split (入 · 出 · 缓存) and supports in-place click-to-focus highlight
+  let modelsTab = null;
+  walk(seatEl, (n) => { if (n.getAttribute('data-tab') === 'models') modelsTab = n; });
+  modelsTab.onclick();
+  const modelsText = collectText(seatEl).join(' ');
+  assert.match(modelsText, /入/);
+  assert.match(modelsText, /出/);
+  assert.match(modelsText, /缓存/);
+  let modelWrap = null, firstModelRow = null;
+  walk(seatEl, (n) => {
+    if (n.className === 'cp-hs-models-wrap') modelWrap = n;
+    if (!firstModelRow && n.className === 'cp-hs-model-row') firstModelRow = n;
+  });
+  assert.ok(modelWrap && firstModelRow);
+  firstModelRow.onclick({ stopPropagation() {} });
+  assert.equal(modelWrap.getAttribute('data-has-focus'), '1');
+  assert.equal(firstModelRow.getAttribute('data-focus'), 'active');
+
+  // Quotas tab renders 5h window
+  let quotasTab = null;
+  walk(seatEl, (n) => { if (n.getAttribute('data-tab') === 'quotas') quotasTab = n; });
+  quotasTab.onclick();
+  assert.match(collectText(seatEl).join(' '), /84%/);
+
+  // Leaving home unmounts seat cleanly
+  studio2.update({ box: composer, home: false });
+  assert.equal(pageContainer.children.length, 1);
+  assert.equal(pageContainer.children[0], composerRoot);
+  studio2.destroy();
+});
+
+test('conversation scan keeps active home composer when Home Studio pushes it below a short viewport', () => {
+  const convSrc = fs.readFileSync(new URL('../src/runtime/conversation.js', import.meta.url), 'utf8');
+  assert.match(convSrc, /const visible = inViewport\.length \? inViewport : activeCandidates;/);
+  assert.match(convSrc, /el\.classList\.contains\('cp-home-panel'\)/);
+});
+
+test('home studio adapts height via CSS custom property and compact mode without scrolling host page or rebuilding DOM', () => {
+  const css = fs.readFileSync(new URL('../src/runtime/home-studio.css', import.meta.url), 'utf8');
+  assert.equal(/\[data-cp-hs-host="1"\][^}]*overflow-y\s*:\s*auto/.test(css), false, 'host page must not become a scrolling page');
+  assert.equal(/--hs-mono:\s*var\(--codex-prism-code-font,/.test(css), false, 'must not unconditionally use --codex-prism-code-font when it defaults to literal "default"');
+  assert.equal(/font:\s*[^;]*\binherit\b/.test(css), false, 'CSS font shorthand must never contain inherit keyword');
+  assert.match(css, /\[data-cp-hs-layout="1"\][\s\S]*overflow:\s*hidden !important;/);
+  assert.match(css, /#codex-prism-home-studio-seat[\s\S]*flex:\s*0 1 auto;[\s\S]*min-height:\s*0;[\s\S]*max-height:\s*var\(--hs-max-h,\s*none\);/);
+  assert.match(css, /\.cp-hs-body[\s\S]*overflow-y:\s*auto;/);
+
+  const src = fs.readFileSync(new URL('../src/runtime/home-studio.js', import.meta.url), 'utf8');
+  const resizeListeners = [];
+  const makeEl = (tag = 'div', height = 0) => {
+    const attrs = new Map(), styleMap = new Map();
+    const el = {
+      tagName: tag.toUpperCase(), className: '', textContent: '', title: '', value: '', hidden: false, disabled: false, isConnected: true,
+      children: [], parentElement: null, nextSibling: null,
+      get childElementCount() { return el.children.length; },
+      getBoundingClientRect: () => ({ width: 700, height, top: 0, bottom: height }),
+      style: {
+        setProperty(k, v) { styleMap.set(k, String(v)); },
+        getPropertyValue(k) { return styleMap.get(k) || ''; },
+        removeProperty(k) { styleMap.delete(k); },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      append(...nodes) {
+        for (const n of nodes) {
+          if (n && typeof n === 'object') { n.parentElement = el; n.isConnected = true; el.children.push(n); }
+        }
+      },
+      replaceChildren(...nodes) { el.children = []; el.append(...nodes); },
+      insertBefore(n, ref) {
+        n.parentElement = el; n.isConnected = true;
+        const idx = el.children.indexOf(ref);
+        if (idx >= 0) el.children.splice(idx, 0, n); else el.children.push(n);
+        n.nextSibling = ref || null;
+      },
+      remove() {
+        el.isConnected = false;
+        if (el.parentElement) {
+          const i = el.parentElement.children.indexOf(el);
+          if (i >= 0) el.parentElement.children.splice(i, 1);
+        }
+      },
+      addEventListener() {}, removeEventListener() {},
+      closest() { return null; },
+    };
+    return el;
+  };
+
+  let paneHeight = 900;
+  const pane = makeEl('main', paneHeight);
+  pane.getBoundingClientRect = () => ({ width: 800, height: paneHeight, top: 0, bottom: paneHeight });
+  const greeting = makeEl('div', 120);
+  greeting.textContent = 'Hello';
+  const composerRoot = makeEl('div', 140);
+  composerRoot.textContent = 'Composer';
+  pane.append(greeting, composerRoot);
+  const composer = makeEl('div', 140);
+  composer.closest = (sel) => sel === '[data-codex-composer-root]' ? composerRoot : sel.includes('main') ? pane : null;
+
+  const de = makeEl('html');
+  de.lang = 'zh-CN';
+  const doc = { createElement: (t) => makeEl(t), createElementNS: (_ns, t) => makeEl(t) };
+  const win = { innerHeight: 946 };
+  const ctx = vm.createContext({
+    win, doc, de,
+    config: { enabled: true, homeStudio: true, language: 'zh-CN', mascot: { enabled: true } },
+    disposed: false,
+    listen(_t, ev, fn) { if (ev === 'resize') resizeListeners.push(fn); },
+    setAttr: (el, k, v) => { if (v == null) el.removeAttribute(k); else el.setAttribute(k, v); },
+    text: (zh) => zh,
+    mode: () => 'dark', palette: () => 'obsidian',
+    sendHost: () => true,
+    setTimeout, clearTimeout,
+  });
+  vm.runInContext(src, ctx);
+  const studio = vm.runInContext('mountHomeStudio()', ctx);
+  studio.update({ box: composer, home: true });
+
+  const seatEl = pane.children[1];
+  const bodyEl = seatEl.children[0].children[0];
+  let rebuilds = 0;
+  const origReplace = bodyEl.replaceChildren.bind(bodyEl);
+  bodyEl.replaceChildren = (...args) => { rebuilds += 1; return origReplace(...args); };
+
+  // Tall window: normal spacing, generous --hs-max-h
+  assert.equal(seatEl.getAttribute('data-compact'), null);
+  assert.ok(parseInt(seatEl.style.getPropertyValue('--hs-max-h'), 10) >= 500);
+
+  // Shrink window to 560px: enters compact mode, shrinks --hs-max-h cleanly, ZERO DOM rebuilds!
+  paneHeight = 560;
+  win.innerHeight = 606;
+  for (const fn of resizeListeners) fn();
+  assert.equal(seatEl.getAttribute('data-compact'), '1');
+  const shrunkMaxH = parseInt(seatEl.style.getPropertyValue('--hs-max-h'), 10);
+  assert.ok(shrunkMaxH >= 132 && shrunkMaxH <= 270, `expected shrunk --hs-max-h in 132..270, got ${shrunkMaxH}`);
+  assert.equal(rebuilds, 0, 'resizing window must never rebuild Home Studio DOM');
+  studio.destroy();
+
+  // Codex home-composer-layout + ComposerRegion mode mounts seat between Greeting and ComposerRegion
+  const layout = makeEl('div', 820);
+  let layoutH = 820;
+  layout.getBoundingClientRect = () => ({ width: 900, height: layoutH, top: 46, bottom: 46 + layoutH });
+  const contentsWrap = makeEl('div', 0);
+  const greetingRegion = makeEl('div', 0);
+  const composerRegion = makeEl('div', 150);
+  contentsWrap.append(greetingRegion, composerRegion);
+  layout.append(contentsWrap);
+  const homeComposer = makeEl('div', 140);
+  homeComposer.closest = (sel) => {
+    if (sel.includes('group/home-composer-layout')) return layout;
+    if (sel.includes('ComposerRegion-')) return composerRegion;
+    if (sel === '[data-codex-composer-root]') return composerRoot;
+    return null;
+  };
+  const studioLayout = vm.runInContext('mountHomeStudio()', ctx);
+  studioLayout.update({ box: homeComposer, home: true });
+  assert.equal(layout.getAttribute('data-cp-hs-layout'), '1');
+  assert.equal(contentsWrap.children[1].getAttribute('id'), 'codex-prism-home-studio-seat');
+  assert.equal(contentsWrap.children[2], composerRegion);
+  assert.equal(contentsWrap.children[1].getAttribute('data-compact'), null);
+  layoutH = 540;
+  for (const fn of resizeListeners) fn();
+  assert.equal(contentsWrap.children[1].getAttribute('data-compact'), '1');
+  studioLayout.update({ box: homeComposer, home: false });
+  assert.equal(layout.getAttribute('data-cp-hs-layout'), null);
+  studioLayout.destroy();
+});
+
+test('scroll settle waits for two steady frames and reading clock ignores idle sidebar pointer sweeps',()=>{
+  const src=fs.readFileSync(new URL('../src/runtime/scheduling.js',import.meta.url),'utf8');
+  let now=1000, tid=0, fid=0, doneCount=0;
+  const timers=new Map(), frames=new Map(), listeners=new Map();
+  const ctx=vm.createContext({
+    performance:{now:()=>now},
+    setTimeout:(fn,ms)=>{ const id=++tid; timers.set(id,{fn,at:now+ms}); return id; },
+    clearTimeout:(id)=>{ timers.delete(id); },
+    requestAnimationFrame:(fn)=>{ const id=++fid; frames.set(id,fn); return id; },
+    cancelAnimationFrame:(id)=>{ frames.delete(id); },
+    config:{enabled:true,onDemand:true,smartVideo:false,wallpaper:{enabled:false}},
+    doc:{hidden:false}, win:{}, disposed:false,
+    listen:(t,type,fn)=>{ const k=type; (listeners.get(k)||listeners.set(k,[]).get(k)).push(fn); },
+  });
+  vm.runInContext(src,ctx);
+  const settle=vm.runInContext('createScrollSettle',ctx)(()=>{ doneCount++; });
+  settle.extend();
+  assert.equal(doneCount,0);
+  now+=260;
+  for(const [id,t] of [...timers]) if(t.at<=now){ timers.delete(id); t.fn(); }
+  assert.equal(doneCount,0);
+  // First frame sets prior; slow gap (>50ms) waits for another; steady gap (<50ms) settles.
+  now+=16; for(const [id,fn] of [...frames]){ frames.delete(id); fn(now); }
+  assert.equal(doneCount,0);
+  now+=70; for(const [id,fn] of [...frames]){ frames.delete(id); fn(now); }
+  assert.equal(doneCount,0);
+  now+=16; for(const [id,fn] of [...frames]){ frames.delete(id); fn(now); }
+  assert.equal(doneCount,1);
+
+  const states=[];
+  let held=false;
+  const clock=vm.runInContext('mountReadingClock',ctx)(v=>states.push(v),()=>held);
+  clock.apply();
+  now+=5000;
+  for(const [id,t] of [...timers]) if(t.at<=now){ timers.delete(id); t.fn(); }
+  assert.deepEqual(states,[true]);
+  // Sidebar pointermove while reading must not wake reading clock.
+  const move=listeners.get('pointermove')[0];
+  move({target:{closest:sel=>sel.includes('sidebar-navigation-root')?{}:null}});
+  assert.deepEqual(states,[true]);
+  // Non-sidebar pointermove wakes reading clock unless scroll-held.
+  held=true;
+  move({target:{closest:()=>null}});
+  assert.deepEqual(states,[true]);
+  held=false;
+  move({target:{closest:()=>null}});
+  assert.deepEqual(states,[true,false]);
+  clock.stop();
+});
+
+test('Star Tavern atlas, WebGL2 guard and 2D fallback panel toggle slots and dispose cleanly with zero rAF leaks', () => {
+  const atlasSrc = fs.readFileSync(new URL('../src/runtime/optics/tavern-atlas.js', import.meta.url), 'utf8');
+  const stageSrc = fs.readFileSync(new URL('../src/runtime/optics/tavern-stage.js', import.meta.url), 'utf8');
+  const panelSrc = fs.readFileSync(new URL('../src/runtime/tavern-panel.js', import.meta.url), 'utf8');
+
+  let fid = 0;
+  const rafs = new Map();
+  const makeNode = (tag) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    const classes = new Set();
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      className: '',
+      textContent: '',
+      hidden: false,
+      width: 0,
+      height: 0,
+      children: [],
+      parentNode: null,
+      dataset: {},
+      style: {
+        props: Object.create(null),
+        setProperty(k, v) { this.props[k] = String(v); },
+      },
+      classList: {
+        toggle(c, on) { if (on) classes.add(c); else classes.delete(c); },
+        contains(c) { return classes.has(c); },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      append(...items) {
+        for (const it of items) {
+          if (!it) continue;
+          it.parentNode = node;
+          node.children.push(it);
+        }
+      },
+      replaceChildren(...items) {
+        node.children.length = 0;
+        node.append(...items);
+      },
+      addEventListener(ev, fn) { (listeners.get(ev) || listeners.set(ev, []).get(ev)).push(fn); },
+      removeEventListener(ev, fn) {
+        const list = listeners.get(ev);
+        if (!list) return;
+        const i = list.indexOf(fn);
+        if (i >= 0) list.splice(i, 1);
+      },
+      dispatch(ev, payload = {}) {
+        for (const fn of (listeners.get(ev) || [])) fn(payload);
+      },
+      getContext(type) {
+        if (type === '2d') {
+          return {
+            fillStyle: '', globalAlpha: 1, imageSmoothingEnabled: true,
+            setTransform() {}, clearRect() {}, fillRect() {}, beginPath() {},
+            moveTo() {}, lineTo() {}, closePath() {}, fill() {}, save() {}, restore() {},
+          };
+        }
+        return null;
+      },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 360 }),
+    };
+    return node;
+  };
+  const win = {
+    devicePixelRatio: 1,
+    requestAnimationFrame(fn) { const id = ++fid; rafs.set(id, fn); return id; },
+    cancelAnimationFrame(id) { rafs.delete(id); },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const doc = {
+    hidden: false,
+    documentElement: makeNode('html'),
+    createElement: makeNode,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const ctx = vm.createContext({
+    window: win, document: doc, performance: { now: () => 1000 },
+    Float32Array, Uint16Array, Math, Date, Number, Object, Array, Set, Map,
+    setTimeout, clearTimeout,
+  });
+  vm.runInContext(atlasSrc + '\n' + stageSrc + '\n' + panelSrc, ctx);
+  const atlas = vm.runInContext('starTavernAtlas', ctx);
+  const glEng = vm.runInContext('starTavernWebGL', ctx);
+  const panelApi = vm.runInContext('starTavernPanel', ctx);
+
+  assert.equal(atlas.version, 1);
+  assert.ok(atlas.wallDataUrl.startsWith('data:image/webp;base64,'));
+  assert.ok(atlas.propsDataUrl.startsWith('data:image/webp;base64,'));
+  assert.equal(Object.keys(atlas.rects).length, 16);
+  assert.equal(glEng.STAGE_W, 640);
+  assert.equal(glEng.STAGE_H, 360);
+  assert.equal(glEng.SLOT_WORLD_POS.length, 5);
+  assert.equal(glEng.isSupported(makeNode('canvas')), false);
+
+  const roster = { c: 1, k: 0, d: 0, w: 0, m: 0 };
+  const toggled = [];
+  const presets = [];
+  const stage = panelApi.createTavernStage({
+    doc, win, text: (zh) => zh,
+    isLight: () => false, isReduced: () => false,
+    getRoster: () => ({ ...roster }),
+    onToggleSlot(kind, key) {
+      toggled.push([kind, key]);
+      roster[key] = roster[key] ? 0 : 1;
+    },
+    onPreset(pid) {
+      presets.push(pid);
+      if (pid === 'quad-minis') Object.assign(roster, { c: 1, k: 1, d: 1, w: 1, m: 1 });
+    },
+  });
+
+  assert.equal(stage.getStats().backend, '2d');
+  assert.equal(stage.getStats().hasRaf, true);
+  assert.equal(rafs.size, 1);
+
+  const slotsContainer = stage.el.children[3];
+  assert.equal(slotsContainer.children.length, 5);
+  assert.equal(slotsContainer.children[0].dataset.active, '1');
+  assert.equal(slotsContainer.children[1].dataset.active, '0');
+
+  // Clicking the Cat slot toggles it ON and updates active state immediately
+  slotsContainer.children[1].dispatch('click');
+  assert.deepEqual(toggled, [['cat', 'k']]);
+  assert.equal(slotsContainer.children[1].dataset.active, '1');
+
+  // Clicking the All + Minis preset enables all 5 slots
+  const presetBar = stage.el.children[4];
+  assert.equal(presetBar.children.length, 4);
+  presetBar.children[2].dispatch('click');
+  assert.deepEqual(presets, ['quad-minis']);
+  for (const btn of slotsContainer.children) assert.equal(btn.dataset.active, '1');
+
+  // Dispose must stop all rAF loops cleanly
+  stage.dispose();
+  assert.equal(stage.getStats().disposed, true);
+  assert.equal(stage.getStats().hasRaf, false);
+  assert.equal(rafs.size, 0);
+});
+
+test('18-entry interaction codex UI renders 4 pet cards, masks secret entry until discovered, and filters by pet', () => {
+  const bondSrc = fs.readFileSync(new URL('../src/runtime/optics/bond.js', import.meta.url), 'utf8');
+  const viewsSrc = fs.readFileSync(new URL('../src/runtime/dock-views.js', import.meta.url), 'utf8');
+
+  const makeEl = (tag, cls, ...kids) => {
+    const attrs = new Map();
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      className: cls || '',
+      children: [],
+      textContent: '',
+      dataset: {},
+      style: {},
+      parentNode: null,
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      append(...items) {
+        for (const it of items) {
+          if (it == null || it === false) continue;
+          if (typeof it === 'string' || typeof it === 'number') {
+            node.textContent += String(it);
+          } else {
+            it.parentNode = node;
+            node.children.push(it);
+          }
+        }
+      },
+      replaceWith(next) {
+        if (!node.parentNode) return;
+        const i = node.parentNode.children.indexOf(node);
+        if (i >= 0) {
+          next.parentNode = node.parentNode;
+          node.parentNode.children[i] = next;
+        }
+      },
+    };
+    node.append(...kids);
+    return node;
+  };
+  const findAll = (root, pred, out = []) => {
+    if (!root || typeof root !== 'object') return out;
+    if (pred(root)) out.push(root);
+    for (const c of (root.children || [])) findAll(c, pred, out);
+    return out;
+  };
+
+  let snap = {
+    v: 1,
+    pets: { clawd: { xp: 45 }, cat: { xp: 10 }, dragon: { xp: 0 }, whale: { xp: 360 } },
+    codex: { poke: { n: 3, p: ['clawd', 'cat'] } },
+  };
+  const ctx = vm.createContext({
+    doc: { createElement: (t) => makeEl(t) },
+    win: {},
+    setAttr: (n, k, v) => { if (v != null) n.setAttribute(k, v); },
+    text: (zh) => zh,
+    mascot: { bond: () => snap },
+    config: { mascot: { species: 'cat', group: 'solo', customTeam: false, lineup: [] } },
+    navigator: { platform: 'MacIntel', userAgent: '' },
+    window: {}, document: {}, Object, Array, Set, Map, Number, Math, String, Boolean,
+  });
+  vm.runInContext(bondSrc + '\n' + viewsSrc, ctx);
+
+  const host = makeEl('div', 'host');
+  const ui = { codexExpanded: false, codexPet: null };
+  host.append(vm.runInContext('bondPanel', ctx)(ui));
+
+  // Compact view: 4 pet cards + 18 compact chips with secret chroma_cat masked as ???
+  const petCards = findAll(host, n => Boolean(n.dataset?.codexPet));
+  assert.equal(petCards.length, 4);
+  const whaleLv = findAll(petCards[3], n => n.className === 'bond-pet-lv')[0];
+  assert.equal(whaleLv.textContent, 'Lv.5');
+  const secretCompact = findAll(host, n => n.dataset?.codexEntry === 'chroma_cat')[0];
+  assert.equal(secretCompact.textContent, '???');
+
+  // Clicking expand shows all 3 categories and 18 entries
+  const expandBtn = findAll(host, n => n.dataset?.codexToggle === '1')[0];
+  expandBtn.onclick();
+  assert.equal(ui.codexExpanded, true);
+  assert.equal(findAll(host, n => Boolean(n.dataset?.codexCat)).length, 3);
+  assert.equal(findAll(host, n => Boolean(n.dataset?.codexEntry)).length, 18);
+
+  // Clicking Clawd pet card filters out cat-only chroma_cat (17 entries)
+  const clawdCard = findAll(host, n => n.dataset?.codexPet === 'clawd')[0];
+  clawdCard.onclick();
+  assert.equal(ui.codexPet, 'clawd');
+  assert.equal(findAll(host, n => Boolean(n.dataset?.codexEntry)).length, 17);
+
+  // Discovering chroma_cat on cat reveals its title when viewing cat
+  snap = { ...snap, codex: { ...snap.codex, chroma_cat: { n: 1, p: ['cat'] } } };
+  const catCard = findAll(host, n => n.dataset?.codexPet === 'cat')[0];
+  catCard.onclick();
+  const revealed = findAll(host, n => n.dataset?.codexEntry === 'chroma_cat')[0];
+  assert.equal(revealed.dataset.discovered, '1');
+  const titleEl = findAll(revealed, n => n.className === 'bond-entry-title')[0];
+  assert.equal(titleEl.textContent, '七彩星虹猫');
+});
+
+test('mascot hop transition rules and compiled bundle include all four physics states and Star Tavern stage', () => {
+  const css = fs.readFileSync(new URL('../src/runtime/theme-styles.css', import.meta.url), 'utf8');
+  for (const state of ['dive-out', 'pop-in', 'hop-up', 'gravity-land']) {
+    assert.ok(css.includes(`data-cp-hop="${state}"`), `missing hop CSS state: ${state}`);
+  }
+  const bundle = compileRuntimeBundle(createDefaultConfig());
+  assert.ok(bundle.script.includes('starTavernAtlas'));
+  assert.ok(bundle.script.includes('starTavernWebGL'));
+  assert.ok(bundle.script.includes('starTavernPanel'));
+  assert.ok(bundle.script.includes('triggerHop'));
+  assert.ok(bundle.script.includes('rippleWorker'));
+  assert.ok(bundle.script.includes('mountBatteryGuard'));
+  assert.ok(bundle.script.includes('mountSidebarMotion'));
+});
+
+test('beta.5 dual-layer Prism/Aura bubbles, Live Optical Specimen, and Ultra/Focus/Eco scene presets', () => {
+  const css = fs.readFileSync(new URL('../src/runtime/theme-styles.css', import.meta.url), 'utf8');
+  assert.ok(css.includes('--cp-va-prism-hrim'));
+  assert.ok(css.includes('--cp-va-aura-fill'));
+  assert.ok(css.includes('mask:linear-gradient(#000 0 0) content-box exclude'));
+
+  const viewsSrc = fs.readFileSync(new URL('../src/runtime/dock-views.js', import.meta.url), 'utf8');
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      className: '',
+      children: [],
+      textContent: '',
+      dataset: {},
+      style: { props: Object.create(null), setProperty(k, v) { this.props[k] = String(v); } },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      append(...items) {
+        for (const it of items) {
+          if (it == null || it === false) continue;
+          if (typeof it === 'string' || typeof it === 'number') node.textContent += String(it);
+          else node.children.push(it);
+        }
+      },
+    };
+    return node;
+  };
+  const findAll = (root, pred, out = []) => {
+    if (!root || typeof root !== 'object') return out;
+    if (pred(root)) out.push(root);
+    for (const c of (root.children || [])) findAll(c, pred, out);
+    return out;
+  };
+  const patches = [];
+  const toasts = [];
+  const cfg = createDefaultConfig();
+  const ctx = vm.createContext({
+    doc: { createElement: makeEl },
+    win: {},
+    setAttr: (n, k, v) => { if (v != null) n.setAttribute(k, v); },
+    text: (zh) => zh,
+    mode: () => 'dark',
+    palette: () => 'obsidian',
+    colors: { colors: null },
+    config: cfg,
+    patchConfig: (p) => patches.push(p),
+    batteryGuard: { isSaving: () => false },
+    navigator: { platform: 'MacIntel', userAgent: '' },
+    window: {}, document: {}, Object, Array, Set, Map, Number, Math, String, Boolean,
+  });
+  vm.runInContext(viewsSrc, ctx);
+  const cardNode = vm.runInContext('opticalSpecimenCard', ctx)({ toast: (m) => toasts.push(m) });
+  const spec = findAll(cardNode, n => n.dataset?.specimen === '1')[0];
+  assert.ok(spec);
+  assert.equal(spec.dataset.skin, 'obsidian');
+  assert.equal(spec.style.props['--spec-radius'], '5px');
+  const presetBtns = findAll(cardNode, n => Boolean(n.dataset?.scenePreset));
+  assert.equal(presetBtns.length, 3);
+  presetBtns[2].onclick(); // Eco preset
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0].performanceMode, true);
+  assert.equal(patches[0].motionLevel, 'off');
+  assert.equal(toasts.length, 1);
+});
+
+test('battery power guard transiently enables saving on discharge and restores on charge without touching config', async () => {
+  const src = fs.readFileSync(new URL('../src/runtime/battery-guard.js', import.meta.url), 'utf8');
+  assert.equal(createDefaultConfig().batterySaver, false);
+  assert.equal(normalizeConfig({ batterySaver: true }).batterySaver, true);
+
+  const attrs = new Map();
+  const root = {
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    removeAttribute(k) { attrs.delete(k); },
+  };
+  let listener = null;
+  const fakeBattery = {
+    charging: false,
+    addEventListener(ev, fn) { if (ev === 'chargingchange') listener = fn; },
+    removeEventListener(ev, fn) { if (ev === 'chargingchange' && listener === fn) listener = null; },
+  };
+  const changes = [];
+  const ctx = vm.createContext({
+    Promise, Object, Boolean,
+    doc: { documentElement: root },
+    win: { navigator: { getBattery: () => Promise.resolve(fakeBattery) } },
+  });
+  vm.runInContext(src, ctx);
+  const guard = vm.runInContext('mountBatteryGuard', ctx)({ onChange: (s) => changes.push(s) });
+
+  guard.setEnabled(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(guard.isSaving(), true);
+  assert.equal(attrs.get('data-codex-prism-battery-saving'), '1');
+  assert.deepEqual(changes, [true]);
+
+  // Plugging in charger restores automatically
+  fakeBattery.charging = true;
+  listener();
+  assert.equal(guard.isSaving(), false);
+  assert.equal(attrs.has('data-codex-prism-battery-saving'), false);
+  assert.deepEqual(changes, [true, false]);
+
+  guard.destroy();
+  assert.equal(listener, null);
+});
+
+test('sidebar FLIP motion animates Codex main pane on toggle click and ignores options buttons', async () => {
+  const src = fs.readFileSync(new URL('../src/runtime/sidebar-motion.js', import.meta.url), 'utf8');
+  let mainLeft = 290;
+  const animCalls = [];
+  const rowAttrs = new Map();
+  const row = {
+    isConnected: true,
+    setAttribute(k, v) { rowAttrs.set(k, String(v)); },
+    removeAttribute(k) { rowAttrs.delete(k); },
+  };
+  const main = {
+    isConnected: true,
+    getBoundingClientRect: () => ({ left: mainLeft, width: 1200 }),
+    querySelector: () => null,
+    animate(frames, opts) {
+      animCalls.push({ frames, opts });
+      return { cancel() {}, finished: Promise.resolve() };
+    },
+  };
+  const winListeners = new Map();
+  const doc = {
+    hidden: false,
+    documentElement: { getAttribute: () => null },
+    querySelector(sel) {
+      if (sel === '[data-app-shell-workspace-row]') return row;
+      if (sel === '[data-app-shell-main-pane]') return main;
+      return null;
+    },
+  };
+  const win = {
+    addEventListener(ev, fn) { winListeners.set(ev, fn); },
+    removeEventListener(ev) { winListeners.delete(ev); },
+  };
+  const ctx = vm.createContext({ doc, win, Set, Promise, Math, String, Object });
+  vm.runInContext(src, ctx);
+  const ctl = vm.runInContext('mountSidebarMotion', ctx)({ doc, win, getMotion: () => 'smooth', isPerf: () => false });
+
+  // Clicking sidebar options button must NOT trigger FLIP
+  const optBtn = {
+    closest: (s) => (s === 'button' ? optBtn : null),
+    getAttribute: (k) => (k === 'aria-label' ? '项目侧边栏选项' : ''),
+  };
+  winListeners.get('click')({ target: optBtn, button: 0, defaultPrevented: false });
+  await Promise.resolve(); await Promise.resolve();
+  assert.equal(animCalls.length, 0);
+
+  // Clicking real hide-sidebar toggle button triggers FLIP animation across delta
+  const toggleBtn = {
+    closest: (s) => (s === 'button' ? toggleBtn : null),
+    getAttribute: (k) => (k === 'aria-label' ? '隐藏侧边栏' : ''),
+  };
+  winListeners.get('click')({ target: toggleBtn, button: 0, defaultPrevented: false });
+  mainLeft = 0; // React collapses sidebar before microtask flush
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(animCalls.length, 1);
+  assert.equal(animCalls[0].frames[0].translate, '290px 0');
+  assert.equal(animCalls[0].opts.duration, 250);
+
+  ctl.destroy();
+  assert.equal(winListeners.size, 0);
+});
+
+test('rippleWorker gracefully reports unsupported and disposes with zero active workers in Node', async () => {
+  const src = fs.readFileSync(new URL('../src/runtime/optics/ripple-worker.js', import.meta.url), 'utf8');
+  const ctx = vm.createContext({ window: {}, document: {}, Math, Object, Set, Number, Date, Promise, setTimeout, clearTimeout });
+  vm.runInContext(src, ctx);
+  const rw = vm.runInContext('rippleWorker', ctx);
+  const probe = await rw.probeWorkerWebGL2();
+  assert.equal(probe.ok, false);
+  assert.equal(probe.reason, 'unsupported');
+  assert.equal(rw.getActiveWorkerCount(), 0);
+  rw.disposeAll();
+});
+
+test('Home atmosphere enables full-height horizon glow, darkAura/neon options, skimmer/tide/calm hooks, and clean Home Studio header order', () => {
+  assert.equal(createDefaultConfig().darkAura, 'balanced');
+  assert.equal(createDefaultConfig().darkAuraStyle, 'prism');
+  assert.equal(normalizeConfig({ darkAura: 'vivid', darkAuraStyle: 'neon' }).darkAura, 'vivid');
+  assert.equal(normalizeConfig({ darkAura: 'vivid', darkAuraStyle: 'neon' }).darkAuraStyle, 'neon');
+  assert.equal(normalizeConfig({ darkAura: 'invalid', darkAuraStyle: 'bad' }).darkAura, 'balanced');
+
+  const themeCss = fs.readFileSync(new URL('../src/runtime/theme-styles.css', import.meta.url), 'utf8');
+  assert.ok(themeCss.includes('.cp-atmosphere[data-home="1"] .cp-horizon'));
+  assert.ok(themeCss.includes('height:100%'));
+
+  const convSrc = fs.readFileSync(new URL('../src/runtime/conversation.js', import.meta.url), 'utf8');
+  for (const sym of ['waves.skimmer', 'triggerTideSwell', 'triggerLiftoffBurst', 'updateCalmZones', 'setCalmZones']) {
+    assert.ok(convSrc.includes(sym), `missing Home atmosphere hook: ${sym}`);
+  }
+
+  const hsCss = fs.readFileSync(new URL('../src/runtime/home-studio.css', import.meta.url), 'utf8');
+  assert.ok(hsCss.includes('.cp-hs-exp-btn { order: 2; margin-left: auto; }'));
 });

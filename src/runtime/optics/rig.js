@@ -1277,7 +1277,7 @@ const mascotRig = (function (G) {
     let tickIdx = 0;
     let disposed = false;
     // Unlike parking, idle rest retains the last rendered frame and backing stores.
-    let parked = false, resting = false, restTimer = 0;
+    let parked = false, resting = false, scrolling = false, restTimer = 0;
     let vramReclaimed = false;
     const isHostDetached = () => !!(hostEl?.isConnected === false);
     const isVramSleepState = () => Boolean(disposed || parked || isDocHidden() || isHostSleeping() || isHostDetached());
@@ -3741,7 +3741,7 @@ const mascotRig = (function (G) {
     const faceToward = (from, to) => (!from || !to || to.x >= from.x ? 'right' : 'left');
 
     const isQS = (now = nowMs()) => dozing && !stageBusy() && !hasDozeTransition(now) && dAt > 0 && now - dAt >= qMs;
-    const isHbPaused = (now = nowMs()) => (resting && !inTrans() && !hasDozeTransition(now)) || isHostDetached() || parked || isDocHidden() || isHostSleeping() || isPpOpen() || (isWindowBlurred() && !inTrans()) || (reducedMotion && !inTrans()) || (isQS(now) && !inTrans());
+    const isHbPaused = (now = nowMs()) => (scrolling && !inTrans()) || (resting && !inTrans() && !hasDozeTransition(now)) || isHostDetached() || parked || isDocHidden() || isHostSleeping() || isPpOpen() || (isWindowBlurred() && !inTrans()) || (reducedMotion && !inTrans()) || (isQS(now) && !inTrans());
     const onHeartbeat = () => {
       if (disposed) return;
       const now = nowMs();
@@ -4129,7 +4129,13 @@ const mascotRig = (function (G) {
     };
     const onApproach = () => { if (yieldMode !== 'peek' && !sbYield && (dozing || nowMs() - lastActivityAt >= 1000)) markActivity(); };
     regEvs(hostEl, [['pointerenter', onApproach, { passive: true }], ['pointermove', onApproach, { passive: true }]]);
-    const onSbPointer = (evt) => { if (!disposed) setSbYield(isPtOverScrollBottom(evt?.clientX, evt?.clientY)); };
+    const onSbPointer = (evt) => {
+      // A sidebar hit cannot be the conversation's scroll-to-bottom button.
+      if (scrolling && evt.type==='pointermove' && !sbYield && !hostEl.contains(evt.target) &&
+          !evt.target?.closest?.('[data-scroll-to-bottom],[data-thread-scroll-to-bottom]')) return;
+      if (!disposed) setSbYield(!evt.target?.closest?.('[data-sidebar-navigation-root],[data-app-action-sidebar-scroll]') &&
+        isPtOverScrollBottom(evt.clientX, evt.clientY));
+    };
     const clearSbYield = () => { if (!disposed) setSbYield(false); };
     regEvs(doc, [['pointermove', onSbPointer, { passive: true }], ['pointerdown', onSbPointer, { passive: true }], ['pointerleave', clearSbYield, { passive: true }]]);
     regEvs(win, [['blur', clearSbYield, { passive: true }]]);
@@ -4468,6 +4474,12 @@ const mascotRig = (function (G) {
         };
       },
       getDebugState() { const snap = this.getLayoutSnapshot(); return { ...snap, habitat: { ...snap.habitat, preview: habitatPreview } }; },
+      // Leave drag physics, sleep deadlines and the current canvas intact.
+      scrollHold(on) {
+        if (disposed || scrolling === on) return;
+        scrolling = on;
+        syncHeartbeat();
+      },
       rest(on) {
         if (disposed || resting === on) return;
         resting = on;

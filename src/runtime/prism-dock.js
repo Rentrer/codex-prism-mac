@@ -6,7 +6,7 @@ function mountPrismDock() {
   const shadow = host.attachShadow({mode:'open'});
   let open = false, activeTab = 'appearance', previous, titlebar, endSlot;
   let importing = false, updateTimer;
-  let toastTimer, busyTimer, confirmNode, dragging, lastRender, lastWidth, positionId;
+  let toastTimer, busyTimer, confirmNode, tavernOverlay, tavernInst, dragging, lastRender, lastWidth, positionId;
   const views = {appearance:appearanceView,wallpaper:wallpaperView,motion:motionView,mascot:mascotView,system:systemView};
   const isMac=/Mac|iPhone|iPad/i.test(navigator.platform||navigator.userAgent);
   const opener = button('trigger','Prism Dock',()=>setOpen(!open),mark());
@@ -35,7 +35,7 @@ function mountPrismDock() {
   shadow.append(el('style','',DOCK_CSS),opener,panel,upload);
   doc.body.append(host);
   const ui = {
-    filter:'all',busy:false,toast,hide,ask,refresh:()=>render(true),
+    filter:'all',busy:false,toast,hide,ask,openTavern,closeTavern,refresh:()=>render(true),
     update:{phase:'idle',current:UI_VERSION,bytes:0},requestUpdate,
     pick:()=>upload.click(),
     loading() {
@@ -45,7 +45,32 @@ function mountPrismDock() {
     },
   };
   const observer = new ResizeObserver(schedulePosition);
+  const slotObserver = new ResizeObserver(schedulePosition);
   const barWatch = new MutationObserver(schedulePosition);
+  const watchedBars = new Set();
+  const visibility = new MutationObserver(schedulePosition);
+  const visibilityAttrs = ['hidden','aria-hidden','inert','class','style','data-app-shell-active-page'];
+  function watchBars(bars) {
+    // A hidden bar may return without a route event. Keep its size observer
+    // alive and watch visibility on its ancestor path, not the chat subtree.
+    for (const bar of watchedBars) if (!bars.includes(bar)) {
+      observer.unobserve(bar);
+      watchedBars.delete(bar);
+    }
+    visibility.disconnect();
+    const parents = new Set();
+    for (const bar of bars) {
+      if (!watchedBars.has(bar)) { watchedBars.add(bar); observer.observe(bar); }
+      for (let n = bar; n && n !== doc.body && !parents.has(n); n = n.parentElement) {
+        parents.add(n);
+        visibility.observe(n, { attributes: true, attributeFilter: visibilityAttrs });
+        if (n.hasAttribute('data-app-shell-workspace-row')) break;
+      }
+    }
+  }
+  listen(doc, 'transitionend', event => {
+    if (event.propertyName === 'opacity' && [...watchedBars].some(bar => event.target.contains(bar))) schedulePosition();
+  }, { capture: true, passive: true });
   function topRightClusterLeft(bars, top, height) {
     const seen = new Set();
     const rects = [];
@@ -76,26 +101,34 @@ function mountPrismDock() {
     if (disposed) return;
     const wco=navigator.windowControlsOverlay;
     const cap=wco?.visible ? wco.getTitlebarAreaRect() : null;
-    const bars=[...doc.querySelectorAll('header[data-app-shell-titlebar="true"], header')].filter(el=>{
+    // Codex keeps inactive pages before the live header in the workspace.
+    const titlebars=[...doc.querySelectorAll(titlebarSel)];
+    watchBars(titlebars);
+    const visibleBar=node=>{
+      if (inactiveSurface(node) || !node.checkVisibility({visibilityProperty:true,opacityProperty:true})) return false;
+      const r=node.getBoundingClientRect();
+      return r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight && r.right>0 && r.left<innerWidth;
+    };
+    const bars=[...doc.querySelectorAll(titlebarSel + ', header')].filter(el=>{
+      if (!visibleBar(el)) return false;
       const r=el.getBoundingClientRect();
       return r.width>120 && r.height>=24 && r.height<=80 && r.top>=-2 && r.top<20;
     });
-    const bar=bars.find(el=>el.getAttribute('data-app-shell-titlebar')==='true') || bars[0] || doc.querySelector('header[data-app-shell-titlebar="true"]');
+    const bar=titlebars.find(visibleBar) || bars[0] || null;
     const slot=bar?.querySelector('[data-app-shell-header-slot="end"]') || null;
     if (bar!==titlebar || slot!==endSlot) {
       titlebar?.removeAttribute('data-codex-prism-titlebar-anchor');
       titlebar?.removeAttribute('data-cp-fixed-title');
-      observer.disconnect();
+      slotObserver.disconnect();
       barWatch.disconnect();
       titlebar=bar;
       endSlot=slot;
       if (bar) {
-        observer.observe(bar);
-        for (const h of bars) {
+        for (const h of new Set([bar, ...bars])) {
           barWatch.observe(h, { childList:true, subtree:true, attributes:true, attributeFilter:['hidden','class','style','aria-hidden'] });
         }
       }
-      if (slot) observer.observe(slot);
+      if (slot) slotObserver.observe(slot);
     }
     const r=bar?.getBoundingClientRect();
     const safe=r && r.top>=0 && r.top<16 && r.height>0 && r.height<=80;
@@ -153,10 +186,12 @@ function mountPrismDock() {
     syncDockSpace();
     mascot.avoidDock();
     if (open) {
+      schedulePosition();
       previous=doc.activeElement===host ? null : doc.activeElement;
       render(false);
       panel.focus({preventScroll:true});
     } else {
+      closeTavern(false);
       dismiss();
       notice.hidden=true;
       if (restore) (previous?.isConnected ? previous : opener).focus({preventScroll:true});
@@ -185,6 +220,75 @@ function mountPrismDock() {
     notice.replaceChildren(el('span','',message));
     if (actionLabel) notice.append(button('text-button',actionLabel,()=>{notice.hidden=true;run();}));
     toastTimer=setTimeout(()=>{notice.hidden=true;},actionLabel?5300:2750);
+  }
+  function closeTavern(restoreFocus = true) {
+    if (tavernInst) {
+      const inst = tavernInst;
+      tavernInst = null;
+      try { inst.dispose(); } catch {}
+    }
+    if (tavernOverlay) {
+      tavernOverlay.remove();
+      tavernOverlay = null;
+    }
+    if (restoreFocus && open && !disposed) panel.focus({ preventScroll: true });
+  }
+  function openTavern() {
+    if (disposed || typeof starTavernPanel === 'undefined') return;
+    closeTavern(false);
+    const getRoster = () => {
+      const pet = config.mascot;
+      const active = pet.enabled ? petLineup(pet) : [];
+      return {
+        c: active.includes('clawd') ? 1 : 0,
+        k: active.includes('cat') ? 1 : 0,
+        d: active.includes('dragon') ? 1 : 0,
+        w: active.includes('whale') ? 1 : 0,
+        m: pet.enabled && pet.minis ? 1 : 0,
+        lineup: active,
+      };
+    };
+    const onToggleSlot = (kind, key) => {
+      const pet = config.mascot;
+      if (key === 'm') {
+        const nextMinis = !(pet.enabled && pet.minis);
+        patchConfig({ enabled: true, mascot: { enabled: nextMinis ? true : pet.enabled, minis: nextMinis } });
+        return;
+      }
+      const cur = pet.enabled ? petLineup(pet) : [];
+      const next = cur.includes(kind) ? cur.filter(k => k !== kind) : [...cur, kind];
+      if (!next.length) patchConfig({ mascot: { enabled: false } });
+      else patchConfig({ enabled: true, mascot: { enabled: true, customTeam: true, lineup: next } });
+    };
+    const onPreset = (pid) => {
+      if (pid === 'solo') patchConfig({ enabled: true, mascot: { enabled: true, customTeam: false, group: 'solo', species: 'clawd', minis: false } });
+      else if (pid === 'quad') patchConfig({ enabled: true, mascot: { enabled: true, customTeam: false, group: 'quad', minis: false } });
+      else if (pid === 'quad-minis') patchConfig({ enabled: true, mascot: { enabled: true, customTeam: false, group: 'quad', minis: true } });
+      else if (pid === 'off') patchConfig({ mascot: { enabled: false } });
+    };
+    tavernInst = starTavernPanel.createTavernStage({
+      doc, win, text,
+      isLight: () => mode() === 'light',
+      isReduced: () => !moving(),
+      getArt: () => mascotRig.mascotArt,
+      getEngine: () => typeof starTavernWebGL !== 'undefined' ? starTavernWebGL : null,
+      getRoster, onToggleSlot, onPreset,
+    });
+    const closeBtn = action('close', text('关闭', 'Close'), () => closeTavern(true));
+    const doneBtn = button('chip primary', text('完成', 'Done'), () => closeTavern(true));
+    const titleEl = el('h3', 'tavern-modal-title', text('星辰酒馆舞台', 'Star Tavern Stage'));
+    const header = el('div', 'tavern-modal-head', titleEl, closeBtn);
+    const footer = el('div', 'tavern-modal-foot', doneBtn);
+    const dialog = el('section', 'tavern-modal', header, tavernInst.el, footer);
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-label', text('星辰酒馆舞台', 'Star Tavern Stage'));
+    dialog.tabIndex = -1;
+    const backdrop = el('div', 'tavern-modal-backdrop', dialog);
+    backdrop.addEventListener('pointerdown', ev => { if (ev.target === backdrop) closeTavern(true); });
+    tavernOverlay = backdrop;
+    shadow.append(backdrop);
+    dialog.focus({ preventScroll: true });
   }
   function dismiss() {
     confirmNode?.remove();
@@ -239,7 +343,7 @@ function mountPrismDock() {
     const close=action('close',text('关闭','Close'),()=>setOpen(false));
     const name=tabs.find(t=>t[0]===activeTab)[1];
     head.replaceChildren(el('div','dock-head-top',el('h2','dock-title',mark(),'Prism Dock',el('small','',name)),
-      el('div','dock-head-actions',pin,toggle(on,config.enabled,v=>patchConfig({enabled:v})),close)));
+      el('div','dock-head-actions',pin,prismSwitch(on),close)));
     const top=el('div','rail-top-group'), bottom=el('div','rail-bottom-group');
     const visible=tabs.filter(t=>!config.hiddenTabs.includes(t[0]));
     for (const [idx,[id,label]] of tabs.entries()) {
@@ -281,6 +385,7 @@ function mountPrismDock() {
     setAttr(opener,'aria-expanded',open);
     if (!dragging) width(config.dockWidth);
     if (isMac || !titlebar?.isConnected) schedulePosition();
+    tavernInst?.sync?.();
     render();
   }
   function mediaError(reason) {
@@ -328,8 +433,9 @@ function mountPrismDock() {
     if (!open || !inside || ev.isComposing || ev.altKey || ev.ctrlKey || ev.metaKey) return;
     if (ev.key==='Escape') {
       ev.preventDefault();ev.stopPropagation();
-      if (confirmNode) {dismiss();panel.focus();} else setOpen(false);
-    } else if (!confirmNode && /^[1-5]$/.test(ev.key) && !ev.composedPath()[0]?.matches?.('input:not([type="range"]),textarea,[contenteditable]')) {
+      if (tavernOverlay) closeTavern(true);
+      else if (confirmNode) {dismiss();panel.focus();} else setOpen(false);
+    } else if (!confirmNode && !tavernOverlay && /^[1-5]$/.test(ev.key) && !ev.composedPath()[0]?.matches?.('input:not([type="range"]),textarea,[contenteditable]')) {
       ev.preventDefault();ev.stopPropagation();
       show(tabInfo()[Number(ev.key)-1][0]);
     }
@@ -340,14 +446,15 @@ function mountPrismDock() {
   listen(win,'resize',schedulePosition);
   listen(navigator.windowControlsOverlay,'geometrychange',schedulePosition);
   listen(win,bondCore.EVENT_NAME,()=>{
-    if (open && activeTab==='mascot') main.querySelector('.bond')?.replaceWith(bondPanel());
+    if (open && activeTab==='mascot') main.querySelector('.bond')?.replaceWith(bondPanel(ui));
   });
   syncPosition();
   const warmTimer = win.requestIdleCallback
     ? win.requestIdleCallback(() => { if (!disposed && !open) render(false, true); }, { timeout: 600 })
     : setTimeout(() => { if (!disposed && !open) render(false, true); }, 180);
   return {
-    apply, reposition: schedulePosition, updateState, toast, offline:()=>mediaError('offline'),mediaError,
+    apply, reposition: schedulePosition, schedulePosition, updateState, toast, offline:()=>mediaError('offline'),mediaError,
+    open(tab) { if (tab && views[tab]) show(tab); setOpen(true); },
     synced(media) {
       if (media && ui.busy) {
         clearTimeout(busyTimer);ui.busy=false;
@@ -361,8 +468,10 @@ function mountPrismDock() {
       if (media || activeTab==='wallpaper') render(true);
     },
     destroy() {
+      closeTavern(false);
       if (win.cancelIdleCallback) win.cancelIdleCallback(warmTimer); else clearTimeout(warmTimer);
       clearTimeout(updateTimer); clearTimeout(busyTimer); clearTimeout(toastTimer); cancelAnimationFrame(positionId);
+      visibility.disconnect(); watchedBars.clear(); slotObserver.disconnect();
       observer.disconnect(); barWatch.disconnect(); titlebar?.removeAttribute('data-codex-prism-titlebar-anchor');
       titlebar?.removeAttribute('data-cp-fixed-title');
       host.remove();

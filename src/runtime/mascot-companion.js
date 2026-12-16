@@ -9,20 +9,84 @@ function petLineup(pet) {
 }
 function mountMascotCompanion() {
   let stage, anchor, rig, sleepOnIdle, habitat, lastType = 0;
+  let placementFrame, hopTimer, ghostTimer, ghostStage = null;
+  let lastAnchorRect = null, lastRoofTop = null;
   let snowScene, snowAnchor, snowBox;
   let previewTimer, preview, live='idle', station='';
   const species = { cat: 'k', clawd: 'c', whale: 'w', dragon: 'd' };
   const camps = { cat: 'gemini', clawd: 'claude', whale: 'deepseek', dragon: 'gpt' };
+  function clearGhost() {
+    clearTimeout(ghostTimer);
+    ghostTimer = 0;
+    ghostStage?.remove();
+    ghostStage = null;
+  }
+  function clearHop() {
+    clearTimeout(hopTimer);
+    hopTimer = 0;
+    if (stage) {
+      stage.removeAttribute('data-cp-hop');
+      stage.style.removeProperty('--cp-hop-dir');
+      stage.style.removeProperty('--cp-roof-dy');
+      stage.querySelectorAll('.cp-rig-mascot-actor').forEach(el => el.style.removeProperty('--cp-hop-delay'));
+    }
+  }
+  function triggerHop(kind, opts = {}) {
+    if (!stage || !moving() || doc.hidden) return;
+    clearHop();
+    const dir = opts.dir === -1 ? -1 : 1;
+    stage.style.setProperty('--cp-hop-dir', String(dir));
+    if (opts.dy != null) {
+      const clamped = Math.max(16, Math.min(96, Math.round(Math.abs(opts.dy))));
+      stage.style.setProperty('--cp-roof-dy', clamped + 'px');
+    }
+    const actors = stage.querySelectorAll('.cp-rig-mascot-actor');
+    actors.forEach((el, idx) => el.style.setProperty('--cp-hop-delay', Math.min(idx * 42, 168) + 'ms'));
+    void stage.offsetWidth;
+    stage.setAttribute('data-cp-hop', kind);
+    const dur = kind === 'gravity-land' ? 430 : kind === 'hop-up' ? 370 : 340;
+    hopTimer = setTimeout(clearHop, dur + Math.min(actors.length * 42, 168));
+  }
+  function spawnDiveGhost(prevStage, prevAnchor, dir) {
+    clearGhost();
+    if (!prevStage || !prevAnchor?.isConnected || !moving() || doc.hidden) return;
+    const rect = prevAnchor.getBoundingClientRect?.();
+    if (!rect || rect.width < 60 || rect.height < 10) return;
+    try {
+      const clone = prevStage.cloneNode(true);
+      clone.removeAttribute('id');
+      clone.setAttribute('aria-hidden', 'true');
+      const srcCanvases = prevStage.querySelectorAll('canvas');
+      const dstCanvases = clone.querySelectorAll('canvas');
+      srcCanvases.forEach((sc, i) => {
+        const dc = dstCanvases[i];
+        if (!dc || !sc.width || !sc.height) return;
+        dc.width = sc.width;
+        dc.height = sc.height;
+        try { dc.getContext('2d')?.drawImage(sc, 0, 0); } catch {}
+      });
+      clone.style.setProperty('--cp-hop-dir', String(dir));
+      clone.querySelectorAll('.cp-rig-mascot-actor').forEach((el, idx) => el.style.setProperty('--cp-hop-delay', Math.min(idx * 32, 128) + 'ms'));
+      clone.setAttribute('data-cp-hop', 'dive-out');
+      prevAnchor.append(clone);
+      ghostStage = clone;
+      ghostTimer = setTimeout(clearGhost, 320);
+    } catch { clearGhost(); }
+  }
   function clearStageParent(node) {
     if (node && node !== anchor && node !== snowAnchor) node.removeAttribute('data-cp-stage-parent');
   }
-  function releasePet() {
+  function releasePet(keepLastRect = false) {
+    cancelAnimationFrame(placementFrame);
     clearTimeout(previewTimer);
+    clearHop();
+    clearGhost();
     preview=null; live='idle';station='';
     rig?.dispose();
     stage?.remove();
     const prev = anchor;
     stage = anchor = rig = habitat = null;
+    if (!keepLastRect) { lastAnchorRect = null; lastRoofTop = null; }
     clearStageParent(prev);
   }
   function releaseSnow() {
@@ -56,10 +120,12 @@ function mountMascotCompanion() {
   }
   function avoidDock() {
     if (!stage) return 0;
-    const rect = stage.getBoundingClientRect();
-    const covered = Math.min(rect.width - 185,rect.right - (win.innerWidth - config.dockWidth));
-    const offset = de.dataset.codexPrismOpen && !de.dataset.codexPrismDocked ? Math.max(0,Math.ceil(covered)) : 0;
-    stage.style.setProperty('--cp-prop-inset', (offset + 18) + 'px');
+    let offset = 0;
+    if (de.dataset.codexPrismOpen && !de.dataset.codexPrismDocked) {
+      const rect = stage.getBoundingClientRect();
+      offset = Math.max(0, Math.ceil(Math.min(rect.width - 185, rect.right - (win.innerWidth - config.dockWidth))));
+    }
+    if (stage.dataset.obstacle !== String(offset)) stage.style.setProperty('--cp-prop-inset', (offset + 18) + 'px');
     if (rig && stage.dataset.obstacle !== String(offset)) {
       stage.dataset.obstacle = String(offset);
       rig.setState({ popoverRightWidth:offset ? offset + 36 : 0 });
@@ -91,7 +157,13 @@ function mountMascotCompanion() {
     },2600);
     return true;
   }
-  let idle=false;
+  let idle=false, scrolling=false;
+  function scrollHold(value){
+    scrolling=value;
+    if(!rig || !stage || stage.hasAttribute('data-cp-scroll-hold')===value)return;
+    setAttr(stage,'data-cp-scroll-hold',value?'':null);
+    rig.scrollHold(value);
+  }
   function rest(value) {
     idle=value;
     snowScene?.setPaused(snowPaused());
@@ -106,15 +178,49 @@ function mountMascotCompanion() {
     const target = composer?.parentElement;
     syncSnow(composer);
     if (!config.enabled || !pet.enabled || !target) return releasePet();
+    let didTransfer = false, hopDir = 1;
     if (anchor !== target || sleepOnIdle !== pet.sleepOnIdle || !stage?.isConnected) {
-      releasePet();
+      const prevAnchor = anchor;
+      const prevStage = stage;
+      const prevRect = prevAnchor?.isConnected ? prevAnchor.getBoundingClientRect?.() : lastAnchorRect;
+      const nextRect = target.getBoundingClientRect?.();
+      didTransfer = Boolean(prevAnchor && prevAnchor !== target && moving());
+      if (didTransfer && prevRect && nextRect) {
+        const dx = (nextRect.left + nextRect.width * 0.5) - (prevRect.left + prevRect.width * 0.5);
+        hopDir = dx < -12 ? -1 : 1;
+        spawnDiveGhost(prevStage, prevAnchor, hopDir);
+      }
+      releasePet(didTransfer);
       anchor = target;
+      lastAnchorRect = nextRect || null;
+      lastRoofTop = nextRect ? Math.round(nextRect.top) : null;
       sleepOnIdle = pet.sleepOnIdle;
       stage = doc.createElement('div');
       stage.id = 'codex-prism-mascot-host';
       stage.className = 'cp-dual-stage';
+      // Layout reads can commit the left origin before the rig assigns its
+      // home transforms. Give the positions one paint before enabling walks.
+      stage.setAttribute('data-cp-placing','');
+      placementFrame=requestAnimationFrame(()=>{
+        placementFrame=requestAnimationFrame(()=>{
+          stage?.removeAttribute('data-cp-placing');
+          if (didTransfer) triggerHop('pop-in', { dir: hopDir });
+        });
+      });
       if (getComputedStyle(anchor).position === 'static') anchor.setAttribute('data-cp-stage-parent', '');
       anchor.append(stage);
+    } else if (moving() && !stage.hasAttribute('data-cp-placing')) {
+      const curRect = target.getBoundingClientRect?.();
+      if (curRect && curRect.height > 10) {
+        const curTop = Math.round(curRect.top);
+        if (lastRoofTop !== null) {
+          const delta = curTop - lastRoofTop;
+          if (delta <= -18) triggerHop('hop-up', { dy: -delta });
+          else if (delta >= 18) triggerHop('gravity-land', { dy: delta });
+        }
+        lastRoofTop = curTop;
+        lastAnchorRect = curRect;
+      }
     }
     const nextTask=moving() && pet.taskReactions ? task : 'idle';
     if (live!==nextTask || !moving() || !pet.taskReactions) {
@@ -136,7 +242,10 @@ function mountMascotCompanion() {
       reducedMotion: !moving(), winter: pet.winter, rightReserveWidth: 55, popoverRightWidth:avoidDock(),
       leftReserveWidth: 8, sleepOnIdle, streaming: preview ? preview==='working' : !!station || live==='working', streamTier:3, workbench:preview?'':station,
     };
-    if (!rig) rig = mascotRig.mountDualMascotStage(stage, state);
+    if (!rig) {
+      rig = mascotRig.mountDualMascotStage(stage, state);
+      scrollHold(scrolling);
+    }
     else rig.setState(state);
     rest(idle);
     if (!preview && stage.dataset.task!==live) react(live,demo);
@@ -178,7 +287,7 @@ function mountMascotCompanion() {
     if (ev.target.closest?.('[data-model-picker-list] [role="menuitemradio"]:not([aria-checked="true"])')) notify('model-shift');
   }, { capture:true });
   return {
-    apply, rest, notify, avoidDock, previewTask, destroy: release,
+    apply, rest, scrollHold, notify, avoidDock, previewTask, destroy: release,
     light: rim => rig?.setRimLight(rim),
     play(kind) {
       if (!rig) return false;

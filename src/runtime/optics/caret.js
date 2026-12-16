@@ -14,7 +14,6 @@ const caretCore = (function (G) {
   const A_VIS = 'data-codex-prism-caret-visible';
   const A_TYP = 'data-codex-prism-caret-typing';
   const S_CARET = '.cp-smooth-caret';
-  const LAY_SEL = '[data-app-shell-left-panel-appearance],[data-app-shell-main-pane]';
   const M = Math;
   const isFn = (v) => typeof v === 'function';
   const isNum = (v) => typeof v === 'number';
@@ -61,7 +60,7 @@ const caretCore = (function (G) {
     const collectLay = (d, eds, skip) => {
       const out = new Set();
       const add = (c) => { if (c && c.isConnected !== false && !sO.has(c) && !oS.has(c) && !skip?.has(c)) out.add(c); };
-      for (const c of T(() => d?.querySelectorAll?.(LAY_SEL)) || []) add(c);
+      for (const c of T(() => d?.querySelectorAll?.(layoutSel)) || []) add(c);
       for (const e of eds || []) {
         if (!e) continue;
         add(T(() => e.closest?.('[data-app-shell-main-surface]')));

@@ -448,7 +448,7 @@ const rimCore = (function (root) {
         if (trk) nextO = mkEntry(trk, oRect, oE?.box === trk ? oE : null, 0, 999);
         pruneObs(szOffs, obsSet, ro, (el) => nextObs.has(el));
         const layNext = new Set(), addLay = (c) => { if (c && !dis(c) && !nextObs.has(c)) layNext.add(c); };
-        for (const c of T(() => qsa(LAY_SEL)) || []) addLay(c);
+        for (const c of T(() => qsa(layoutSel)) || []) addLay(c);
         for (const b of nextObs) { addLay(T(() => b.closest?.('[data-app-shell-main-pane]'))); addLay(T(() => b.closest?.('[data-app-shell-active-page]'))); addLay(b.parentElement); }
         for (const c of layNext) addObs(c, laySzOffs, layObsSet, bus, ro, onResize);
         pruneObs(laySzOffs, layObsSet, ro, (el) => layNext.has(el));
@@ -502,8 +502,7 @@ const rimCore = (function (root) {
     };
     const schedRaf = () => { if (!raf && !isSuspended?.() && isFn(G.requestAnimationFrame)) raf = requestAnimationFrame(flushPtr); };
     const clrRaf = () => { if (raf) { isFn(G.cancelAnimationFrame) && cancelAnimationFrame(raf); raf = 0; } };
-    const SB_SPLIT = '[data-app-shell-left-panel-appearance]', LAY_SEL = SB_SPLIT + ',[data-app-shell-main-pane]';
-    const SB_SEL = 'aside,' + SB_SPLIT + ',[data-sidebar-navigation-root],#codex-prism-dock-host';
+    const SB_SEL = 'aside,[data-app-shell-left-panel-appearance],[data-sidebar-navigation-root],#codex-prism-dock-host';
     let sbT = null, sbR = false, sbAt = 0;
     const inSb = (t, now) => (t && t === sbT && now - sbAt < 120) ? sbR : (sbT = t || null, sbAt = now, sbR = !!T(() => t?.closest?.(SB_SEL)));
     const farRect = (e, d, px0 = ptr.x, py0 = ptr.y) => { const r = e?.rect; return !!(r && !dis(e.box) && (r.width < 4 || r.height < 4 || px0 < r.left - d || px0 > r.right + d || py0 < r.top - d || py0 > r.bottom + d)); };

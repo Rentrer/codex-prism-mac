@@ -7,8 +7,8 @@ const snowSceneCore = (() => {
   const FALL_H = 92;
   const CANVAS_H = SKY_H + FALL_H;
   const STEP = 3;
-  const MAX_HEIGHT = 19;
-  const MAX_EXTRA = 4;
+  const MAX_HEIGHT = 13;
+  const MAX_EXTRA = 2.5;
   const MAX_PARTICLES = 128;
   const FRAME_GAP_MS = 22;
 
@@ -21,8 +21,8 @@ const snowSceneCore = (() => {
     const out = new Float32Array(Math.max(0, cols));
     if (cols <= 0) return out;
     const widthPx = Math.max(1, (cols - 1) * stepPx);
-    const startPx = Math.max(3, radiusPx * 0.24);
-    const taperPx = Math.max(18, radiusPx * 1.45);
+    const startPx = Math.max(5, radiusPx * 0.42);
+    const taperPx = Math.max(16, radiusPx * 1.35);
     const spanPx = Math.max(1, widthPx - startPx * 2);
     for (let i = 0; i < cols; i++) {
       const x = i * stepPx;
@@ -33,16 +33,16 @@ const snowSceneCore = (() => {
       const edge = edgeT * edgeT * (3 - 2 * edgeT);
       const u = (x - startPx) / spanPx;
       const macro =
-        Math.sin(u * Math.PI * 3.6 + seed) * 1.85 +
-        Math.cos(u * Math.PI * 7.4 + seed * 1.7) * 1.45;
+        Math.sin(u * Math.PI * 3.2 + seed) * 1.0 +
+        Math.cos(u * Math.PI * 6.8 + seed * 1.7) * 0.75;
       const medium =
-        Math.sin(u * Math.PI * 16.5 + seed * 0.9) * 1.35 +
-        Math.cos(u * Math.PI * 29.3 + seed * 2.4) * 0.95;
+        Math.sin(u * Math.PI * 14.5 + seed * 0.9) * 0.6 +
+        Math.cos(u * Math.PI * 26.0 + seed * 2.4) * 0.4;
       const micro =
-        Math.sin(u * Math.PI * 47.0 + seed * 1.3) * 0.55 +
-        (hash(i * 1.13 + seed) - 0.5) * 0.9;
-      const raw = (10.4 + macro + medium + micro) * edge;
-      out[i] = Math.max(0, Math.min(15.5, raw));
+        Math.sin(u * Math.PI * 42.0 + seed * 1.3) * 0.22 +
+        (hash(i * 1.13 + seed) - 0.5) * 0.36;
+      const raw = (7.6 + macro + medium + micro) * edge;
+      out[i] = Math.max(0, Math.min(11.2, raw));
     }
     // Single light smoothing pass keeps crisp organic snow crests without sharp spikes.
     const smooth = new Float32Array(cols);
@@ -104,10 +104,10 @@ const snowSceneCore = (() => {
       spriteTheme = key;
       mistSprite = bakeRadialSprite(d, 32, dark
         ? [[0, 'rgba(238,246,255,0.92)'], [0.28, 'rgba(220,236,255,0.58)'], [0.58, 'rgba(206,228,252,0.20)'], [0.82, 'rgba(196,222,250,0.05)'], [1, 'rgba(196,222,250,0)']]
-        : [[0, 'rgba(148,184,220,0.92)'], [0.28, 'rgba(164,196,228,0.62)'], [0.58, 'rgba(176,204,232,0.22)'], [0.82, 'rgba(186,212,236,0.05)'], [1, 'rgba(186,212,236,0)']]);
+        : [[0, 'rgba(164,196,228,0.72)'], [0.28, 'rgba(178,206,234,0.46)'], [0.58, 'rgba(192,216,240,0.16)'], [0.82, 'rgba(202,222,244,0.04)'], [1, 'rgba(202,222,244,0)']]);
       dustSprite = bakeRadialSprite(d, 12, dark
-        ? [[0, 'rgba(244,249,255,0.96)'], [0.45, 'rgba(220,236,255,0.46)'], [1, 'rgba(220,236,255,0)']]
-        : [[0, 'rgba(138,176,214,0.95)'], [0.45, 'rgba(156,190,224,0.45)'], [1, 'rgba(156,190,224,0)']]);
+        ? [[0, 'rgba(255,255,255,0.98)'], [0.42, 'rgba(226,240,255,0.44)'], [1, 'rgba(220,236,255,0)']]
+        : [[0, 'rgba(156,188,220,0.82)'], [0.42, 'rgba(176,204,232,0.34)'], [1, 'rgba(186,212,236,0)']]);
     }
 
     function flakeCount(pxWidth) {
@@ -116,7 +116,7 @@ const snowSceneCore = (() => {
 
     function makeFlake(initial) {
       const r = Math.random();
-      const rad = r < 0.45 ? 0.8 + Math.random() * 0.45 : r < 0.84 ? 1.25 + Math.random() * 0.55 : 1.8 + Math.random() * 0.55;
+      const rad = r < 0.52 ? 0.65 + Math.random() * 0.35 : r < 0.88 ? 1.0 + Math.random() * 0.4 : 1.4 + Math.random() * 0.4;
       const pad = 10;
       const span = Math.max(20, width - pad * 2);
       return {
@@ -410,11 +410,11 @@ const snowSceneCore = (() => {
         if (f.y < -4 || f.y > SKY_H + 8) continue;
         const topFade = Math.min(1, Math.max(0, (f.y + 4) / 38));
         const sideFade = Math.min(1, Math.min(f.x, width - f.x) / 22);
-        const a = f.alpha * topFade * sideFade * (dark ? 0.96 : 0.78);
+        const a = f.alpha * topFade * sideFade * (dark ? 0.94 : 0.62);
         if (a <= 0.015) continue;
         ctx.globalAlpha = a;
         if (canDrawImg) {
-          const rad = f.r * 2.05;
+          const rad = f.r * 1.75;
           ctx.drawImage(dustSprite, f.x - rad, f.y - rad, rad * 2, rad * 2);
         } else if (typeof ctx.arc === 'function') {
           ctx.fillStyle = dark ? '#eef6ff' : '#94b8dc';
@@ -427,44 +427,57 @@ const snowSceneCore = (() => {
 
       // 2. Plush, smooth organic snowdrift resting along the rounded top edge of the composer.
       if (cols > 2) {
-        // Subtle distant back ridge for soft 3D depth.
-        if (traceSmoothRidge(back, -1.2, 0.84)) {
-          ctx.fillStyle = dark ? 'rgba(196,219,246,0.34)' : 'rgba(182,208,236,0.36)';
+        // Subtle distant back ridge on dark surfaces only (keeps light backgrounds crisp and ghost-free).
+        if (dark && traceSmoothRidge(back, -0.9, 0.82)) {
+          ctx.fillStyle = 'rgba(198,220,248,0.22)';
           ctx.fill();
         }
-        // Main snowbank body with sunlit-white to glacier-blue shading.
+        // Main snowbank body with soft volumetric ambient lift instead of a hard light-mode outline.
         const span = traceSmoothRidge(heights, 0, 1);
         if (span) {
-          const grad = ctx.createLinearGradient(0, SKY_H - 16, 0, SKY_H + 4);
+          const grad = ctx.createLinearGradient(0, SKY_H - 12, 0, SKY_H + 2);
           if (dark) {
             grad.addColorStop(0, '#ffffff');
             grad.addColorStop(0.45, '#f2f7ff');
-            grad.addColorStop(0.82, '#d8e7f8');
-            grad.addColorStop(1, '#bdd3ee');
+            grad.addColorStop(0.82, '#dceaf9');
+            grad.addColorStop(1, '#c4d8f0');
+            ctx.shadowColor = 'rgba(180,214,255,0.24)';
+            ctx.shadowBlur = 5;
+            ctx.shadowOffsetX = 0;
+            ctx.shadowOffsetY = -0.5;
           } else {
             grad.addColorStop(0, '#ffffff');
-            grad.addColorStop(0.5, '#edf4fd');
-            grad.addColorStop(0.86, '#cadcf2');
-            grad.addColorStop(1, '#b1cbe8');
+            grad.addColorStop(0.42, '#f4f8fe');
+            grad.addColorStop(0.82, '#e2edf9');
+            grad.addColorStop(1, '#d3e3f5');
+            ctx.shadowColor = 'rgba(104,142,188,0.28)';
+            ctx.shadowBlur = 6;
+            ctx.shadowOffsetX = 0;
+            ctx.shadowOffsetY = -0.5;
           }
           ctx.fillStyle = grad;
           ctx.fill();
+          ctx.shadowBlur = 0;
+          ctx.shadowOffsetY = 0;
+          ctx.shadowColor = 'transparent';
 
-          // Crisp upper snow-crest highlight stroke (adds light-theme definition too).
-          ctx.beginPath();
-          ctx.moveTo(span.sx, span.sy);
-          let prevX = span.sx, prevY = span.sy;
-          for (let i = span.start; i <= span.end; i++) {
-            const x = Math.min(width, i * STEP);
-            const y = SKY_H + cornerDropAt(x) - heights[i];
-            ctx.quadraticCurveTo(prevX, prevY, (prevX + x) * 0.5, (prevY + y) * 0.5);
-            prevX = x;
-            prevY = y;
+          // Delicate upper specular rim on dark surfaces; light mode relies on soft volume shadow.
+          if (dark) {
+            ctx.beginPath();
+            ctx.moveTo(span.sx, span.sy);
+            let prevX = span.sx, prevY = span.sy;
+            for (let i = span.start; i <= span.end; i++) {
+              const x = Math.min(width, i * STEP);
+              const y = SKY_H + cornerDropAt(x) - heights[i];
+              ctx.quadraticCurveTo(prevX, prevY, (prevX + x) * 0.5, (prevY + y) * 0.5);
+              prevX = x;
+              prevY = y;
+            }
+            ctx.quadraticCurveTo(prevX, prevY, span.ex, span.ey);
+            ctx.lineWidth = 0.85;
+            ctx.strokeStyle = 'rgba(255,255,255,0.68)';
+            ctx.stroke();
           }
-          ctx.quadraticCurveTo(prevX, prevY, span.ex, span.ey);
-          ctx.lineWidth = dark ? 1.15 : 1;
-          ctx.strokeStyle = dark ? 'rgba(255,255,255,0.92)' : 'rgba(134,172,216,0.48)';
-          ctx.stroke();
         }
       }
 

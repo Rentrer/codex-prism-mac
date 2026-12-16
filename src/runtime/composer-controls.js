@@ -3,9 +3,9 @@
  * visible composer and the tooltip that its context gauge actually describes. */
 const menuTrigger='[aria-haspopup="menu"],[aria-haspopup="listbox"],[data-selected-reasoning-effort],[data-composer-navigation-target="reasoning"]';
 const menuSurface='[data-radix-popper-content-wrapper],[role="menu"],[role="listbox"],[role="tooltip"],[data-model-picker-view]';
-const menuTarget=menuTrigger+','+menuSurface+',[data-model-picker-view-toggle],[data-cp-context]';
-function mountComposerControls(onPicker) {
-  let expanded=false;
+const menuTarget=menuTrigger+','+menuSurface+',[data-model-picker-view-toggle],[data-cp-context],.cp-pulse-bar';
+function mountComposerControls(onPicker, onContext) {
+  let expanded=false, held=false, pending=false;
   let box, meter, tip, strip, frame=0, railDirty=false;
   const traySel='[data-composer-attachments]';
   const tileSel='[class~="group/composer-attachment"],[data-composer-attachment],.composer-attachment-surface';
@@ -15,7 +15,7 @@ function mountComposerControls(onPicker) {
   const resize=new ResizeObserver(()=>{railDirty=true;schedule();});
   const changes=new MutationObserver(events=>{
     for(const ev of events) {
-      if (ev.target.closest?.('.ProseMirror,.cp-rig-mascot-actor')) continue;
+      if (ev.target.closest?.('.ProseMirror,.cp-rig-mascot-actor,.cp-mini-vial,.cp-pulse-bar')) continue;
       const nodes=[...ev.addedNodes,...ev.removedNodes];
       const affects=selector=>ev.target.closest?.(selector) ||
         nodes.some(n=>n.nodeType===1 && (n.matches(selector)||n.querySelector(selector)));
@@ -24,7 +24,16 @@ function mountComposerControls(onPicker) {
     }
   });
   function schedule(){
+    if(held){pending=true;return;}
     if(box && !frame && !disposed) frame=requestAnimationFrame(update);
+  }
+  function scrollHold(value){
+    held=value;
+    if(held && frame){
+      cancelAnimationFrame(frame);frame=0;pending=true;
+    }else if(!held && pending){
+      pending=false;schedule();
+    }
   }
   function unmarkTip(){
     tip?.removeAttribute('data-cp-context-panel');
@@ -34,6 +43,7 @@ function mountComposerControls(onPicker) {
   function gauge() {
     const model=box.querySelector('[data-selected-reasoning-effort],[data-composer-navigation-target="reasoning"]');
     const trigger=model?.parentElement?.querySelector('span[aria-label]:has(svg circle[stroke-dasharray])') ||
+      box.querySelector('[data-composer-trailing-controls] span[aria-label]:has(svg circle[stroke-dasharray])') ||
       box.querySelector('[aria-label^="上下文用量"],[aria-label^="Context usage" i],[data-context-usage]');
     if (meter!==trigger) {
       meter?.removeAttribute('data-cp-context');
@@ -53,9 +63,11 @@ function mountComposerControls(onPicker) {
     const open=!!box.querySelector(':is('+menuTrigger+')[aria-expanded="true"]');
     if (open!==expanded || tip!==current) {expanded=open;onPicker(open);}
     if (tip!==current) { unmarkTip(); tip=current; }
-    if (!tip) return;
-    setAttr(tip,'data-cp-context-panel',band);
-    tip.style.setProperty('--cp-usage',usage+'%');
+    if (tip) {
+      setAttr(tip,'data-cp-context-panel',band);
+      tip.style.setProperty('--cp-usage',usage+'%');
+    }
+    onContext?.({ box, meter, usage, tip });
   }
 
   function mark(el,attr){
@@ -178,6 +190,7 @@ function mountComposerControls(onPicker) {
     meter?.removeAttribute('data-cp-context');
     clearRail();unmarkTip();
     box=meter=strip=null;expanded=false;
+    onContext?.({ box: null, meter: null, usage: null, tip: null });
   }
   function apply(next) {
     if (box===next) return;
@@ -190,5 +203,5 @@ function mountComposerControls(onPicker) {
     box.addEventListener('focusin',focus);
     update();
   }
-  return {apply,destroy:release};
+  return {apply,scrollHold,destroy:release};
 }

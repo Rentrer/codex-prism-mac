@@ -11,6 +11,8 @@ export const LIGHT_PRESETS = Object.freeze(['crystal', 'alabaster', 'host']);
 export const MOTION_LEVELS = Object.freeze(['ultra', 'smooth', 'reduced', 'off']);
 export const CORNER_STYLES = Object.freeze(['balanced', 'soft', 'sharp']);
 export const BUBBLE_STYLES = Object.freeze(['prism', 'aura', 'classic']);
+export const DARK_AURAS = Object.freeze(['subtle', 'balanced', 'vivid']);
+export const DARK_AURA_STYLES = Object.freeze(['prism', 'neon']);
 export const WALLPAPER_KINDS = Object.freeze(['none', 'image', 'video']);
 export const WALLPAPER_FITS = Object.freeze(['cover', 'contain']);
 export const WALLPAPER_POSITIONS = Object.freeze(['center', 'top', 'bottom', 'left', 'right']);
@@ -47,6 +49,8 @@ export function createDefaultConfig() {
     autoTint: true,
     liquidGlass: true,
     glassStrength: 58,
+    contextVial: true,
+    homeStudio: true,
     intensity: 78,
     ripple: 'home',
     dockWidth: 424,
@@ -60,6 +64,7 @@ export function createDefaultConfig() {
     freezeOnScroll: true,
     longChat: true,
     blurSaver: true,
+    batterySaver: false,
     inputPriority: true,
     onDemand: true,
     smartVideo: true,
@@ -76,6 +81,8 @@ export function createDefaultConfig() {
     cornerStyle: 'balanced',
     bubbleStyle: 'prism',
     ambientGlow: true,
+    darkAura: 'balanced',
+    darkAuraStyle: 'prism',
     uiFont: 'default',
     codeFont: 'default',
     codeLigatures: true,
@@ -185,6 +192,8 @@ export function normalizeConfig(raw) {
     autoTint: typeof src.autoTint === 'boolean' ? src.autoTint : def.autoTint,
     liquidGlass: typeof src.liquidGlass === 'boolean' ? src.liquidGlass : def.liquidGlass,
     glassStrength: clampInt(src.glassStrength, 0, 100, def.glassStrength),
+    contextVial: src.contextVial !== false,
+    homeStudio: src.homeStudio !== false,
     intensity: clampInt(src.intensity, 0, 100, def.intensity),
     ripple: pickEnum(src.ripple, ['off', 'home', 'all'], def.ripple),
     dockWidth: clampInt(src.dockWidth, 380, 560, def.dockWidth),
@@ -198,6 +207,7 @@ export function normalizeConfig(raw) {
     freezeOnScroll: typeof src.freezeOnScroll === 'boolean' ? src.freezeOnScroll : def.freezeOnScroll,
     longChat: src.longChat !== false,
     blurSaver: typeof src.blurSaver === 'boolean' ? src.blurSaver : def.blurSaver,
+    batterySaver: src.batterySaver === true,
     inputPriority: typeof src.inputPriority === 'boolean' ? src.inputPriority : def.inputPriority,
     onDemand: typeof src.onDemand === 'boolean' ? src.onDemand : def.onDemand,
     smartVideo: typeof src.smartVideo === 'boolean' ? src.smartVideo : def.smartVideo,
@@ -215,6 +225,8 @@ export function normalizeConfig(raw) {
     cornerStyle: pickEnum(src.cornerStyle, CORNER_STYLES, def.cornerStyle),
     bubbleStyle: pickEnum(src.bubbleStyle, BUBBLE_STYLES, def.bubbleStyle),
     ambientGlow: typeof src.ambientGlow === 'boolean' ? src.ambientGlow : def.ambientGlow,
+    darkAura: pickEnum(src.darkAura, DARK_AURAS, def.darkAura),
+    darkAuraStyle: pickEnum(src.darkAuraStyle, DARK_AURA_STYLES, def.darkAuraStyle),
     uiFont: sanitizeFontValue(src.uiFont),
     codeFont: sanitizeFontValue(src.codeFont),
     codeLigatures: typeof src.codeLigatures === 'boolean' ? src.codeLigatures : def.codeLigatures,

@@ -23,6 +23,73 @@
     let pauseOnBlur = true, scrolling = false, typing = false;
     let activeEnabled = false;
     let destroyed = false;
+    let holdEl = null;
+    let lastHoldAt = 0;
+    let pendingReveal = false;
+
+    function dropHold() {
+      pendingReveal = false;
+      lastHoldAt = 0;
+      holdEl?.remove();
+      holdEl = null;
+    }
+
+    // macOS Chromium can discard paused or blurred video layers. Keep a recent
+    // decoded frame on a non-filtered canvas (throttled while playing, refreshed
+    // synchronously right before pausing) so unfocused windows never flash black.
+    function paintHold(video = mediaEl) {
+      if (!video || video.tagName !== 'VIDEO' || video.readyState < 2) return false;
+      const w = video.videoWidth;
+      const h = video.videoHeight;
+      if (!w || !h) return false;
+      if (!holdEl || !holdEl.isConnected) {
+        holdEl = doc.createElement('canvas');
+        holdEl.className = 'cp-wp-media cp-wp-hold';
+        holdEl.hidden = true;
+        holdEl.setAttribute('aria-hidden', 'true');
+        video.after(holdEl);
+      }
+      if (holdEl.width !== w) holdEl.width = w;
+      if (holdEl.height !== h) holdEl.height = h;
+      try {
+        holdEl.getContext('2d').drawImage(video, 0, 0, w, h);
+        lastHoldAt = performance.now();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function watchFrames(video) {
+      video.addEventListener('loadeddata', () => {
+        if (!destroyed && mediaEl === video && !lastHoldAt) paintHold(video);
+      }, { once: true });
+      if (typeof video.requestVideoFrameCallback !== 'function') return;
+      const tick = (now) => {
+        if (destroyed || mediaEl !== video) return;
+        if (!video.paused && video.readyState >= 2) {
+          if (pendingReveal && holdEl) {
+            holdEl.hidden = true;
+            pendingReveal = false;
+          }
+          if (!lastHoldAt || now - lastHoldAt >= 450) paintHold(video);
+        }
+        video.requestVideoFrameCallback(tick);
+      };
+      video.requestVideoFrameCallback(tick);
+    }
+
+    // Keep static pictures (or the Spectrum preview) painted on the layer itself
+    // so macOS never exposes a solid --cp-bg if a filtered <img> layer is purged on blur.
+    function pinStill(src) {
+      if (!layer) return;
+      if (!src) {
+        layer.style.removeProperty('background-image');
+        return;
+      }
+      const safe = String(src).replace(/["\\\n\r\u0000]/g, '');
+      layer.style.backgroundImage = `url("${safe}")`;
+    }
 
     const cleanup = [];
     const listen = (t, type, fn, opts) => {
@@ -41,12 +108,29 @@
     function syncVideoPlayback() {
       if (mediaEl?.tagName !== 'VIDEO') return;
       const busy = (typing && config.inputPriority) || (scrolling && config.freezeOnScroll);
-      const away = (pauseOnBlur || config.blurSaver) && (doc.hidden || !doc.hasFocus());
+      const away = pauseOnBlur && (doc.hidden || !doc.hasFocus());
       if (!activeEnabled || busy || away || (config.deepSleep && doc.hidden)) {
+        if (!mediaEl.paused) paintHold(mediaEl);
+        if (holdEl) {
+          holdEl.hidden = false;
+          pendingReveal = false;
+        }
         try { mediaEl.pause(); } catch {}
       } else {
-        if (!mediaEl.paused) return syncReading();
-        try { Promise.resolve(mediaEl.play()).catch(() => {}); } catch {}
+        if (!mediaEl.paused) {
+          if (holdEl && !holdEl.hidden && !pendingReveal) holdEl.hidden = true;
+          return syncReading();
+        }
+        if (holdEl && typeof mediaEl.requestVideoFrameCallback === 'function') {
+          pendingReveal = true;
+        } else if (holdEl) {
+          holdEl.hidden = true;
+        }
+        try {
+          Promise.resolve(mediaEl.play()).then(() => {
+            if (holdEl && typeof mediaEl?.requestVideoFrameCallback !== 'function') holdEl.hidden = true;
+          }).catch(() => { pendingReveal = false; });
+        } catch { pendingReveal = false; }
       }
       syncReading();
     }
@@ -91,12 +175,14 @@
     function removeLayer() {
       stopStream();
       clearOutgoing();
+      dropHold();
       if (mediaEl) {
         try { if (typeof mediaEl.pause === 'function') mediaEl.pause(); } catch {}
         mediaEl.remove();
         mediaEl = null;
       }
       if (layer) {
+        layer.style.removeProperty('background-image');
         layer.remove();
         layer = null;
       }
@@ -154,12 +240,14 @@
           ? sceneImageAsync(wp.scene, url => {
               if (destroyed || !mediaEl || mediaEl.dataset.source !== key || mediaEl.src === url) return;
               mediaEl.src = url;
+              pinStill(url);
               colors?.apply(mediaEl);
             })
           : stream?.url || mediaSrc;
         const canCrossfade = moving() && !cfg.performanceMode && mediaEl && mediaEl.tagName === 'IMG' && wantTag === 'IMG' && mediaEl.complete && mediaEl.naturalWidth > 0;
         clearOutgoing();
         stopStream();
+        dropHold();
         if (canCrossfade) {
           outgoingEl = mediaEl;
           outgoingEl.className = 'cp-wp-outgoing';
@@ -180,6 +268,7 @@
             // Playback is controlled by syncVideoPlayback, including while the window is hidden.
             mediaEl.preload = 'auto';
             mediaEl.playsInline = true;
+            watchFrames(mediaEl);
           }
           hostLayer.insertBefore(mediaEl, dimEl || null);
         }
@@ -204,6 +293,7 @@
             requestAnimationFrame(() => {
               if (destroyed || incoming !== mediaEl) return;
               incoming.style.opacity = '';
+              pinStill(incoming.currentSrc || incoming.src || finalSrc);
               fadeTimer = setTimeout(clearOutgoing, 280);
             });
           };
@@ -215,7 +305,10 @@
           }
         } else {
           mediaEl.src = finalSrc;
+          pinStill(wantTag === 'IMG' ? (mediaEl.currentSrc || finalSrc) : (spectrum && catalogs.videoPreview ? catalogs.videoPreview : ''));
         }
+      } else if (mediaEl) {
+        pinStill(wantTag === 'IMG' ? (mediaEl.currentSrc || mediaEl.src) : (spectrum && catalogs.videoPreview ? catalogs.videoPreview : ''));
       }
       syncVideoPlayback();
     }

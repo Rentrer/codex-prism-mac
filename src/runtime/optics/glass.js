@@ -153,5 +153,5 @@ function mountLiquidGlass(pacer, deferring) {
     const draft=deferred; deferred=null;
     if (draft) refreshMap(...draft);
   }
-  return {apply,move,suspend,flush,destroy(){release();maps.clear();}};
+  return {apply,move,resetLight,suspend,flush,destroy(){release();maps.clear();}};
 }

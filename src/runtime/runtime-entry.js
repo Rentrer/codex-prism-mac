@@ -1,5 +1,5 @@
 /* Renderer coordinator · Codex Prism · GPL-3.0-only · 2026-12-14 */
-let config = initial, disposed = false, dock, effects, mascot, caret, paper, colors, styleEl;
+let config = initial, disposed = false, dock, effects, mascot, caret, paper, colors, styleEl, batteryGuard, sidebarMotion;
 let thumbs = Object.create(null);
 const lifetime = new AbortController();
 const reducedQuery = win.matchMedia('(prefers-reduced-motion: reduce)');
@@ -12,11 +12,16 @@ const setAttr = (el, name, val) => {
 const mode = () => config.themeMode === 'auto' ? (de.dataset.theme === 'light' ? 'light' : 'dark') : config.themeMode;
 const palette = () => mode() === 'dark' ? config.darkPalette : config.lightPreset;
 const spectrum = () => config.accent !== 'follow' ? config.accent :
-  ['warm', 'alabaster'].includes(palette()) ? 'warm' : 'default';
-const motion = () => config.enabled && !reducedQuery.matches && de.dataset.reducedMotion !== 'true' ? config.motionLevel : 'off';
+  ['warm', 'alabaster'].includes(palette()) ? 'warm' :
+  (mode() === 'dark' && config.darkAuraStyle === 'neon' ? 'neon' : 'default');
+const perfActive = () => config.performanceMode || Boolean(batteryGuard?.isSaving?.());
+const motion = () => config.enabled && !reducedQuery.matches && de.dataset.reducedMotion !== 'true' && !batteryGuard?.isSaving?.() ? config.motionLevel : 'off';
 const moving = () => ['smooth', 'ultra'].includes(motion());
 const text = (zh, en) => (config.language === 'auto' ? de.lang || navigator.language : config.language).startsWith('zh') ? zh : en;
 const composerSel = '[data-composer-surface-variant]';
+const titlebarSel = 'header[data-app-shell-titlebar="true"]';
+// Both the caret and the rim follow sidebar width changes, including 26.1212.
+const layoutSel = '[data-app-shell-main-pane],[data-app-shell-left-panel-appearance],[data-app-shell-workspace-row] > aside:has([data-sidebar-navigation-root])';
 const editorSel = composerSel + ' :is(.ProseMirror, [contenteditable="true"], textarea)';
 const styleVar = (name, value) => de.style.setProperty('--codex-prism-' + name, value);
 
@@ -140,7 +145,7 @@ function applySliderFast(patch) {
   if (patch.wallpaper) paper.apply(config);
 }
 function runWithThemeTransition(fn) {
-  if (disposed || !moving() || config.performanceMode || doc.hidden || typeof doc.startViewTransition !== 'function') {
+  if (disposed || !moving() || perfActive() || doc.hidden || typeof doc.startViewTransition !== 'function') {
     fn();
     return;
   }
@@ -181,14 +186,17 @@ function patchConfig(patch, save = true) {
 function applyAll(refreshDock = true) {
   if (disposed) return;
   const on = config.enabled;
+  batteryGuard?.setEnabled?.(on && config.batterySaver);
   const attrs = {
     enabled: +on, palette: config.darkPalette, 'light-preset': config.lightPreset,
     theme: mode(), skin: palette(), accent: config.accent, motion: motion(),
-    'perf-mode': config.performanceMode ? 'performance' : null,
+    'perf-mode': perfActive() ? 'performance' : null,
+    'battery-saving': batteryGuard?.isSaving?.() ? '1' : null,
     'reduce-codex-motion': config.reduceCodexMotion ? '1' : null,
     'dot-background':config.dotBackground?'1':null,
     'title-style':config.immersiveTitle?config.titleStyle:null,
     corners: config.cornerStyle, bubble: config.bubbleStyle, glow: +(config.ambientGlow && config.intensity > 0),
+    'dark-aura': config.darkAura, 'dark-aura-style': config.darkAuraStyle,
     ligatures: +config.codeLigatures, 'ui-font': +(config.uiFont !== 'default'),
     'code-font': +(config.codeFont !== 'default'),
   };
@@ -209,7 +217,7 @@ function dispose() {
   disposed = true;
   clearTimeout(themeSwitchTimer); themeSwitchTimer = 0;
   lifetime.abort();
-  for (const object of [dock, effects, mascot, caret, colors, paper]) {
+  for (const object of [sidebarMotion, batteryGuard, dock, effects, mascot, caret, colors, paper]) {
     try { object?.destroy(); } catch (error) { console.warn('Prism cleanup', error.name); }
   }
   styleEl?.remove();
@@ -219,7 +227,7 @@ function dispose() {
   }
   for (const name of de?.getAttributeNames() || []) if (name.startsWith('data-codex-prism-')) de.removeAttribute(name);
   for (const name of [...(de?.style || [])]) if (name.startsWith('--codex-prism-')) de.style.removeProperty(name);
-  for (const key of ['Version', 'Instance', 'StateRevision', 'Dispose', 'ApplyHostState', 'IncomingMedia', 'MediaError', 'UpdateState']) {
+  for (const key of ['Version', 'Instance', 'StateRevision', 'Dispose', 'ApplyHostState', 'IncomingMedia', 'MediaError', 'UpdateState', 'Telemetry', 'HomeStats']) {
     delete win['__codexPrism' + key];
   }
 }
@@ -234,6 +242,8 @@ function boot() {
     doc.head.append(styleEl);
     paper = mountWallpaperEngine({ doc, win });
     colors = mountWallpaperColors();
+    batteryGuard = mountBatteryGuard({ doc, win, onChange: () => applyAll() });
+    sidebarMotion = mountSidebarMotion({ doc, win, getMotion: motion, isPerf: perfActive });
     caret = mountSmoothCaret();
     mascot = mountMascotCompanion();
     effects = mountConversation();
@@ -278,6 +288,8 @@ function boot() {
     };
     win.__codexPrismMediaError = reason => dock.mediaError(reason);
     win.__codexPrismUpdateState = dock.updateState;
+    win.__codexPrismTelemetry = payload => { if (!disposed) effects?.setTelemetry?.(payload); };
+    win.__codexPrismHomeStats = payload => { if (!disposed) effects?.setHomeStats?.(payload); };
     lastAppliedJson = JSON.stringify(config);
     applyAll();
     win.__codexPrismInstance = instance;

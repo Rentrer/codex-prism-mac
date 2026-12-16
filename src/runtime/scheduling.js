@@ -125,8 +125,40 @@ function mountHistoryWindow(onChange) {
   return {sync,bubbles,clear,dirty(){dirty=true;},last:()=>active?tail:null};
 }
 
-// One deadline per window. Pointer traffic only extends it, never starts a frame loop.
-function mountReadingClock(change) {
+const sidebarSurface='[data-app-action-sidebar-scroll],[data-sidebar-navigation-root]';
+
+// An overdue timeout can run before a backlog of wheel/scroll events. Let
+// those events and two consecutive paints through before restoring effects.
+// One deadline per burst, with a bounded fallback for throttled windows.
+function createScrollSettle(done) {
+  let timer=0, frame=0, deadline=0, prior=0;
+  function cancel(){
+    clearTimeout(timer);cancelAnimationFrame(frame);
+    timer=frame=deadline=prior=0;
+  }
+  function finish(){cancel();done();}
+  function checkFrame(){
+    const now=performance.now();
+    if(prior && now-prior<50) return finish();
+    prior=now;
+    frame=requestAnimationFrame(checkFrame);
+  }
+  function checkTime(){
+    const left=deadline-performance.now();
+    if(left>1){timer=setTimeout(checkTime,left);return;}
+    timer=setTimeout(finish,400);
+    frame=requestAnimationFrame(checkFrame);
+  }
+  function extend(){
+    if(frame)cancel();
+    deadline=performance.now()+250;
+    if(!timer)timer=setTimeout(checkTime,250);
+  }
+  return {extend,cancel};
+}
+
+// Reading through a list should not restart video decoding at full speed.
+function mountReadingClock(change,held) {
   const delay=4800;
   let timer=0, deadline=0, enabled=false, reading=false;
   function expire() {
@@ -150,7 +182,10 @@ function mountReadingClock(change) {
     if (!config.enabled || doc.hidden || !(config.onDemand || video)) return stop();
     enabled=true; touch();
   }
-  for(const type of ['pointerdown','pointermove','keydown','beforeinput','compositionend','wheel','touchstart'])
+  listen(doc,'pointermove',ev=>{
+    if(!held() && (!reading || !ev.target.closest?.(sidebarSurface)))touch();
+  },{passive:true,capture:true});
+  for(const type of ['pointerdown','keydown','beforeinput','compositionend','touchstart'])
     listen(doc,type,touch,{passive:true,capture:true});
   listen(win,'focus',touch);
   listen(doc,'visibilitychange',apply);

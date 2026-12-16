@@ -94,10 +94,10 @@ export function readCodexModelCatalog(homeDir = os.homedir()) {
   return [];
 }
 
-function listRecentRolloutFiles(sessionsDir) {
+function listRecentRolloutFiles(sessionsDir, force = false) {
   const now = Date.now();
   const cached = indexCache.get(sessionsDir);
-  if (cached && now - cached.at < INDEX_TTL_MS) return cached.files;
+  if (!force && cached && now - cached.at < INDEX_TTL_MS) return cached.files;
 
   const files = [];
   const walk = (dir, depth) => {
@@ -215,9 +215,11 @@ export function parseRolloutTail(text) {
   let turnContext = null;
 
   // Collect lightweight timing markers (timestamps + numeric output tokens only)
-  // for the latest turn so we can compute real TTFT and TPS.
+  // for the latest turn so we can compute real TTFT, TPS and active task start.
   const turnEvents = [];
   let seenTaskStart = false;
+  let seenTaskEnd = false;
+  let activeTaskStartedAt = 0;
 
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
@@ -226,8 +228,9 @@ export function parseRolloutTail(text) {
     const isRate = !rateLimits && line.includes('"rate_limits"');
     const isTurn = !turnContext && line.includes('"turn_context"');
     const isTaskStart = !seenTaskStart && line.includes('"task_started"');
+    const isTaskEnd = !seenTaskStart && !seenTaskEnd && (line.includes('"task_complete"') || line.includes('"turn_aborted"'));
     const isItemDone = !seenTaskStart && line.includes('"item_completed"');
-    if (!isToken && !isRate && !isTurn && !isTaskStart && !isItemDone) continue;
+    if (!isToken && !isRate && !isTurn && !isTaskStart && !isTaskEnd && !isItemDone) continue;
 
     let obj;
     try {
@@ -280,6 +283,13 @@ export function parseRolloutTail(text) {
     } else if (obj?.type === 'event_msg' && obj?.payload?.type === 'task_started' && sampledAt && !seenTaskStart) {
       turnEvents.push({ kind: 'start', ts: sampledAt });
       seenTaskStart = true;
+      if (!seenTaskEnd) activeTaskStartedAt = sampledAt;
+    } else if (
+      obj?.type === 'event_msg' &&
+      (obj?.payload?.type === 'task_complete' || obj?.payload?.type === 'turn_aborted') &&
+      !seenTaskStart
+    ) {
+      seenTaskEnd = true;
     } else if (obj?.type === 'event_msg' && obj?.payload?.type === 'item_completed' && sampledAt && !seenTaskStart) {
       turnEvents.push({ kind: 'item', ts: sampledAt });
     }
@@ -340,7 +350,7 @@ export function parseRolloutTail(text) {
     tokenCount.cacheBreak = cacheBreak;
   }
 
-  return { tokenCount, rateLimits, turnContext };
+  return { tokenCount, rateLimits, turnContext, activeTaskStartedAt };
 }
 
 function readRolloutSummary(entry) {
@@ -381,15 +391,27 @@ function isFresherRateLimits(candidate, current) {
   return score(candidate) > score(current);
 }
 
-export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '' } = {}) {
+export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '', force = false } = {}) {
   const models = readCodexModelCatalog(homeDir);
   const sessionsDir = path.join(homeDir, '.codex', 'sessions');
-  const files = listRecentRolloutFiles(sessionsDir);
   const safeId = sanitizeThreadId(threadId);
+  let files = listRecentRolloutFiles(sessionsDir, force);
 
   let targetEntry = null;
   if (safeId) {
     targetEntry = files.find((f) => f.name.toLowerCase().includes(safeId)) || null;
+    if (!targetEntry && !force) {
+      // A newly created or resumed rollout file may not be in the 8s directory index yet.
+      files = listRecentRolloutFiles(sessionsDir, true);
+      targetEntry = files.find((f) => f.name.toLowerCase().includes(safeId)) || null;
+    }
+    if (targetEntry) {
+      // Refresh stat on the active thread file so resumed turns never lag behind the 8s index TTL.
+      const fresh = safeStat(targetEntry.filePath);
+      if (fresh) {
+        targetEntry = { ...targetEntry, mtimeMs: fresh.mtimeMs, size: fresh.size };
+      }
+    }
   }
 
   let sessionSummary = targetEntry ? readRolloutSummary(targetEntry) : null;
@@ -416,7 +438,7 @@ export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '' } = {
 
   const activeEntry = targetEntry || latestEntry;
   const session =
-    sessionSummary && (sessionSummary.tokenCount || sessionSummary.turnContext)
+    sessionSummary && (sessionSummary.tokenCount || sessionSummary.turnContext || sessionSummary.activeTaskStartedAt > 0)
       ? {
           threadId: safeId || extractThreadIdFromRolloutName(activeEntry?.name),
           matchedExact: Boolean(targetEntry),
@@ -431,6 +453,7 @@ export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '' } = {
           latestTps: sessionSummary.tokenCount?.latestTps ?? null,
           avgTps: sessionSummary.tokenCount?.avgTps ?? null,
           ttftSeconds: sessionSummary.tokenCount?.ttftSeconds ?? null,
+          activeTaskStartedAt: sessionSummary.activeTaskStartedAt || 0,
           sampledAt: sessionSummary.tokenCount?.sampledAt ?? (activeEntry ? Math.round(activeEntry.mtimeMs) : null),
         }
       : null;
@@ -446,6 +469,7 @@ export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '' } = {
     session?.lastUsage?.cachedInputTokens || 0,
     session?.latestTps ?? 0,
     session?.ttftSeconds ?? 0,
+    session?.activeTaskStartedAt || 0,
     rateLimits?.primary?.usedPercent ?? -1,
     rateLimits?.secondary?.usedPercent ?? -1,
     rateLimits?.primary?.resetsAt ?? 0,

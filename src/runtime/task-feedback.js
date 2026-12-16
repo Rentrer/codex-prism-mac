@@ -9,6 +9,7 @@ function mountTaskFeedback() {
   let detTokEl, detCacheEl, detFilesEl, detModelEl, scrollBtnEl;
   let live = { phase: 'idle' }, demo, started = 0, stamp = '', lastPhase = 'idle', placed = false;
   let intent = -Infinity, liveStarted = 0, parked = null;
+  let telemetryTaskStartAt = 0;
   let hovered = false, expanded = false, hoverTimer = 0, leaveTimer = 0, maxIslandW = 356;
   let pendingReturn = null, returnHoldTimer = 0, returnPulse = false;
 
@@ -29,7 +30,65 @@ function mountTaskFeedback() {
 
   function fmtElapsed(ms) {
     const secs = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
-    return Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0');
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    const s = secs % 60;
+    return h > 0
+      ? h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0')
+      : m + ':' + String(s).padStart(2, '0');
+  }
+
+  function parseElapsedText(raw) {
+    if (!raw || raw.length > 32) return -1;
+    const s = String(raw).trim();
+    if (!s) return -1;
+    // Matches "15分钟 14秒", "1小时 2分钟 3秒", "42秒", "15分 14秒"
+    let m = s.match(/^(?:(\d{1,2})\s*(?:小时|时)\s*)?(?:(\d{1,3})\s*(?:分钟|分)\s*)?(?:(\d{1,2})\s*秒)?$/);
+    if (m && (m[1] != null || m[2] != null || m[3] != null)) {
+      return Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0);
+    }
+    // Matches "15m 14s", "1h 2m 3s", "42s"
+    m = s.match(/^(?:(\d{1,2})\s*h\s*)?(?:(\d{1,3})\s*m\s*)?(?:(\d{1,2})\s*s)?$/i);
+    if (m && (m[1] != null || m[2] != null || m[3] != null)) {
+      return Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0);
+    }
+    // Matches "15:14" or "1:02:03"
+    m = s.match(/^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})$/);
+    if (m) {
+      return Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+    }
+    return -1;
+  }
+
+  function readHostElapsedSec(turnNode) {
+    const scopes = [box?.closest?.('[data-thread-scroll-footer]'), turnNode || live?.turn].filter(Boolean);
+    for (const scope of scopes) {
+      const nodes = scope.querySelectorAll?.('.tabular-nums,[data-elapsed],time');
+      if (!nodes?.length) continue;
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const n = nodes[i];
+        if ((box && box.contains(n)) || inactiveSurface(n)) continue;
+        if (n.closest?.('#codex-prism-task-island,.cp-mini-vial,.cp-pulse-bar,[data-markdown-text-style],[data-conversation-role="user"]')) continue;
+        const secs = parseElapsedText(n.textContent || '');
+        if (secs >= 0) return secs;
+      }
+    }
+    return -1;
+  }
+
+  function syncClockFromLive(force = false, turnNode = null) {
+    if (demo) return;
+    let hostSec = readHostElapsedSec(turnNode);
+    if (hostSec < 0 && telemetryTaskStartAt > 0) {
+      const diff = Math.floor((Date.now() - telemetryTaskStartAt) / 1000);
+      if (diff >= 0 && diff < 86400) hostSec = diff;
+    }
+    if (hostSec < 0) return;
+    const now = performance.now();
+    const localSec = started > 0 ? Math.max(0, Math.floor((now - started) / 1000)) : -1;
+    if (force || localSec < 0 || Math.abs(hostSec - localSec) >= 2) {
+      started = liveStarted = now - hostSec * 1000;
+    }
   }
 
   function readModelLabel(target) {
@@ -231,6 +290,7 @@ function mountTaskFeedback() {
   }
 
   function tick() {
+    if (!demo && live.phase === 'working') syncClockFromLive(false);
     if (clock) clock.textContent = fmtElapsed(performance.now() - started);
   }
 
@@ -513,7 +573,7 @@ function mountTaskFeedback() {
 
   function clear() {
     endDemo(); dropIsland(); stopFlow(); resetStream();
-    pendingReturn = null;
+    pendingReturn = null; telemetryTaskStartAt = 0;
     live = { phase: 'idle' }; lastPhase = 'idle'; pane = box = null; started = 0;
   }
 
@@ -527,6 +587,8 @@ function mountTaskFeedback() {
     if (began) {
       intent = -Infinity;
       liveStarted = parked?.owner.deref() === target && parked.turn?.deref() === state.turn ? parked.time : performance.now();
+      started = liveStarted;
+      syncClockFromLive(true, state.turn);
       if (!parked) resetStream();
     }
     parked = null;
@@ -558,6 +620,16 @@ function mountTaskFeedback() {
     pendingReturn = savedReturn;
   }
 
+  function setTelemetry(payload) {
+    const sess = payload?.session;
+    const ts = Number(sess?.activeTaskStartedAt || 0);
+    telemetryTaskStartAt = Number.isFinite(ts) && ts > 0 && sess?.matchedExact !== false ? ts : 0;
+    if (!demo && live.phase === 'working' && telemetryTaskStartAt > 0) {
+      syncClockFromLive(false);
+      if (clock) clock.textContent = fmtElapsed(performance.now() - started);
+    }
+  }
+
   listen(win, 'resize', position);
-  return { apply, preview, clear, suspend };
+  return { apply, preview, clear, suspend, setTelemetry };
 }

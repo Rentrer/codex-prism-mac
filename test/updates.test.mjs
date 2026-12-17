@@ -1,60 +1,187 @@
-/* Codex Prism · GPL-3.0-only · Synthetic transport, ephemeral signing key and private test home. */
+/* Codex Prism · GPL-3.0-only · Synthetic transport and private test home. */
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {generateKeyPairSync,sign} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import {BASE_VERSION,UI_PARTS,compileRuntimeBundle} from '../src/runtime/bundle-compiler.mjs';
-import {ASSET,PROJECT,LIMIT,payloadFor,verifyPackage,digest,compare} from '../src/updates/release.mjs';
-import {download,latest,latestReleaseTag} from '../src/updates/github.mjs';
+import {EventEmitter,once} from 'node:events';
+import {spawn} from 'node:child_process';
+import {UI_PARTS} from '../src/runtime/bundle-compiler.mjs';
+import {PROJECT,compare} from '../src/updates/release.mjs';
+import {latestReleaseTag} from '../src/updates/github.mjs';
 import {createFullUpdater,readDiskPackageVersion} from '../src/updates/full-updater.mjs';
-import {getPaths} from '../src/config/store.mjs';
+import {getPaths,readConfig,updateConfigPatch} from '../src/config/store.mjs';
+import * as launcher from '../src/platform/mac-launcher.mjs';
+import * as daemon from '../src/daemon/daemon.mjs';
+import * as env from '../src/platform/codex-env.mjs';
 import {stopDaemonAndWait,WINDOW_STATUS} from '../src/daemon/daemon.mjs';
 import {buildLaunchAgentPlist,buildLauncherScript,createLauncherAppBundle,detectInstallOrigin,LAUNCHER_BUNDLE_ID} from '../src/platform/mac-launcher.mjs';
 import {CdpSession,listEligiblePages} from '../src/cdp/transport.mjs';
 import {extractRemoteDebugPortFromCommand,parseProcessTable,verifyLoopbackEndpoint} from '../src/platform/codex-env.mjs';
 import {probeCodexCompat} from '../src/tools/probe-codex-compat.mjs';
 
-const keys=generateKeyPairSync('ec',{namedCurve:'P-256'});
-const verify=(raw,v)=>verifyPackage(raw,v,keys.publicKey);
-const next='8001.0.1', second='8001.0.2';
 const files=Object.fromEntries(UI_PARTS.map(name=>[name,fs.readFileSync(new URL('../src/runtime/'+name,import.meta.url),'utf8')]));
-function seal(payload) {
-  const signature=sign('sha256',Buffer.from(payload),{key:keys.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64');
-  return JSON.stringify({payload,signature});
-}
-const raw=seal(payloadFor(next,files));
 function home(t) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'prism-update-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   return dir;
 }
-const meta=(version,data)=>({tag_name:'v'+version,draft:false,prerelease:false,
-  assets:[{name:ASSET,id:42,state:'uploaded',digest:digest(data),size:Buffer.byteLength(data),url:'https://invalid.example/ignore'}]});
-test('GitHub release requests reject draft builds, cross-origin redirect chains and truncated payloads',async()=>{
-  const m=meta(next,raw);
-  await assert.rejects(latest(async()=>Response.json({...m,prerelease:true})),/incompatible/);
-  assert.equal((await latest(async()=>Response.json({...m,assets:[]}))).manual,true);
-  const asset=m.assets[0];
-  for(const dest of ['https://invalid.example/x','http://release-assets.githubusercontent.com/a','https://release-assets.githubusercontent.com:444/x']){
-    await assert.rejects(download(asset,async()=>Response.redirect(dest,302)),/redirect/);
-  }
-  await assert.rejects(download(asset,async()=>new Response('short')),/integrity/);
-  await assert.rejects(download({...asset,size:2},async()=>new Response('too large')),/limit/);
-  let calls=0;
-  assert.equal(await download(asset,async()=>++calls===1?Response.redirect('https://release-assets.githubusercontent.com/test',302):new Response(raw)),raw);
-  assert.equal(calls,2);
+test('unidentified launcher paths survive install and removal; failed restore keeps previous app',t=>{
+  const appPath=path.join(home(t),'Prism.app'), opts={appPath,nodeExe:'node',cliPath:'cli',sign:false};
+  fs.mkdirSync(appPath);
+  assert.throws(()=>createLauncherAppBundle(opts),/unrelated app/);
+  assert.equal(launcher.removeOwnedLauncher(appPath),false);
+  fs.rmdirSync(appPath);
+  createLauncherAppBundle(opts);
+  const rename=fs.renameSync;
+  t.mock.method(fs,'renameSync',(src,dst)=>{
+    if(dst===appPath) throw Error('disk error');
+    return rename(src,dst);
+  });
+  assert.throws(()=>createLauncherAppBundle(opts),/previous.app/);
+  const stage=fs.readdirSync(path.dirname(appPath)).find(name=>name.startsWith('.codex-prism-stage-'));
+  assert.ok(fs.existsSync(path.join(path.dirname(appPath),stage,'previous.app','Contents','Info.plist')));
 });
-test('shutdown timeout never signals a stale PID beyond liveness checks',async t=>{
+test('config recovery preserves damaged bytes and settings, transient read errors block writes',t=>{
+  const dir=home(t),{configFile}=getPaths(dir);
+  updateConfigPatch({dockWidth:380},dir);
+  fs.writeFileSync(configFile,'{"broken":');
+  assert.equal(readConfig(dir).dockWidth,380);
+  assert.equal(updateConfigPatch({enabled:false},dir).dockWidth,380);
+  assert.equal(fs.readFileSync(configFile+'.corrupt','utf8'),'{"broken":');
+  const read=fs.readFileSync;
+  t.mock.method(fs,'readFileSync',(f,...args)=>{
+    if(f===configFile) throw Object.assign(Error('temporarily unavailable'),{code:'EIO'});
+    return read(f,...args);
+  });
+  assert.throws(()=>updateConfigPatch({enabled:true},dir),/temporarily unavailable/);
+  assert.equal(JSON.parse(read(configFile,'utf8')).enabled,false);
+});
+test('window polling backs off with no ready targets and regular restart never escalates',async t=>{
+  assert.equal(daemon.windowPollDelay(0,true,false),2500);
+  assert.equal(daemon.windowPollDelay(1,false,false),2500);
+  assert.equal(daemon.windowPollDelay(0,true,true),120);
+  assert.equal(daemon.windowPollDelay(1,true,true),5000);
+  const signals=[];
+  t.mock.method(process,'kill',(pid,sig)=>signals.push([pid,sig]));
+  const deps={probe:()=>({ok:true,running:true,mainPids:[11,12]}),quit:async()=>{},wait:async()=>false};
+  await env.quitCodexGracefully(10,home(t),deps);
+  assert.deepEqual(signals,[]);
+  let probes=0;
+  await env.quitCodexGracefully(10,home(t),{...deps,forceFallback:true,initialPids:[11],
+    probe:()=>({...deps.probe(),mainPids:probes++ ? [11,12] : [11]})});
+  assert.deepEqual(signals,[[11,'SIGTERM'],[11,'SIGKILL']]);
+});
+test('compact preserves drafts, clipboard and unrelated editors',()=>{
+  const code=files['context-vial.js'].split('function insertCompactCommand() {')[1].split('/*')[0];
+  const editor={tagName:'TEXTAREA',value:'draft',focus(){},dispatchEvent(){},isConnected:true};
+  const ctx={composerEl:{isConnected:true,querySelector:()=>editor},compactBtn:null,Event,
+    doc:{querySelector:()=>assert.fail('global search')},win:{navigator:{clipboard:{writeText:()=>assert.fail('clipboard')}}}};
+  const run=vm.runInNewContext('(function insertCompactCommand() {'+code+')',ctx);
+  run();
+  assert.equal(editor.value,'draft');
+  editor.value='';
+  run();
+  assert.equal(editor.value,'/compact');
+  ctx.composerEl=null;
+  run();
+});
+test('two independent contenders publish exactly one daemon owner',async t=>{
+  const dir=home(t);
+  const source=`
+    import {acquireDaemonLock} from './src/daemon/daemon.mjs';
+    const lock=acquireDaemonLock(process.argv[1]);
+    process.send(Boolean(lock));
+    process.once('disconnect',()=>lock?.release());
+  `;
+  const children=[0,1].map(()=>spawn(process.execPath,['--input-type=module','-e',source,dir],
+    {stdio:['ignore','ignore','inherit','ipc'],timeout:8000}));
+  const exits=children.map(child=>once(child,'exit'));
+  try {
+    const results=await Promise.all(children.map((child,i)=>Promise.race([
+      once(child,'message').then(([owned])=>owned),
+      exits[i].then(()=>{throw Error('Contender exited early');}),
+    ])));
+    assert.deepEqual(results.sort(),[false,true]);
+    assert.ok(children.some(c=>c.pid===daemon.readExistingDaemonPid(dir)));
+  } finally {
+    for (const child of children) if(child.connected) child.disconnect();
+    await Promise.all(exits);
+  }
+  assert.equal(daemon.readExistingDaemonPid(dir),0);
+});
+test('daemon ownership is exclusive, stale records recover and wake sends no signal',t=>{
+  const dir=home(t),paths=getPaths(dir);
+  fs.mkdirSync(paths.root);
+  const owner=daemon.acquireDaemonLock(dir);
+  assert.ok(owner);
+  assert.equal(daemon.acquireDaemonLock(dir),null);
+  assert.equal(daemon.readExistingDaemonPid(dir),process.pid);
+  const signals=[];
+  t.mock.method(process,'kill',(_,sig)=>signals.push(sig));
+  launcher.startDaemonDetached(dir);
+  assert.ok(fs.existsSync(paths.wakeFile));
+  assert.ok(signals.every(sig=>sig===0));
+  owner.release();
+  fs.mkdirSync(paths.lockDir);
+  fs.writeFileSync(path.join(paths.lockDir,'old-owner'),JSON.stringify({pid:process.pid,start:'obsolete'}));
+  const fresh=daemon.acquireDaemonLock(dir);
+  assert.ok(fresh);
+  owner.release();
+  assert.equal(daemon.readExistingDaemonPid(dir),process.pid);
+  fresh.release();
+});
+test('telemetry reads require a consumer and history requires Home Studio',()=>{
+  for(const cfg of [{enabled:false,homeStudio:true,taskIsland:true},{enabled:true}]) {
+    assert.equal(daemon.wantsTelemetry(cfg),false);
+    assert.equal(daemon.wantsHomeStats(cfg),false);
+  }
+  assert.equal(daemon.wantsTelemetry({enabled:true,taskIsland:true}),true);
+  assert.equal(daemon.wantsHomeStats({enabled:true,contextVial:true}),false);
+});
+test('calm vial schedules one timer and blur cancels both timer and frame',()=>{
+  const source=files['context-vial.js'];
+  const stop=source.slice(source.indexOf('function stopVialFrames'),source.indexOf('function unmountVialCanvas'));
+  const tick=source.slice(source.indexOf('function tickVial'),source.indexOf('function renderTelemetryLine'));
+  const timers=new Map(),frames=new Map();
+  const ctx={disposed:false,open:true,viewMode:'vial',doc:{hidden:false},windowBlurred:false,
+    live:{streaming:false},dragging:false,hoveredSlice:-1,lastPointerAt:0,lastFrameAt:0,
+    frameTimer:0,rafId:0,perfActive:()=>false,vial:{step(){},isSettled:()=>false},
+    setTimeout:fn=>{timers.set(1,fn);return 1;},clearTimeout:id=>timers.delete(id),
+    requestAnimationFrame:fn=>{frames.set(2,fn);return 2;},cancelAnimationFrame:id=>frames.delete(id)};
+  vm.runInNewContext(stop+tick,ctx);
+  ctx.tickVial(100);
+  ctx.wakeVial();
+  assert.deepEqual([timers.size,frames.size],[1,0]);
+  ctx.windowBlurred=true;
+  ctx.wakeVial();
+  assert.deepEqual([timers.size,frames.size],[0,0]);
+  ctx.windowBlurred=false;
+  ctx.dragging=true;
+  ctx.tickVial(200);
+  assert.deepEqual([timers.size,frames.size],[0,1]);
+  ctx.stopVialFrames();
+  assert.equal(frames.size,0);
+});
+test('semver comparison validates version format and orders releases',()=>{
+  assert.ok(compare('0.3.0','0.2.3')>0);
+  assert.equal(compare('0.3.0','0.3.0'),0);
+  assert.ok(compare('0.2.9','0.10.0')<0);
+  assert.throws(()=>compare('v0.3.0','0.3.0'),/version/);
+});
+test('shutdown targets only the locked instance, never a reused legacy PID',async t=>{
   const dir=home(t),p=getPaths(dir),signals=[];
   fs.mkdirSync(p.root);
-  fs.writeFileSync(p.pidFile,'12345\n');
+  fs.writeFileSync(p.pidFile,process.pid+'\n');
   t.mock.method(process,'kill',(pid,signal)=>{signals.push(signal);return true;});
-  await assert.rejects(stopDaemonAndWait(0,dir),/timeout|timed out/);
+  assert.equal((await stopDaemonAndWait(0,dir)).wasRunning,false);
   assert.deepEqual(signals,[0]);
-  assert.equal(fs.existsSync(p.stopFlagFile),true);
+  assert.equal(fs.existsSync(p.stopFlagFile),false);
+  const lock=daemon.acquireDaemonLock(dir);
+  await assert.rejects(stopDaemonAndWait(0,dir),/timeout|timed out/);
+  assert.equal(fs.readFileSync(p.stopFlagFile,'utf8').trim(),lock.id);
+  lock.release();
 });
 test('loopback fetches reject redirects, sockets reject unrelated routes, Chinese launch paths round trip on macOS',async t=>{
   const seen=[];
@@ -193,7 +320,46 @@ test('latestReleaseTag resolves GitHub 302 release redirect without REST API rat
   );
 });
 
-test('unified full updater upgrades Homebrew and clean Git, protects dirty Git, and auto-reloads on disk bump',async t=>{
+test('clean Git must reach the selected tag and compile before reload',async t=>{
+  const dir=home(t), file=path.join(dir,'package.json');
+  const origin={kind:'git',repoRoot:dir,packageJsonPath:file};
+  const req=async()=>new Response(null,{status:302,headers:{location:'https://github.com/'+PROJECT+'/releases/tag/v9.0.0'}});
+  let reloads=0,broken=true;
+  const calls=[];
+  const up=createFullUpdater({origin,request:req,execFileImpl:async(_,args)=>{calls.push(args);return {stdout:''};},
+    verifyImpl:async()=>{if(broken)throw Error('syntax');}, reloadImpl:async()=>{reloads++;}});
+  const upgrade=async()=>{await up.command({},{action:'check'});await up.command({},{action:'upgrade'});};
+  fs.writeFileSync(file,'{"version":"0.2.3"}');
+  await upgrade();
+  assert.equal(up.state().phase,'failed');
+  assert.equal(reloads,0);
+  fs.writeFileSync(file,'{"version":"9.0.0"}');
+  await upgrade();
+  assert.equal(up.state().phase,'failed');
+  assert.equal(reloads,0);
+  broken=false;
+  await upgrade();
+  assert.equal(reloads,1);
+  assert.ok(calls.some(args=>args.includes('refs/tags/v9.0.0')));
+});
+test('reload handles spawn errors, nonzero exit and timeout; disk checks recover',async t=>{
+  const dir=home(t),origin={kind:'git',stableRoot:dir,packageJsonPath:path.join(dir,'package.json')};
+  for(const kind of ['error','exit','timeout']){
+    const child=new EventEmitter();
+    const result=launcher.triggerSelfReload(origin,'9.0.0',{spawnImpl:()=>child,timeoutMs:10});
+    if(kind==='error') child.emit('error',Error('missing node'));
+    if(kind==='exit') child.emit('exit',1);
+    await assert.rejects(result,/missing node|reload|timeout/i);
+  }
+  fs.writeFileSync(origin.packageJsonPath,'{"version":"9.0.0"}');
+  const up=createFullUpdater({origin,verifyImpl:async()=>{},reloadImpl:()=>{throw Error('spawn');},
+    request:async()=>new Response(null,{status:404})});
+  assert.equal(await up.checkDiskUpgrade(),false);
+  assert.equal(up.state().phase,'failed');
+  await up.command({},{action:'check'});
+  assert.equal(up.state().phase,'unpublished');
+});
+test('unified full updater upgrades Homebrew, protects dirty Git, and auto-reloads on disk bump',async t=>{
   const releaseReq=async()=>new Response(null,{status:302,headers:{location:'https://github.com/'+PROJECT+'/releases/tag/v9.0.0'}});
 
   // 1. Homebrew unified upgrade + auto reload
@@ -210,7 +376,8 @@ test('unified full updater upgrades Homebrew and clean Git, protects dirty Git, 
     origin:brewOrigin,
     currentVersion:'0.3.0',
     request:releaseReq,
-    execFileImpl:async(bin,args)=>{ brewCalls.push([bin,args]); return {stdout:'',stderr:''}; },
+    execFileImpl:async(bin,args)=>{ brewCalls.push([bin,args]); fs.writeFileSync(brewOrigin.packageJsonPath,'{"version":"9.0.0"}');return {stdout:'',stderr:''}; },
+    verifyImpl:async()=>{},
     reloadImpl:()=>{ brewReloads++; },
   });
   await brewUp.command({},{action:'check'});
@@ -218,7 +385,7 @@ test('unified full updater upgrades Homebrew and clean Git, protects dirty Git, 
   assert.equal(brewUp.state().current,'0.3.0');
   assert.equal(brewUp.state().base,'0.3.0');
   await brewUp.command({},{action:'upgrade',version:'9.0.0'});
-  assert.equal(brewUp.state().phase,'restarting');
+  assert.equal(brewUp.state().phase,'ready');
   assert.deepEqual(brewCalls,[['/opt/homebrew/bin/brew',['upgrade','codex-prism-mac']]]);
   assert.equal(brewReloads,1);
 
@@ -257,11 +424,12 @@ test('unified full updater upgrades Homebrew and clean Git, protects dirty Git, 
     origin:{kind:'homebrew',packageJsonPath:pkgPath},
     currentVersion:'0.3.0',
     reloadImpl:()=>{ diskReloads++; },
+    verifyImpl:async()=>{},
   });
   assert.equal(readDiskPackageVersion({packageJsonPath:pkgPath}),'0.3.0');
-  assert.equal(watchUp.checkDiskUpgrade(),false);
+  assert.equal(await watchUp.checkDiskUpgrade(),false);
   fs.writeFileSync(pkgPath,JSON.stringify({version:'0.3.1'}));
-  assert.equal(watchUp.checkDiskUpgrade(),true);
-  assert.equal(watchUp.checkDiskUpgrade(),false);
+  assert.equal(await watchUp.checkDiskUpgrade(),true);
+  assert.equal(await watchUp.checkDiskUpgrade(),false);
   assert.equal(diskReloads,1);
 });

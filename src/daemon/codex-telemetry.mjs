@@ -1,23 +1,109 @@
 /**
  * Codex Prism (macOS) — Read-Only Local Codex Model Catalog & Quota Telemetry
- * Reads ONLY model specs (~/.codex/models_cache.json) and numeric token/rate-limit
- * events from local rollout JSONL tails (~/.codex/sessions). Never reads prompts,
- * assistant messages, tool outputs, or credentials.
+ * Local rollout tails include messages and tool arguments. Only metadata and
+ * numeric summaries are returned or cached.
  * Licensed under GPL-3.0-only
  */
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { createLimitResolver } from './context-config.mjs';
 
 const TAIL_BYTES_FAST = 196_608;
 const TAIL_BYTES_DEEP = 1_048_576;
 const MAX_SESSION_SCAN = 2_000;
 const RATE_LIMIT_SCAN = 24;
 const INDEX_TTL_MS = 8_000;
+const SQLITE_LOOKUP_TTL_MS = 3_000;
+const TOOL_CALL_TYPES = new Set(['function_call', 'custom_tool_call', 'web_search_call', 'mcp_tool_call']);
 
+const projectDirectory = Symbol('private project directory');
 const modelCache = new Map(); // filePath -> { stamp, models }
 const fileSummaryCache = new Map(); // filePath -> { stamp, summary }
 const indexCache = new Map(); // sessionsDir -> { at, files }
+const sqlitePathCache = new Map(); // `${codexDir}|${threadId}` -> { at, filePath }
+const missingThreadCache = new Map(); // `${sessionsDir}|${threadId}` -> at
+
+let sqliteMod = undefined;
+function getSqliteSync() {
+  if (sqliteMod !== undefined) return sqliteMod;
+  try {
+    const req = createRequire(import.meta.url);
+    sqliteMod = req('node:sqlite');
+  } catch {
+    sqliteMod = null;
+  }
+  return sqliteMod;
+}
+
+function findLatestStateDb(codexDir) {
+  let names;
+  try {
+    names = fs.readdirSync(codexDir);
+  } catch {
+    return '';
+  }
+  const dbs = names
+    .filter((n) => /^state(?:_\d+)?\.sqlite$/i.test(n))
+    .map((n) => {
+      const m = n.match(/^state_(\d+)\.sqlite$/i);
+      return { name: n, ver: m ? Number(m[1]) : -1 };
+    })
+    .sort((a, b) => (b.ver !== a.ver ? b.ver - a.ver : a.name < b.name ? 1 : -1));
+  return dbs.length ? path.join(codexDir, dbs[0].name) : '';
+}
+
+function isReadableRolloutInside(codexDir, rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+  let root, resolved;
+  try {
+    root = fs.realpathSync(codexDir);
+    resolved = fs.realpathSync(rawPath.trim());
+  } catch { return null; }
+  if (!resolved.endsWith('.jsonl')) return null;
+  if (!['sessions','archived_sessions'].some(dir=>resolved.startsWith(path.join(root,dir)+path.sep))) return null;
+  const st = safeStat(resolved);
+  if (!st || !st.isFile()) return null;
+  return { filePath: path.resolve(rawPath.trim()), name: path.basename(resolved), mtimeMs: st.mtimeMs, size: st.size };
+}
+
+/**
+ * Resolve the latest rollout_path for a thread from ~/.codex/state_*.sqlite (read-only).
+ * Handles Codex compaction / rollout continuation where the original file stays on disk
+ * while Codex starts writing to a new rollout file recorded in SQLite.
+ */
+export function lookupSqliteRolloutEntry(codexDir, safeId, force = false) {
+  if (!safeId) return null;
+  const key = `${codexDir}|${safeId}`;
+  const now = Date.now();
+  const cached = sqlitePathCache.get(key);
+  const cachedEntry = cached?.filePath ? isReadableRolloutInside(codexDir, cached.filePath) : null;
+  if (!force && cached && now - cached.at < SQLITE_LOOKUP_TTL_MS) {
+    return cachedEntry;
+  }
+
+  const sqlite = getSqliteSync();
+  const dbPath = sqlite?.DatabaseSync ? findLatestStateDb(codexDir) : '';
+  if (!dbPath) return cachedEntry;
+
+  let db = null;
+  try {
+    db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+    const row = db.prepare('SELECT rollout_path FROM threads WHERE id = ? LIMIT 1').get(safeId);
+    const entry = isReadableRolloutInside(codexDir, row?.rollout_path);
+    sqlitePathCache.set(key, { at: now, filePath: entry?.filePath || '' });
+    if (sqlitePathCache.size > 64) {
+      const oldest = sqlitePathCache.keys().next().value;
+      if (oldest) sqlitePathCache.delete(oldest);
+    }
+    return entry || cachedEntry;
+  } catch {
+    return cachedEntry;
+  } finally {
+    try { db?.close?.(); } catch {}
+  }
+}
 
 function safeStat(filePath) {
   try {
@@ -139,7 +225,7 @@ function readTailChunk(filePath, size, maxBytes) {
     let text = buf.subarray(0, bytesRead).toString('utf8');
     if (start > 0) {
       const firstNewline = text.indexOf('\n');
-      if (firstNewline >= 0) text = text.slice(firstNewline + 1);
+      text = firstNewline >= 0 ? text.slice(firstNewline + 1) : '';
     }
     return text;
   } catch {
@@ -207,48 +293,168 @@ function normalizeRateLimits(raw, sampledAt) {
   };
 }
 
+// For content-bearing records only keep the small, flat rollout header.
+// Unknown layouts are skipped rather than decoding a message to count it.
+export function rolloutMetadata(line) {
+  if (!line.includes('"response_item"') && !/"(?:user_message|task_complete|item_completed|agent_message)"/.test(line)) {
+    return JSON.parse(line);
+  }
+  const split = line.search(/"payload"\s*:\s*\{/);
+  if (split < 0) return null;
+  const header = line.slice(0,split);
+  const payload = line.slice(split,split+512);
+  const type = header.match(/"type"\s*:\s*"(\w+)"/)?.[1];
+  const kind = payload.match(/^"payload"\s*:\s*\{\s*"type"\s*:\s*"(\w+)"/)?.[1];
+  const role = payload.match(/"role"\s*:\s*"(assistant|user)"/)?.[1];
+  const timestamp = header.match(/"timestamp"\s*:\s*"([0-9T:.+Z-]+)"/)?.[1];
+  const metadata = {type:kind,role};
+  if (kind === 'item_completed') {
+    metadata.itemType = payload.match(/"item"\s*:\s*\{\s*"type"\s*:\s*"(\w+)"/)?.[1];
+  } else if (kind === 'task_complete') {
+    // Codex appends timing after last_agent_message. Escaped keys in the
+    // message cannot match a JSON member delimiter followed by a bare key.
+    const tail = line.slice(-512);
+    const ms = Number(tail.match(/,\s*"time_to_first_token_ms"\s*:\s*(\d+)\s*[,}]/)?.[1]);
+    if (Number.isSafeInteger(ms)) metadata.time_to_first_token_ms = ms;
+  }
+  return {type,timestamp,payload:metadata};
+}
+
+// Both tail reads and deeper recovery visit events newest first. Keep only
+// numeric anchors for this turn, regardless of the number of tool calls.
+function turnTiming() {
+  let start, first, last, previous, reported, total = 0;
+  let ended = false, closed = false;
+  function observe(payload, ts, output = 0) {
+    if (closed) return;
+    switch (payload.type) {
+      case 'task_started':
+        start = ts;
+        closed = true;
+        break;
+      case 'task_complete':
+      case 'turn_aborted':
+        if (ended) { closed = true; break; }
+        ended = true;
+        reported = payload.time_to_first_token_ms;
+        break;
+      case 'token_count':
+        if (!ts || !output) break;
+        if (!last) last = {ts, output};
+        else previous ??= ts;
+        total += output;
+        first = ts;
+        break;
+      case 'item_completed':
+        // Older logs omit the item type. Ignore typed echoes and tool events.
+        if (ts && (!payload.itemType || ['AgentMessage','Reasoning'].includes(payload.itemType))) first = ts;
+        break;
+    }
+  }
+  function rate(tokens, elapsed, limit) {
+    if (!(elapsed >= 250 && elapsed <= limit)) return null;
+    const tps = tokens * 1000 / elapsed;
+    return tps >= 0.5 && tps <= 600 ? Math.round(tps * 10) / 10 : null;
+  }
+  function metrics() {
+    const delay = first - start;
+    const ttftSeconds = Number.isSafeInteger(reported) ? Math.round(reported / 10) / 100 :
+      start && delay >= 150 && delay <= 180000 ? Math.round(delay / 10) / 100 : null;
+    return {
+      latestTps: last ? rate(last.output, last.ts - (previous ?? start), 300000) : null,
+      avgTps: last && start ? rate(total, last.ts - start, 600000) : null,
+      ttftSeconds,
+    };
+  }
+  return {observe,metrics,get closed(){return closed;}};
+}
+
 export function parseRolloutTail(text) {
   const lines = String(text || '').split('\n');
+  let compacted = false, beforeCompaction = false;
   let tokenCount = null;
   let prevCacheRate = null;
   let rateLimits = null;
-  let turnContext = null;
+  let turnContext = null, directory;
 
-  // Collect lightweight timing markers (timestamps + numeric output tokens only)
-  // for the latest turn so we can compute real TTFT, TPS and active task start.
-  const turnEvents = [];
+  const timing = turnTiming();
   let seenTaskStart = false;
   let seenTaskEnd = false;
   let activeTaskStartedAt = 0;
+  let turns = 0;
+  let turnSteps = 0;
+  let totalSteps = 0;
 
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
     if (!line) continue;
-    const isToken = line.includes('"token_count"');
+    if (line.includes('"compacted"') || line.includes('"context_compacted"')) {
+      let record;
+      try { record = rolloutMetadata(line); } catch { continue; }
+      if (record?.type === 'compacted' || (record?.type === 'event_msg' && record.payload?.type === 'context_compacted')) {
+        beforeCompaction = true;
+        if (!tokenCount?.lastUsage) { compacted = true; tokenCount = null; }
+        continue;
+      }
+    }
+    const isTaskStart = line.includes('"task_started"');
+    const isToolCall =
+      line.includes('"response_item"') &&
+      (line.includes('"function_call"') ||
+        line.includes('"custom_tool_call"') ||
+        line.includes('"web_search_call"') ||
+        line.includes('"mcp_tool_call"'));
+    const coreDone = Boolean(tokenCount && rateLimits && turnContext && seenTaskStart);
+    if (coreDone) {
+      if (!isTaskStart && !isToolCall) continue;
+    }
+    const isToken = !coreDone && line.includes('"token_count"');
     const isRate = !rateLimits && line.includes('"rate_limits"');
-    const isTurn = !turnContext && line.includes('"turn_context"');
-    const isTaskStart = !seenTaskStart && line.includes('"task_started"');
-    const isTaskEnd = !seenTaskStart && !seenTaskEnd && (line.includes('"task_complete"') || line.includes('"turn_aborted"'));
+    const isTurn = (!turnContext && line.includes('"turn_context"')) || (!directory && line.includes('"session_meta"'));
+    const isTaskEnd = !seenTaskStart && (line.includes('"task_complete"') || line.includes('"turn_aborted"'));
     const isItemDone = !seenTaskStart && line.includes('"item_completed"');
-    if (!isToken && !isRate && !isTurn && !isTaskStart && !isTaskEnd && !isItemDone) continue;
+    if (!isToken && !isRate && !isTurn && !isTaskStart && !isTaskEnd && !isItemDone && !isToolCall) continue;
 
     let obj;
     try {
-      obj = JSON.parse(line);
+      obj = rolloutMetadata(line);
     } catch {
       continue;
     }
 
+    if (!directory && ['turn_context','session_meta'].includes(obj?.type) && typeof obj.payload?.cwd==='string') {
+      directory=obj.payload.cwd;
+    }
     const ts = typeof obj?.timestamp === 'string' ? Date.parse(obj.timestamp) : null;
     const sampledAt = Number.isFinite(ts) ? ts : null;
 
+    if (obj?.type === 'response_item' && TOOL_CALL_TYPES.has(obj?.payload?.type)) {
+      totalSteps += 1;
+      if (!seenTaskStart) turnSteps += 1;
+      continue;
+    }
+
+    if (obj?.type === 'event_msg' && obj?.payload?.type === 'task_started') {
+      turns += 1;
+      if (!seenTaskStart) {
+        if (!beforeCompaction) timing.observe(obj.payload, sampledAt);
+        seenTaskStart = true;
+        if (!seenTaskEnd && sampledAt) activeTaskStartedAt = sampledAt;
+      }
+      continue;
+    }
+
+    if (coreDone) continue;
+
     if (obj?.type === 'event_msg' && obj?.payload?.type === 'token_count') {
+      if (!rateLimits && obj.payload.rate_limits) rateLimits = normalizeRateLimits(obj.payload.rate_limits, sampledAt);
+      if (beforeCompaction) continue;
       const info = obj.payload.info;
       const lastUsage = info ? normalizeUsage(info.last_token_usage) : null;
       const totalUsage = info ? normalizeUsage(info.total_token_usage) : null;
       const contextWindow = info ? safeInt(info.model_context_window) : null;
 
-      if (!tokenCount && (lastUsage || totalUsage || contextWindow)) {
+      if (!tokenCount && lastUsage) {
         const cacheHitRate =
           lastUsage && lastUsage.inputTokens > 0
             ? Math.min(1, Math.max(0, lastUsage.cachedInputTokens / lastUsage.inputTokens))
@@ -269,10 +475,7 @@ export function parseRolloutTail(text) {
         prevCacheRate = Math.min(1, Math.max(0, lastUsage.cachedInputTokens / lastUsage.inputTokens));
       }
       if (!seenTaskStart && sampledAt && lastUsage && lastUsage.outputTokens > 0) {
-        turnEvents.push({ kind: 'token', ts: sampledAt, out: lastUsage.outputTokens });
-      }
-      if (!rateLimits && obj.payload.rate_limits) {
-        rateLimits = normalizeRateLimits(obj.payload.rate_limits, sampledAt);
+        timing.observe(obj.payload, sampledAt, lastUsage.outputTokens);
       }
     } else if (!turnContext && obj?.type === 'turn_context' && obj?.payload) {
       const model = typeof obj.payload.model === 'string' ? obj.payload.model.trim() : '';
@@ -280,62 +483,20 @@ export function parseRolloutTail(text) {
       if (model || effort) {
         turnContext = { model, effort };
       }
-    } else if (obj?.type === 'event_msg' && obj?.payload?.type === 'task_started' && sampledAt && !seenTaskStart) {
-      turnEvents.push({ kind: 'start', ts: sampledAt });
-      seenTaskStart = true;
-      if (!seenTaskEnd) activeTaskStartedAt = sampledAt;
     } else if (
       obj?.type === 'event_msg' &&
       (obj?.payload?.type === 'task_complete' || obj?.payload?.type === 'turn_aborted') &&
       !seenTaskStart
     ) {
+      if (!beforeCompaction) timing.observe(obj.payload, sampledAt);
       seenTaskEnd = true;
     } else if (obj?.type === 'event_msg' && obj?.payload?.type === 'item_completed' && sampledAt && !seenTaskStart) {
-      turnEvents.push({ kind: 'item', ts: sampledAt });
-    }
-
-    if (tokenCount && rateLimits && turnContext && seenTaskStart) break;
-  }
-
-  let latestTps = null;
-  let avgTps = null;
-  let ttftSeconds = null;
-  if (turnEvents.length >= 2) {
-    turnEvents.reverse(); // chronological order
-    const startEv = turnEvents.find((e) => e.kind === 'start');
-    const tokEvs = turnEvents.filter((e) => e.kind === 'token');
-    if (startEv) {
-      // First meaningful assistant item (ignore < 150ms echo of user message)
-      const firstModelEv = turnEvents.find((e) => e.kind !== 'start' && e.ts - startEv.ts >= 150);
-      if (firstModelEv) {
-        const dt = (firstModelEv.ts - startEv.ts) / 1000;
-        if (dt >= 0.05 && dt <= 180) ttftSeconds = Math.round(dt * 100) / 100;
-      }
-    }
-    if (tokEvs.length) {
-      const lastTok = tokEvs[tokEvs.length - 1];
-      const prevAnchor = tokEvs.length >= 2 ? tokEvs[tokEvs.length - 2].ts : startEv?.ts ?? null;
-      if (prevAnchor && lastTok.ts > prevAnchor) {
-        const dt = (lastTok.ts - prevAnchor) / 1000;
-        if (dt >= 0.25 && dt <= 300) {
-          const r = lastTok.out / dt;
-          if (r >= 0.5 && r <= 600) latestTps = Math.round(r * 10) / 10;
-        }
-      }
-      if (startEv && lastTok.ts > startEv.ts) {
-        const totalOut = tokEvs.reduce((acc, e) => acc + e.out, 0);
-        const totalDt = (lastTok.ts - startEv.ts) / 1000;
-        if (totalDt >= 0.25 && totalDt <= 600 && totalOut > 0) {
-          const r = totalOut / totalDt;
-          if (r >= 0.5 && r <= 600) avgTps = Math.round(r * 10) / 10;
-        }
-      }
+      if (!beforeCompaction) timing.observe(obj.payload, sampledAt);
     }
   }
+
   if (tokenCount) {
-    tokenCount.latestTps = latestTps;
-    tokenCount.avgTps = avgTps;
-    tokenCount.ttftSeconds = ttftSeconds;
+    Object.assign(tokenCount, timing.metrics());
     const baseRate = prevCacheRate ?? (tokenCount.totalUsage?.inputTokens >= 12000 ? tokenCount.avgCacheRate : null);
     let cacheBreak = 0;
     if (
@@ -350,7 +511,91 @@ export function parseRolloutTail(text) {
     tokenCount.cacheBreak = cacheBreak;
   }
 
-  return { tokenCount, rateLimits, turnContext, activeTaskStartedAt };
+  const summary={ tokenCount, rateLimits, turnContext, activeTaskStartedAt, turns, turnSteps, totalSteps };
+  if (compacted) summary.compacted=true;
+  if (directory) summary[projectDirectory]=directory;
+  return summary;
+}
+
+// Walk backwards without retaining long tool outputs. Incomplete records never
+// cross the scan budget. A fork cannot inherit past an unexamined gap.
+function recoverContext(entry, codexDir, files, cutoff = Infinity, visited = new Set(), budget = {left:32*1024*1024}) {
+  if (!entry || visited.size >= 8 || visited.has(entry.filePath)) return null;
+  visited.add(entry.filePath);
+  const timing = turnTiming();
+  let tokenCount = null;
+  const finish = () => tokenCount ? {tokenCount:{...tokenCount,...timing.metrics()}} : null;
+  const boundary = () => finish() || {compacted:true,tokenCount:null};
+  let fd, end = entry.size, carry = '', oversized = false, suffix = '';
+  try {
+    fd = fs.openSync(entry.filePath,'r');
+    while (end > 0 && budget.left > 0) {
+      const length = Math.min(end, TAIL_BYTES_FAST, budget.left);
+      end -= length;
+      budget.left -= length;
+      const buf = Buffer.allocUnsafe(length);
+      if (fs.readSync(fd,buf,0,length,end) !== length) return null;
+      const rows = buf.toString('latin1').split('\n');
+      for (let i=rows.length-1; i>=0; i--) {
+        carry = rows[i] + carry;
+        if (i === 0 && end > 0) {
+          if (!oversized && carry.length > TAIL_BYTES_DEEP) {
+            oversized=true;
+            suffix=carry.slice(-512);
+          }
+          if (oversized) carry=carry.slice(0,512);
+          break;
+        }
+        let line = carry;
+        carry = '';
+        if (oversized) {
+          oversized=false;
+          // A compaction can itself contain megabytes of replacement history.
+          // Inspect only the envelope, never the replacement messages.
+          const header=line.split(/"payload"\s*:/,1)[0];
+          if (/"type"\s*:\s*"compacted"/.test(header)) {
+            const ordinal=Number(header.match(/"ordinal"\s*:\s*(\d+)/)?.[1]);
+            if (ordinal >= cutoff) continue;
+            return boundary();
+          }
+          if (!line.slice(0,512).includes('"task_complete"')) continue;
+          line = line.slice(0,512) + suffix;
+        }
+        if (!/"(session_meta|token_count|compacted|context_compacted|task_started|task_complete|turn_aborted|item_completed)"/.test(line)) continue;
+        let row;
+        try { row=rolloutMetadata(line); } catch { continue; }
+        if (!row) continue;
+        if (row.type === 'session_meta') {
+          if (tokenCount) return finish();
+          const parent=sanitizeThreadId(row.payload?.forked_from_id);
+          const limit=row.payload?.forked_from_ordinal_exclusive;
+          if (!parent || !Number.isSafeInteger(limit) || limit<=0) return null;
+          const ancestor=lookupSqliteRolloutEntry(codexDir,parent) ||
+            files.find(f=>extractThreadIdFromRolloutName(f.name)===parent) ||
+            listRecentRolloutFiles(path.join(codexDir,'archived_sessions')).find(f=>extractThreadIdFromRolloutName(f.name)===parent);
+          return recoverContext(ancestor,codexDir,files,Math.min(limit,cutoff),visited,budget);
+        }
+        if (cutoff !== Infinity && (!Number.isSafeInteger(row.ordinal) || row.ordinal >= cutoff)) continue;
+        if (row.type === 'compacted') return boundary();
+        if (row.type !== 'event_msg' || !row.payload) continue;
+        if (row.payload.type === 'context_compacted') return boundary();
+        const ts = Date.parse(row.timestamp);
+        if (row.payload.type === 'token_count') {
+          const usage = normalizeUsage(row.payload.info?.last_token_usage);
+          if (!usage) continue;
+          if (!tokenCount) tokenCount = parseRolloutTail(line).tokenCount;
+          // A fork may inherit usage, never its parent's timings.
+          if (cutoff !== Infinity) return {tokenCount};
+          timing.observe(row.payload, ts, usage.outputTokens);
+        } else if (cutoff === Infinity) {
+          timing.observe(row.payload, ts);
+        }
+        if (tokenCount && timing.closed) return finish();
+      }
+    }
+  } catch { return null; }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+  return finish();
 }
 
 function readRolloutSummary(entry) {
@@ -393,20 +638,38 @@ function isFresherRateLimits(candidate, current) {
 
 export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '', force = false } = {}) {
   const models = readCodexModelCatalog(homeDir);
-  const sessionsDir = path.join(homeDir, '.codex', 'sessions');
+  const codexDir = path.join(homeDir, '.codex');
+  const sessionsDir = path.join(codexDir, 'sessions');
   const safeId = sanitizeThreadId(threadId);
   let files = listRecentRolloutFiles(sessionsDir, force);
 
   let targetEntry = null;
   if (safeId) {
-    targetEntry = files.find((f) => f.name.toLowerCase().includes(safeId)) || null;
-    if (!targetEntry && !force) {
-      // A newly created or resumed rollout file may not be in the 8s directory index yet.
-      files = listRecentRolloutFiles(sessionsDir, true);
+    // Prefer SQLite threads.rollout_path so rollout continuations after compaction never read stale files.
+    targetEntry = lookupSqliteRolloutEntry(codexDir, safeId, force);
+    if (!targetEntry) {
       targetEntry = files.find((f) => f.name.toLowerCase().includes(safeId)) || null;
+      const missKey = `${sessionsDir}|${safeId}`;
+      if (!targetEntry && !force) {
+        const now = Date.now();
+        const lastMiss = missingThreadCache.get(missKey) || 0;
+        if (now - lastMiss >= INDEX_TTL_MS) {
+          // A newly created or resumed rollout file may not be in the 8s directory index yet.
+          files = listRecentRolloutFiles(sessionsDir, true);
+          targetEntry = files.find((f) => f.name.toLowerCase().includes(safeId)) || null;
+          if (!targetEntry) {
+            missingThreadCache.set(missKey, now);
+            if (missingThreadCache.size > 64) {
+              const oldest = missingThreadCache.keys().next().value;
+              if (oldest) missingThreadCache.delete(oldest);
+            }
+          }
+        }
+      }
+      if (targetEntry) missingThreadCache.delete(missKey);
     }
     if (targetEntry) {
-      // Refresh stat on the active thread file so resumed turns never lag behind the 8s index TTL.
+      // Refresh stat on the active thread file so resumed turns never lag behind cache TTLs.
       const fresh = safeStat(targetEntry.filePath);
       if (fresh) {
         targetEntry = { ...targetEntry, mtimeMs: fresh.mtimeMs, size: fresh.size };
@@ -415,6 +678,25 @@ export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '', forc
   }
 
   let sessionSummary = targetEntry ? readRolloutSummary(targetEntry) : null;
+  const count = sessionSummary?.tokenCount;
+  const missingTiming = count && targetEntry.size > TAIL_BYTES_FAST && !sessionSummary.turns &&
+    (count.ttftSeconds === null || count.latestTps === null);
+  if (sessionSummary && !sessionSummary.compacted && (!count || missingTiming)) {
+    const cached = fileSummaryCache.get(targetEntry.filePath);
+    if ((!count && force) || !cached.recovery || Date.now() >= cached.retryAt) {
+      cached.recovery = recoverContext(targetEntry,codexDir,files) || {};
+      cached.retryAt = cached.recovery.tokenCount || cached.recovery.compacted ? Infinity : Date.now()+10000;
+    }
+    const recovered = cached.recovery.tokenCount;
+    if (!count) sessionSummary = {...sessionSummary,...cached.recovery};
+    else if (recovered && recovered.sampledAt === count.sampledAt) {
+      sessionSummary = {...sessionSummary,tokenCount:{...count,
+        latestTps:count.latestTps ?? recovered.latestTps,
+        avgTps:count.avgTps ?? recovered.avgTps,
+        ttftSeconds:count.ttftSeconds ?? recovered.ttftSeconds,
+      }};
+    }
+  }
   let rateLimits = sessionSummary?.rateLimits || null;
   let latestEntry = null;
   let latestSessionTs = -1;
@@ -422,11 +704,11 @@ export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '', forc
   // Always pick the globally freshest rate_limits by event sampledAt (not file mtimeMs),
   // because Codex can touch/rewrite older rollout files when viewing or archiving old threads.
   for (const entry of files.slice(0, RATE_LIMIT_SCAN)) {
-    const sum = entry === targetEntry ? sessionSummary : readRolloutSummary(entry);
+    const sum = entry.filePath === targetEntry?.filePath ? sessionSummary : readRolloutSummary(entry);
     if (isFresherRateLimits(sum?.rateLimits, rateLimits)) {
       rateLimits = sum.rateLimits;
     }
-    if (!targetEntry && (sum?.tokenCount || sum?.turnContext)) {
+    if (!safeId && !targetEntry && (sum?.tokenCount || sum?.turnContext)) {
       const ts = Number.isFinite(sum.tokenCount?.sampledAt) ? sum.tokenCount.sampledAt : 0;
       if (!latestEntry || ts > latestSessionTs) {
         latestEntry = entry;
@@ -438,10 +720,11 @@ export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '', forc
 
   const activeEntry = targetEntry || latestEntry;
   const session =
-    sessionSummary && (sessionSummary.tokenCount || sessionSummary.turnContext || sessionSummary.activeTaskStartedAt > 0)
+    sessionSummary && (sessionSummary.compacted || sessionSummary.tokenCount || sessionSummary.turnContext || sessionSummary.activeTaskStartedAt > 0)
       ? {
           threadId: safeId || extractThreadIdFromRolloutName(activeEntry?.name),
           matchedExact: Boolean(targetEntry),
+          compacted: Boolean(sessionSummary.compacted),
           model: sessionSummary.turnContext?.model || '',
           effort: sessionSummary.turnContext?.effort || '',
           contextWindow: sessionSummary.tokenCount?.contextWindow ?? null,
@@ -454,6 +737,9 @@ export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '', forc
           avgTps: sessionSummary.tokenCount?.avgTps ?? null,
           ttftSeconds: sessionSummary.tokenCount?.ttftSeconds ?? null,
           activeTaskStartedAt: sessionSummary.activeTaskStartedAt || 0,
+          turns: sessionSummary.turns || 0,
+          turnSteps: sessionSummary.turnSteps || 0,
+          totalSteps: sessionSummary.totalSteps || 0,
           sampledAt: sessionSummary.tokenCount?.sampledAt ?? (activeEntry ? Math.round(activeEntry.mtimeMs) : null),
         }
       : null;
@@ -462,14 +748,20 @@ export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '', forc
     models.length,
     models[0]?.slug || '',
     session?.threadId || '',
+    session?.compacted || false,
+    session?.sampledAt || 0,
     session?.model || '',
     session?.effort || '',
     session?.contextWindow || 0,
     session?.lastUsage?.totalTokens || 0,
     session?.lastUsage?.cachedInputTokens || 0,
     session?.latestTps ?? 0,
-    session?.ttftSeconds ?? 0,
+    session?.avgTps ?? 0,
+    session?.ttftSeconds ?? null,
     session?.activeTaskStartedAt || 0,
+    session?.turns || 0,
+    session?.turnSteps || 0,
+    session?.totalSteps || 0,
     rateLimits?.primary?.usedPercent ?? -1,
     rateLimits?.secondary?.usedPercent ?? -1,
     rateLimits?.primary?.resetsAt ?? 0,
@@ -478,9 +770,24 @@ export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '', forc
   ]);
 
   return {
+    [projectDirectory]: sessionSummary?.[projectDirectory],
     models,
     session,
     rateLimits,
     sig,
+  };
+}
+
+// Keep project paths private to this worker. A config change alone must also
+// invalidate the renderer signature when no new token event has arrived.
+export function createContextReader(homeDir,query) {
+  const resolveLimits=createLimitResolver(homeDir,query);
+  return async ({threadId,force=false,includeConfig=false})=>{
+    const payload=readCodexTelemetry({homeDir,threadId,force});
+    if (!includeConfig || !payload.session?.matchedExact) return payload;
+    const limits=await resolveLimits(payload[projectDirectory]);
+    Object.assign(payload.session,limits);
+    payload.sig+=JSON.stringify(limits);
+    return payload;
   };
 }

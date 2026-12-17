@@ -3,7 +3,7 @@
  * Combines local Codex rollout JSONL logs (~/.codex/sessions & archived_sessions)
  * with read-only metadata from ~/.codex/state_*.sqlite and caches per-file numeric
  * summaries in ~/.codex-prism/home-stats-cache.json.
- * Never reads or retains prompts, assistant messages, tool outputs, or full user paths.
+ * Rollouts contain conversation text. Only usage and metadata are retained.
  * Licensed under GPL-3.0-only
  */
 import crypto from 'node:crypto';
@@ -11,7 +11,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { atomicWriteFileSync, ensureDataDirs, getPaths } from '../config/store.mjs';
-import { readCodexModelCatalog, readCodexTelemetry } from './codex-telemetry.mjs';
+import { readCodexModelCatalog, readCodexTelemetry, rolloutMetadata } from './codex-telemetry.mjs';
+import { Worker } from 'node:worker_threads';
 
 const CACHE_VERSION = 3;
 const MIN_REFRESH_MS = 15_000;
@@ -138,7 +139,7 @@ export function parseRolloutUsage(text, fallbackMs = 0) {
 
     let obj;
     try {
-      obj = JSON.parse(line);
+      obj = rolloutMetadata(line);
     } catch {
       continue;
     }
@@ -365,13 +366,28 @@ function readCacheFile(cachePath) {
 export function createHomeStatsReader({ homeDir = os.homedir() } = {}) {
   let cachedSnap = null;
   let lastRefreshAt = 0;
+  let pending = null, worker = null;
 
-  async function refresh({ force = false } = {}) {
+  function refresh({ force = false } = {}) {
+    if (pending) return pending;
+    if (!force && cachedSnap && Date.now() - lastRefreshAt < MIN_REFRESH_MS) return Promise.resolve(cachedSnap);
+    pending = new Promise((resolve,reject) => {
+      worker = new Worker(new URL('./stats-worker.mjs',import.meta.url), { workerData:homeDir });
+      worker.once('message', snap => {
+        cachedSnap = snap;
+        lastRefreshAt = Date.now();
+        resolve(snap);
+      });
+      worker.once('error',reject);
+      worker.once('exit',()=>reject(Error('Stats worker closed')));
+    }).finally(()=>{ pending = worker = null; });
+    return pending;
+  }
+  return {refresh, cancel() { cachedSnap = null; return worker?.terminate(); }};
+}
+
+export async function aggregateHomeStats(homeDir) {
     const now = Date.now();
-    if (!force && cachedSnap && now - lastRefreshAt < MIN_REFRESH_MS) {
-      return cachedSnap;
-    }
-
     const codexDir = path.join(homeDir, '.codex');
     const paths = ensureDataDirs(homeDir);
     const cachePath = path.join(paths.root, 'home-stats-cache.json');
@@ -530,16 +546,11 @@ export function createHomeStatsReader({ homeDir = os.homedir() } = {}) {
       rateLimits?.primary?.resetsAt ?? 0,
     ]);
 
-    cachedSnap = {
+    return {
       generatedAt: now,
       modelNames,
       rateLimits,
       records,
       sig,
     };
-    lastRefreshAt = now;
-    return cachedSnap;
-  }
-
-  return { refresh };
 }

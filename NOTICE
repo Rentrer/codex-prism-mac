@@ -14,6 +14,12 @@ a derivative port of Obsidian Prism (`https://github.com/RMvdesi/obsidian-prism`
 It is NOT affiliated with, sponsored by, or endorsed by OpenAI LLC, XiGuaOhh, or
 RMvdesi.
 
+Notice of Modification (2026-12-18):
+  - Context recovery, project configuration display, home layouts and conversation
+    titlebar clipping draw on huan646943/obsidian-prism-for-codex, GPL-3.0-only,
+    https://github.com/huan646943/obsidian-prism-for-codex/tree/codex-v0.2.27
+    Adapted for this project's Node.js worker and Codex Prism renderer.
+
 Notice of Modification (2026-12-14):
   - Replaced Windows MSIX / PowerShell / VBScript / Scheduled Task platform layer
     with native macOS discovery (`com.openai.codex` / `ChatGPT.app` / `Codex.app`),

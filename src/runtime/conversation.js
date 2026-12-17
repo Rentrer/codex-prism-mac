@@ -64,7 +64,8 @@ function mountConversation() {
     open => { pickerOpen = open; hold(180); },
     ctx => vial.update({ ...ctx, streaming, home })
   );
-  const tasks = mountTaskSignals(scheduleScan);
+  let taskTimer = 0;
+  const tasks = mountTaskSignals(scheduleTaskScan);
   const liveBlock = '[data-live-response-surface] :is(p,li,pre,h1,h2,h3), [data-response-update-host]';
   const watchFor = composerSel + ', ' + titlebarSel + ', [data-user-message-bubble], [data-app-shell-main-surface], [data-live-response-surface], ' + taskMarkers;
   const active = new Set();
@@ -247,7 +248,11 @@ function mountConversation() {
   function endScroll(){
     if(!scrolled)return;
     settle.cancel();
+    clearTimeout(taskTimer); taskTimer=0;
     scrolled=false;
+    // A pending task may have ended while the window lost focus. Finish
+    // reconciliation even when the decorative renderers must stay paused.
+    if(pendingScan)scheduleScan();
     scrollingList=false;
     syncDrift();
     if(inChat){
@@ -266,8 +271,7 @@ function mountConversation() {
     const remaining=holdUntil-performance.now();
     if(remaining>1){idleTimer=setTimeout(resume,remaining);return;}
     if(paused()) return;
-    if(pendingScan) scheduleScan();
-    else if(rimDirty) syncRim();
+    if(!pendingScan && rimDirty) syncRim();
     if(needsPaint || (sky && moving() && !resting)) wake();
   }
   function beginScroll(chat,hover=false){
@@ -527,6 +531,18 @@ function mountConversation() {
     if (scrolled && composer?.isConnected) {pendingScan=true;return;}
     if (!rescanId && !disposed) rescanId = requestAnimationFrame(scan);
   }
+  // Continuous scrolling can last longer than a whole task. Coalesce only
+  // its signals here, leaving geometry and transcript discovery for endScroll.
+  function scheduleTaskScan() {
+    scheduleScan();
+    if (!scrolled || taskTimer || disposed || sleeping || doc.hidden) return;
+    taskTimer = setTimeout(() => {
+      taskTimer = 0;
+      if (!scrolled || disposed || sleeping || doc.hidden || !composer?.isConnected ||
+          !pane?.isConnected || inactiveSurface(composer)) return;
+      feedback.apply(composer, pane, tasks.refresh(composer, pane));
+    }, 90);
+  }
   const observer = new MutationObserver(changes => {
     if (disposed || !config.enabled) return;
     let count = 0;
@@ -549,7 +565,7 @@ function mountConversation() {
           dock?.schedulePosition();
         }
         if (change.attributeName !== 'aria-label' || (streaming && change.target.closest('[data-turn-summary-slot],[data-turn-disclosure-button]')) || (composer?.contains(change.target) &&
-            (change.target.matches(stopControl) || (streaming && change.target.matches('button'))))) scheduleScan();
+            (change.target.matches(stopControl) || (streaming && change.target.matches('button'))))) scheduleTaskScan();
         continue;
       }
       if(config.longChat && pane && change.removedNodes.length && !change.target.closest?.('[data-turn-transcript],'+composerSel)) {
@@ -559,16 +575,16 @@ function mountConversation() {
         }
       }
       if(streaming && (change.target.closest?.('[data-activity-text-slot]') ||
-        (change.removedNodes.length && [...change.removedNodes].some(n=>n.nodeType===1 && n.matches(taskDetails)))))scheduleScan();
+        (change.removedNodes.length && [...change.removedNodes].some(n=>n.nodeType===1 && n.matches(taskDetails)))))scheduleTaskScan();
       if (composer && (!composer.isConnected || (composer.contains(change.target) &&
-          [...change.removedNodes].some(node=>node.nodeType===1 && (node.matches(stopControl) || node.querySelector(stopControl)))))) scheduleScan();
+          [...change.removedNodes].some(node=>node.nodeType===1 && (node.matches(stopControl) || node.querySelector(stopControl)))))) scheduleTaskScan();
       for (const el of change.addedNodes) {
         if (el.nodeType !== 1 || el.matches('canvas,.cp-smooth-caret,.cp-atmosphere,#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-mini-vial,.cp-pulse-bar') || el.closest('#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-pulse-bar')) continue;
         if (el.matches(watchFor) || el.querySelector(watchFor)) {
           if (el.matches(titlebarSel) || el.querySelector(titlebarSel)) dock?.schedulePosition();
           if(config.longChat && (el.hasAttribute('data-turn-transcript') || el.querySelector('[data-turn-transcript]')))historyWindow.dirty();
           if(el.matches('[data-user-message-bubble]') || el.querySelector('[data-user-message-bubble]')) rimDirty=true;
-          scheduleScan();
+          if(scrolled && composer?.contains(el))scheduleTaskScan();else scheduleScan();
         }
         if (moving() && !config.reduceCodexMotion && !paused() && streaming && count < 4 && el.matches(liveBlock) && pane?.contains(el) && !el.closest('[data-app-shell-active-page="false"]')) {
           animate(el,[{opacity:.35,translate:'0 3px'},{opacity:1,translate:'0 0'}],
@@ -581,7 +597,7 @@ function mountConversation() {
   const observe=()=>observer.observe(host, {childList:true,subtree:true,attributes:true,
     attributeFilter:['data-app-shell-active-page','data-rail-home-surface','aria-label','data-composer-placement','data-stop-response','data-turn-status',
       'data-final-response','data-turn-error','data-response-error','data-tool-kind','data-test-status','data-changed-file-count',
-      'data-approval-pending','data-approval-request','data-approval-prompt']});
+      'data-approval-pending','data-approval-request','data-approval-prompt','data-content-search-turn-key','data-turn-id']});
   observe();
   listen(doc,'pointermove',onPointer,{passive:true});
   listen(doc,'pointerdown', ev => {
@@ -631,6 +647,7 @@ function mountConversation() {
   listen(win,'focus',()=>{focusBudget();scheduleScan();});
   function release() {
     cancelAnimationFrame(rescanId);rescanId=0;
+    clearTimeout(taskTimer);taskTimer=0;
     endTyping(); clearTimeout(idleTimer);idleTimer=holdUntil=0;endScroll();
     resize.disconnect();observed.clear();observer.disconnect();
     for(const anim of active)anim.cancel();

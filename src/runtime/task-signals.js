@@ -46,7 +46,7 @@ function mountTaskSignals(rescan) {
   function watchActivity(next) {
     if(slot===next)return;
     activityObserver.disconnect();slot=next;
-    if(slot)activityObserver.observe(slot,{subtree:true,characterData:true});
+    if(slot)activityObserver.observe(slot,{subtree:true,characterData:true,childList:true});
   }
   const has=(turn,selector)=>!!(turn?.matches(selector) || turn?.querySelector(selector));
   function reset() {
@@ -64,14 +64,14 @@ function mountTaskSignals(rescan) {
   listen(doc,'click',ev=>{
     if (wasBusy && owner?.contains(ev.target) && ev.target.closest?.(stopControl)) cancelled=true;
   },{capture:true});
-  function read(composer,pane,cachedLast) {
+  function read(composer,pane,cachedLast,refreshOnly=false) {
     if (owner!==composer) {reset();owner=composer;}
     if (!owner || !pane) return {busy:false,phase:'idle'};
     const busy=!!owner.querySelector(taskApproval) || (!cancelled && tracking?.isConnected && has(tracking,taskApproval) && !has(tracking,[taskStop,taskError,taskDone].join(','))) || !![...owner.querySelectorAll(stopControl)].find(b=>b.offsetWidth && !inactiveSurface(b));
     if (!busy && !wasBusy && !pending) return {busy,phase,...details};
     const scope=owner.closest('[data-app-shell-active-page="true"]') || pane;
-    const last=cachedLast || [...scope.querySelectorAll('[data-turn-transcript]')].reverse().find(t=>
-      !inactiveSurface(t));
+    const last=refreshOnly ? (tracking?.isConnected?tracking:null) :
+      cachedLast || [...scope.querySelectorAll('[data-turn-transcript]')].reverse().find(t=>!inactiveSurface(t));
     if (busy) {
       if (!wasBusy && !pending) {
         reset();
@@ -103,5 +103,5 @@ function mountTaskSignals(rescan) {
     }
     return {busy,phase,...details,turn:tracking};
   }
-  return {read,destroy(){reset();owner=null;}};
+  return {read,refresh:(composer,pane)=>read(composer,pane,null,true),destroy(){reset();owner=null;}};
 }

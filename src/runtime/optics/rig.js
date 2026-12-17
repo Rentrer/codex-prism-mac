@@ -3239,11 +3239,12 @@ const mascotRig = (function (G) {
         renderAllFrames(); return;
       }
       const settleId = (subRoot.flying += 1);
+      subRoot.flightOwner = settleId;
       subRoot.ballisticActive = true;
       syncDirectMotionDomAttr(subRoot, isMiniEnt(subRoot) ? subRoot.canvas : subRoot.el);
       let vy = 0.65, prev = nowMs();
       const step = (now) => {
-        if (disposed || settleId !== subRoot.flying || subRoot.dragging) { if (disposed || subRoot.dragging) subRoot.ballisticActive = false; return; }
+        if (disposed || settleId !== subRoot.flying || subRoot.dragging) { if (disposed || subRoot.dragging || subRoot.flightOwner === settleId) subRoot.ballisticActive = false; return; }
         const k = max(0.5, min(2.5, (now - prev) / 16.6667)); prev = now;
         let holder = targetHolderId ? getEnt(targetHolderId) : null;
         if (holder && (holder.dragging || getTowerMembers(holder.id).includes(subRoot.id) || getTowerMembers(holder.id).length + subLen > maxTowerDepthAllowed())) holder = null;
@@ -3328,6 +3329,8 @@ const mascotRig = (function (G) {
     // 统一主宠 + 迷你蟹弹道物理循环
     const launchEntity = (ent, vx0, vy0, bopts = {}) => {
       const mini = isMiniEnt(ent), flightId = (ent.flying += 1);
+      // 仅由当前持有弹道的循环在被作废时清除 ballisticActive，防止残留标记让落地兜底永久跳过
+      ent.flightOwner = flightId;
       const hasReboundTarget = !mini && typeof bopts.reboundTargetX === 'number' && isFin(bopts.reboundTargetX);
       const vLim = mini ? 14 : 18, maxVx = hasReboundTarget ? 64 : vLim;
       let vx = clamp(vx0, -maxVx, maxVx), vy = clamp(vy0, -vLim, vLim), bounces = 0, scattered = false;
@@ -3337,7 +3340,7 @@ const mascotRig = (function (G) {
       syncDirectMotionDomAttr(ent, mini ? ent.canvas : ent.el);
       let prev = nowMs();
       const step = (now) => {
-        if (disposed || flightId !== ent.flying || ent.dragging) { if (disposed || ent.dragging) ent.ballisticActive = false; return; }
+        if (disposed || flightId !== ent.flying || ent.dragging) { if (disposed || ent.dragging || ent.flightOwner === flightId) ent.ballisticActive = false; return; }
         if (isDocHidden() || isHostSleeping() || parked) {
           if (hasReboundTarget) ent.x = clampActorX(bopts.reboundTargetX);
           if (!mini) ent.reboundNoBump = false;

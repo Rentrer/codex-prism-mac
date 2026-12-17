@@ -2653,3 +2653,166 @@ test('context-vial computes live TTFT and single-step TPS on first tokenUsage af
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('task-feedback multi-session clocks keep elapsed time across thread switches, BroadcastChannel windows, and turn/started timestamps', async () => {
+  const src = fs.readFileSync(new URL('../src/runtime/task-feedback.js', import.meta.url), 'utf8');
+  const bus = new Map();
+  class FakeBC {
+    constructor(name) {
+      this.name = name;
+      this.onmessage = null;
+      if (!bus.has(name)) bus.set(name, new Set());
+      bus.get(name).add(this);
+    }
+    postMessage(data) {
+      for (const peer of bus.get(this.name) || []) {
+        if (peer !== this && typeof peer.onmessage === 'function') peer.onmessage({ data });
+      }
+    }
+    close() { bus.get(this.name)?.delete(this); }
+  }
+
+  let nowPerf = 20_000;
+  const originMs = 1_766_000_000_000;
+  function createHarness(threadId) {
+    const winListeners = new Map();
+    const timers = new Map();
+    let tid = 0;
+    const makeNode = (tag, cls = '') => ({
+      tagName: tag.toUpperCase(), className: cls, id: '', textContent: '',
+      dataset: {}, style: {}, attrs: {}, children: [], isConnected: true,
+      offsetWidth: 400, offsetHeight: 40,
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      removeAttribute(k) { delete this.attrs[k]; },
+      append(...items) {
+        for (const it of items) {
+          if (it == null || it === false) continue;
+          if (typeof it === 'string') { this.textContent += it; continue; }
+          it.parentElement = this; it.isConnected = true; this.children.push(it);
+        }
+      },
+      replaceChildren(...items) { this.children = []; this.textContent = ''; this.append(...items); },
+      remove() {
+        this.isConnected = false;
+        if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(c => c !== this);
+      },
+      addEventListener() {}, removeEventListener() {},
+      contains(target) { let cur = target; while (cur) { if (cur === this) return true; cur = cur.parentElement; } return false; },
+      closest() { return null; },
+      querySelectorAll() { return []; },
+      querySelector() { return null; },
+      getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 600, bottom: 600, right: 800 }; },
+      animate() { return { cancel() {} }; },
+    });
+    const body = makeNode('body');
+    const pane = makeNode('main');
+    const selectedRow = { dataset: { appActionSidebarThreadId: threadId, appActionSidebarThreadHostId: 'local' } };
+    const box = makeNode('div');
+    const doc = {
+      hidden: false, body,
+      hasFocus: () => true,
+      createElement: (t) => makeNode(t),
+      createElementNS: (_ns, t) => makeNode(t),
+      querySelector: (sel) => sel.includes('data-app-action-sidebar-thread-selected') && selectedRow.dataset.appActionSidebarThreadId ? selectedRow : null,
+      querySelectorAll: () => [],
+    };
+    const win = {
+      location: { origin: 'app://-' },
+      BroadcastChannel: FakeBC,
+      crypto: globalThis.crypto,
+    };
+    const ctx = vm.createContext({
+      win, doc, de: { lang: 'zh-CN' },
+      instance: 'inst-clock-test',
+      TextEncoder, Uint8Array, Array, Promise, Map, WeakMap, Math, Number, String, Boolean, Object,
+      performance: { timeOrigin: originMs, now: () => nowPerf },
+      setTimeout: (fn, ms) => { const id = ++tid; timers.set(id, { fn, at: nowPerf + (ms || 0) }); return id; },
+      clearTimeout: (id) => { timers.delete(id); },
+      ResizeObserver: class { observe() {} disconnect() {} },
+      config: { enabled: true, taskIsland: true, taskFlow: false, language: 'zh-CN' },
+      disposed: false,
+      inactiveSurface: () => false,
+      moving: () => true,
+      text: (zh, _en) => zh,
+      el: (tag, cls, ...items) => { const n = makeNode(tag, cls); n.append(...items); return n; },
+      icon: () => makeNode('svg'),
+      setAttr: (n, k, v) => { if (v == null) n.removeAttribute(k); else n.setAttribute(k, v); },
+      listen: (target, ev, fn) => {
+        if (target === win) (winListeners.get(ev) || winListeners.set(ev, []).get(ev)).push(fn);
+      },
+      mascot: { apply() {} },
+    });
+    vm.runInContext(src, ctx);
+    const tf = vm.runInContext('mountTaskFeedback()', ctx);
+    const getClock = () => {
+      const walk = (n) => {
+        if (n.className === 'cp-status-clock') return n.textContent;
+        for (const c of n.children || []) { const r = walk(c); if (r != null) return r; }
+        return null;
+      };
+      return walk(body);
+    };
+    const emitMsg = (origin, data) => {
+      for (const fn of (winListeners.get('message') || [])) fn({ source: win, origin, data });
+    };
+    const makeTurn = (turnId) => {
+      const n = makeNode('article');
+      n.dataset.turnId = turnId;
+      return n;
+    };
+    return { tf, box, pane, selectedRow, getClock, emitMsg, makeTurn, timers };
+  }
+
+  const mainWin = createHarness('thread-a');
+  const detachedWin = createHarness('');
+  const turnUuid = '12345678-1234-4123-8123-123456789abc';
+
+  // Cross-origin turn/started is ignored; same-origin startedAtMs (12s ago) is accepted
+  mainWin.emitMsg('https://evil.invalid', { type: 'mcp-notification', method: 'turn/started', params: { threadId: 'thread-a', turn: { id: turnUuid, startedAtMs: originMs + nowPerf - 90_000 } } });
+  mainWin.emitMsg('app://-', { type: 'mcp-notification', method: 'turn/started', params: { threadId: 'thread-a', turn: { id: turnUuid, startedAtMs: originMs + nowPerf - 12_000 } } });
+
+  const turnA = mainWin.makeTurn(turnUuid);
+  mainWin.tf.apply(mainWin.box, mainWin.pane, { phase: 'working', activity: 'editing', turn: turnA });
+  assert.equal(mainWin.getClock(), '0:12');
+
+  // Switching to thread-b and returning 5s later preserves elapsed time including away time
+  nowPerf += 5_000;
+  mainWin.selectedRow.dataset.appActionSidebarThreadId = 'thread-b';
+  const boxB = { ...mainWin.box, closest: () => null };
+  mainWin.tf.apply(boxB, mainWin.pane, { phase: 'idle' });
+  mainWin.selectedRow.dataset.appActionSidebarThreadId = 'thread-a';
+  mainWin.tf.apply(mainWin.box, mainWin.pane, { phase: 'working', activity: 'editing', turn: mainWin.makeTurn(turnUuid) });
+  assert.equal(mainWin.getClock(), '0:17');
+
+  // Detached sidebar-free window discovers the same UUID turn and inherits earlier start via BroadcastChannel
+  detachedWin.tf.apply(detachedWin.box, detachedWin.pane, { phase: 'working', activity: 'editing', turn: detachedWin.makeTurn(turnUuid) });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(detachedWin.getClock(), '0:17');
+
+  // Completing the turn freezes the clock and clears its record so a subsequent turn restarts at 0:00
+  mainWin.tf.apply(mainWin.box, mainWin.pane, { phase: 'done', turn: turnA });
+  assert.equal(mainWin.getClock(), '0:17');
+  nowPerf += 4_000;
+  mainWin.tf.apply(mainWin.box, mainWin.pane, { phase: 'working', activity: 'working', turn: mainWin.makeTurn('turn-next') });
+  assert.equal(mainWin.getClock(), '0:00');
+});
+
+test('scroll task scan refreshes signals during continuous scroll, keeps visible blur orbit running, and rig flightOwner clears stale ballisticActive', () => {
+  const convSrc = fs.readFileSync(new URL('../src/runtime/conversation.js', import.meta.url), 'utf8');
+  const sigSrc = fs.readFileSync(new URL('../src/runtime/task-signals.js', import.meta.url), 'utf8');
+  const cssSrc = fs.readFileSync(new URL('../src/runtime/task-feedback.css', import.meta.url), 'utf8');
+  const rigSrc = fs.readFileSync(new URL('../src/runtime/optics/rig.js', import.meta.url), 'utf8');
+
+  assert.match(convSrc, /function scheduleTaskScan\(\)/);
+  assert.match(convSrc, /feedback\.apply\(composer,\s*pane,\s*tasks\.refresh\(composer,\s*pane\)\)/);
+  assert.match(convSrc, /if\(pendingScan\)scheduleScan\(\);/);
+  assert.match(convSrc, /'data-content-search-turn-key','data-turn-id'/);
+  assert.match(sigSrc, /activityObserver\.observe\(slot,\{subtree:true,characterData:true,childList:true\}\)/);
+  assert.match(sigSrc, /refresh:\(composer,pane\)=>read\(composer,pane,null,true\)/);
+  assert.equal(/win-blur="1"\]\s*#codex-prism-task-island[\s\S]*animation-play-state:\s*paused/.test(cssSrc), false);
+  assert.match(rigSrc, /subRoot\.flightOwner = settleId;/);
+  assert.match(rigSrc, /subRoot\.flightOwner === settleId/);
+  assert.match(rigSrc, /ent\.flightOwner = flightId;/);
+  assert.match(rigSrc, /ent\.flightOwner === flightId/);
+});

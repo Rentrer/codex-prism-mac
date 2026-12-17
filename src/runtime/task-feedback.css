@@ -244,7 +244,4 @@ html[data-codex-prism-enabled="1"] #root [data-turn-transcript][data-cp-distant]
   backdrop-filter:none!important;box-shadow:none!important;
 }
 
-html[data-codex-prism-win-blur="1"] #codex-prism-task-island .cp-status-orbit::before,
-html[data-codex-prism-win-blur="1"] #codex-prism-task-island .cp-status-orbit > i {
-  animation-play-state:paused;
-}
+/* Visible progress stays live on blur. Hidden windows drop the island. */

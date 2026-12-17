@@ -43,7 +43,7 @@ Built on top of [**XiGuaOhh/codex-prism**](https://github.com/XiGuaOhh/codex-pri
 - **Zero-Modification Runtime & Codex 26.1212 Shell Compatibility**: Auto-discovers macOS `ChatGPT.app` / `Codex.app` (`com.openai.codex`) and verifies loopback CDP port ownership via `lsof` + `ps`; natively supports Codex 26.1212's `.app-shell-left-panel` sidebar blur plus `[data-app-shell-workspace-row]` and `[data-composer-body]` wallpaper transparency.
 - **Double-Click Manager & Stuck-Startup Recovery**: Ships [`Codex-Prism-Manager.command`](./Codex-Prism-Manager.command) (auto-discovers Node.js across Homebrew, nvm, Volta, fnm, asdf & mise) and an interactive terminal doctor; escalates `AppleScript quit → SIGTERM → SIGKILL` if a stuck startup dialog blocks relaunch.
 - **Obsidian Prism Signature Features Ported to Codex Desktop**:
-  - **Shallow-Water Context Vial**: physical sloshing glass vial with rising bubbles paired with local read-only Codex model/quota telemetry (never reads chat prompts).
+  - **Shallow-Water Context Vial**: physical sloshing glass vial with rising bubbles paired with local read-only Codex model/quota telemetry. The vial, task island and Home Studio read local rollouts containing conversations on demand. Statistics and caches contain usage and metadata such as project names, models and dates. Message bodies and tool arguments are neither retained nor uploaded.
   - **Home Studio Usage Dashboard**: Overview / Models / Quotas tabs, 6 metric cards, activity heatmap, and expand mode backed by local read-only rollout & SQLite aggregation.
   - **Dynamic Task Island**: main-pane centered below the titlebar, passively tracking live MCP stream state (thinking / generating tok/s / token delta), smooth hover-to-expand detail drawer (cache rate, model & jump-to-latest), and background completion return pulse.
   - **Unified Full-Version Auto-Update & 120Hz ProMotion Optimization**: automatically detects Homebrew / Git / archive installs for one-click unified upgrades (daemon also auto-reloads on external `brew upgrade`); eliminates 120Hz idle rAF spinning so foreground idle GPU/renderer CPU stays under `< 0.5%`.
@@ -75,7 +75,7 @@ Use **`⌥ + ⇧ + P`** (`Option + Shift + P`) or the title bar prism. Drag the 
 
 | Tab | Features |
 | --- | --- |
-| Look | **Live Optical Specimen** and **Ultra / Focus / Eco** one-click presets at the top; Obsidian, Charcoal, Crystal, and Alabaster previews; toggles for **Context vial**, **Home Studio stats**, **Dark Aura** (`subtle/balanced/vivid` + `prism/neon`), native colors, accents, dual-layer Prism/Aura bubbles, corners, liquid glass, glyph ripples, Dot background, and immersive title bar. |
+| Look | **Live Optical Specimen** and **Ultra / Focus / Eco** one-click presets at the top; Obsidian, Charcoal, Crystal, and Alabaster previews; **Context vial**, **Home layout**, **Dark Aura** (`subtle/balanced/vivid` + `prism/neon`), native colors, accents, dual-layer Prism/Aura bubbles, corners, liquid glass, glyph ripples, Dot background, and immersive title bar. |
 | Gallery | The bundled Prism Spectrum video, six locally drawn landscapes, favorites, recent selections and up to 16 local imports. Images support PNG, JPEG, WebP, GIF and AVIF up to 25 MB. MP4 and WebM videos up to 50 MB pause on blur by default. |
 | Motion | Off, Minimal, Smooth and Ultra, plus **Battery power guard** (transiently reduces motion on MacBook battery and restores on AC), smooth caret, task feedback (perimeter glow, **hover-expandable Dynamic Task Island** & pet workbench), adaptive rendering, smart power saving, and local UI/code fonts and ligatures. |
 | Pets | Cat and Clawd pair by default, with Custom team (1–4 companions, reorder & lead selection), **18-entry Interaction Codex & Bond UI**, physical hop transitions, winter wardrobe, typing snow, miniature crabs, and 11 time-based ornaments. |
@@ -84,6 +84,14 @@ Use **`⌥ + ⇧ + P`** (`Option + Shift + P`) or the title bar prism. Drag the 
 Under **System → Support & credits**, [GitHub Star](https://github.com/Rentrer/codex-prism-mac) opens the repository along with links to upstream projects [XiGuaOhh/codex-prism](https://github.com/XiGuaOhh/codex-prism) and [RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism).
 
 Imported copies and thumbnails stay under `~/.codex-prism/wallpapers`. Removing an import deletes its managed copy and retains source files and migrated backups. Discovery progress uses Prism-specific local storage keys. Wallpaper starts off; clicking an active wallpaper tile again turns it off. Use the compatibility probe below to check anchors after a host update.
+
+## Home layout and context usage
+
+Open **⌥⇧P → Look → Home layout**. **Studio** shows the dashboard. **Centered** keeps the glow and glyph effects around the composer. **Native** uses the Codex home layout and pauses both effects. Existing installations with the dashboard turned off start in Centered. Both alternatives stop requesting home statistics.
+
+Click the context percentage beside the composer. The current thread’s reported capacity takes priority over model estimates. The card shows configured capacity and the automatic compaction threshold separately. A tick marks an explicit threshold within the usable window. After compaction the percentage reads “—” until fresh usage arrives, then the water level settles at the new reading. Prism never triggers compaction automatically.
+
+A background worker checks system, user and trusted project TOML settings and the selected profile on subsequent polls. Only the two numeric limits reach the UI. Matching host configuration responses take priority. Managed settings and launch overrides can differ from local files. Prism follows the SQLite rollout index on continuation. If the tail has no usage, recovery checks up to 32 MiB across eight sessions and respects the exclusive fork position.
 
 ## Runtime
 

@@ -50,6 +50,7 @@ export function createDefaultConfig() {
     liquidGlass: true,
     glassStrength: 58,
     contextVial: true,
+    homeLayout: 'studio',
     homeStudio: true,
     intensity: 78,
     ripple: 'home',
@@ -107,6 +108,7 @@ export function createDefaultConfig() {
     },
     mascot: {
       enabled: true,
+      hiddenByPreset: false,
       species: 'cat',
       size: 'md',
       sleepOnIdle: true,
@@ -156,6 +158,7 @@ function sanitizeFontValue(raw) {
 export function normalizeConfig(raw) {
   const def = createDefaultConfig();
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const homeLayout = pickEnum(src.homeLayout, ['studio','centered','native'], src.homeStudio === false ? 'centered' : 'studio');
   const wpSrc = src.wallpaper && typeof src.wallpaper === 'object' && !Array.isArray(src.wallpaper) ? src.wallpaper : {};
   const msSrc = src.mascot && typeof src.mascot === 'object' && !Array.isArray(src.mascot) ? src.mascot : {};
 
@@ -193,7 +196,8 @@ export function normalizeConfig(raw) {
     liquidGlass: typeof src.liquidGlass === 'boolean' ? src.liquidGlass : def.liquidGlass,
     glassStrength: clampInt(src.glassStrength, 0, 100, def.glassStrength),
     contextVial: src.contextVial !== false,
-    homeStudio: src.homeStudio !== false,
+    homeLayout,
+    homeStudio: homeLayout === 'studio',
     intensity: clampInt(src.intensity, 0, 100, def.intensity),
     ripple: pickEnum(src.ripple, ['off', 'home', 'all'], def.ripple),
     dockWidth: clampInt(src.dockWidth, 380, 560, def.dockWidth),
@@ -251,6 +255,7 @@ export function normalizeConfig(raw) {
     },
     mascot: {
       enabled: typeof msSrc.enabled === 'boolean' ? msSrc.enabled : def.mascot.enabled,
+      hiddenByPreset: msSrc.enabled === false && msSrc.hiddenByPreset === true,
       species,
       customTeam: msSrc.customTeam===true,
       lineup,

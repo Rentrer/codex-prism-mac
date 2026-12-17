@@ -8,6 +8,7 @@
   "liquidGlass": true,
   "glassStrength": 58,
   "contextVial": true,
+  "homeLayout": "studio",
   "homeStudio": true,
   "intensity": 78,
   "ripple": "home",
@@ -65,6 +66,7 @@
   },
   "mascot": {
     "enabled": true,
+    "hiddenByPreset": false,
     "species": "cat",
     "size": "md",
     "sleepOnIdle": true,

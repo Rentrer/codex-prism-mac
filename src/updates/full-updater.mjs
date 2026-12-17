@@ -9,7 +9,7 @@ import { PROJECT, compare, validVersion } from './release.mjs';
 
 const execFileAsync = promisify(execFile);
 const GIT_BIN = '/usr/bin/git';
-const BUSY = new Set(['checking', 'updating', 'restarting']);
+const BUSY = new Set(['checking', 'updating', 'verifying', 'restarting']);
 const KNOWN_ERRORS = new Set([
   'rate',
   'denied',
@@ -40,8 +40,19 @@ export function readDiskPackageVersion(origin = detectInstallOrigin()) {
   }
 }
 
+async function verifyBundle(origin, version) {
+  // Use a fresh process so Homebrew symlink changes and the new module graph are visible.
+  await execFileAsync(origin.stableNode || process.execPath, ['--input-type=module','-e',
+    "import {BASE_VERSION,compileRuntimeBundle} from './src/runtime/bundle-compiler.mjs';"+
+    "if(BASE_VERSION !== process.argv[1]) throw Error('version'); compileRuntimeBundle();",version],
+    {cwd:origin.stableRoot || origin.repoRoot, timeout:15000});
+}
+
 export async function performFullUpgrade({
   origin = detectInstallOrigin(),
+  targetVersion, tag = 'v'+targetVersion,
+  verifyImpl = verifyBundle,
+  phase = () => {},
   execFileImpl = execFileAsync,
   reloadImpl = triggerSelfReload,
   autoReload = true,
@@ -49,6 +60,7 @@ export async function performFullUpgrade({
   if (origin.kind === 'archive') {
     throw Error('manual');
   }
+  if (!validVersion(targetVersion) || ![targetVersion,'v'+targetVersion].includes(tag)) throw Error('incompatible');
 
   if (origin.kind === 'homebrew') {
     if (!origin.brewBin || !origin.formula) throw Error('manual');
@@ -56,11 +68,7 @@ export async function performFullUpgrade({
       timeout: 180000,
       maxBuffer: 4 * 1024 * 1024,
     });
-    if (autoReload) reloadImpl(origin);
-    return { ok: true, kind: 'homebrew', diskVersion: readDiskPackageVersion(origin) };
-  }
-
-  if (origin.kind === 'git') {
+  } else if (origin.kind === 'git') {
     const statusRes = await execFileImpl(GIT_BIN, ['status', '--porcelain'], {
       cwd: origin.repoRoot,
       timeout: 10000,
@@ -74,21 +82,27 @@ export async function performFullUpgrade({
       timeout: 60000,
       maxBuffer: 2 * 1024 * 1024,
     });
-    await execFileImpl(GIT_BIN, ['pull', '--ff-only'], {
+    await execFileImpl(GIT_BIN, ['merge', '--ff-only', 'refs/tags/'+tag], {
       cwd: origin.repoRoot,
       timeout: 60000,
       maxBuffer: 2 * 1024 * 1024,
     });
-    if (autoReload) reloadImpl(origin);
-    return { ok: true, kind: 'git', diskVersion: readDiskPackageVersion(origin) };
+  } else throw Error('manual');
+  phase('verifying');
+  const diskVersion = readDiskPackageVersion(origin);
+  if (diskVersion !== targetVersion) throw Error('version');
+  await verifyImpl(origin,diskVersion);
+  if (autoReload) {
+    phase('restarting');
+    await reloadImpl(origin,diskVersion);
   }
-
-  throw Error('manual');
+  return {ok:true,kind:origin.kind,diskVersion};
 }
 
 export function createFullUpdater({
   origin = detectInstallOrigin(),
   currentVersion = BASE_VERSION,
+  verifyImpl = verifyBundle,
   request = fetch,
   execFileImpl = execFileAsync,
   reloadImpl = triggerSelfReload,
@@ -100,7 +114,7 @@ export function createFullUpdater({
   let available = null;
   let releaseUrl = `https://github.com/${PROJECT}/releases`;
   let offerExpires = 0;
-  let selfReloading = false;
+  let tag, attemptedVersion = '';
 
   function state() {
     return {
@@ -140,6 +154,7 @@ export function createFullUpdater({
           return update('current');
         }
         available = info.version;
+        tag = info.tag;
         offerExpires = now() + 600000;
         return update('available');
       }
@@ -154,14 +169,17 @@ export function createFullUpdater({
       update('updating');
       await performFullUpgrade({
         origin,
+        tag, targetVersion:available, verifyImpl,
+        phase: next => update(next,entry),
         execFileImpl,
         reloadImpl,
         autoReload: true,
       });
-      selfReloading = true;
-      return update('restarting', entry);
+      attemptedVersion = available;
+      return update('ready', entry);
     } catch (err) {
       if (checking) available = null;
+      else attemptedVersion = readDiskPackageVersion(origin);
       const code = isTimedOut(err)
         ? 'timeout'
         : KNOWN_ERRORS.has(err?.message)
@@ -173,20 +191,25 @@ export function createFullUpdater({
     }
   }
 
-  function checkDiskUpgrade() {
-    if (selfReloading || BUSY.has(phase)) return false;
+  async function checkDiskUpgrade() {
+    if (BUSY.has(phase)) return false;
     const diskVer = readDiskPackageVersion(origin);
-    if (!diskVer) return false;
+    if (!diskVer || diskVer === attemptedVersion) return false;
     try {
       if (compare(diskVer, currentVersion) > 0) {
-        selfReloading = true;
+        attemptedVersion = diskVer;
         available = diskVer;
         published = diskVer;
+        update('verifying');
+        await verifyImpl(origin,diskVer);
         update('restarting');
-        reloadImpl(origin);
+        await reloadImpl(origin,diskVer);
+        update('ready');
         return true;
       }
-    } catch {}
+    } catch (err) {
+      update(isTimedOut(err) ? 'timeout' : 'failed');
+    }
     return false;
   }
 
@@ -194,12 +217,5 @@ export function createFullUpdater({
     command,
     state,
     checkDiskUpgrade,
-    apply: async () => {},
-    get ui() {
-      return null;
-    },
-    get pending() {
-      return false;
-    },
   };
 }

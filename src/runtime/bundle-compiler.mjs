@@ -33,17 +33,14 @@ function readPart(name) {
   return cache.get(name).source;
 }
 
-// Signed updates supply only the fixed list of UI sources. The wrapper, target
-// checks, packaged assets and host protocol always come from the installation.
-export function compileRuntimeBundle(initialConfig = createDefaultConfig(), update = null, { checkDisk = true } = {}) {
-  if (!update && (checkDisk || !lastTemplate)) UI_PARTS.forEach(readPart);
-  if (!lastTemplate || lastTemplate.update !== update) {
-    const part = update ? name => update.files[name] : readPart;
+export function compileRuntimeBundle(initialConfig = createDefaultConfig(), { checkDisk = true } = {}) {
+  if (checkDisk || !lastTemplate) UI_PARTS.forEach(readPart);
+  if (!lastTemplate) {
     // Ship only the poster to idle windows. The daemon sends the MP4 on selection.
     const jpeg = readSpectrumAsset(spectrumPoster);
     const videoPreview = jpeg ? 'data:image/jpeg;base64,' + jpeg.toString('base64') : '';
     const data = JSON.stringify({ scenes: SCENES, habitats: HABITATS, maxLibrary: MAX_LIBRARY,
-      support: {}, spectrum: SPECTRUM, videoPreview });
+      spectrum: SPECTRUM, videoPreview });
     const body = `(() => {
       'use strict';
       const win = window, doc = document;
@@ -54,23 +51,23 @@ export function compileRuntimeBundle(initialConfig = createDefaultConfig(), upda
       const excluded = () => ['extension', 'avatar', 'pet'].includes(de?.dataset.codexWindowType);
       if (excluded()) return;
       const VERSION = '__VERSION__';
-      const UI_VERSION = ${JSON.stringify(update?.version || BASE_VERSION)};
+      const UI_VERSION = ${JSON.stringify(BASE_VERSION)};
       const updateAccess = '__UPDATE_ACCESS__';
       const instance = '__UPDATE_INSTANCE__';
       if (win.__codexPrismVersion === VERSION && win.__codexPrismInstance === instance &&
           doc.getElementById('codex-prism-dock-host')) return;
       win.__codexPrismDispose?.();
-      const STYLE_CSS = ${JSON.stringify(styles.map(part).join('\n'))};
-      const DOCK_CSS = ${JSON.stringify(dock.map(part).join('\n'))};
+      const STYLE_CSS = ${JSON.stringify(styles.map(readPart).join('\n'))};
+      const DOCK_CSS = ${JSON.stringify(dock.map(readPart).join('\n'))};
       const catalogs = ${data};
       const initial = __CONFIG__;
-      ${scripts.map(part).join('\n;\n')}
+      ${scripts.map(readPart).join('\n;\n')}
     })()`;
     const version = crypto.createHash('sha256').update(body).digest('hex').slice(0, 12);
     // Parse before disposing any live renderer. Never run UI code in Node.
     new Script(body);
-    lastTemplate = {update,version,body:body.replace('__VERSION__',version)
-      .replace('__UPDATE_ACCESS__',UPDATE_ACCESS).replace('__UPDATE_INSTANCE__',UI_INSTANCE)};
+    lastTemplate = { version, body: body.replace('__VERSION__', version)
+      .replace('__UPDATE_ACCESS__', UPDATE_ACCESS).replace('__UPDATE_INSTANCE__', UI_INSTANCE) };
   }
   const cfg = JSON.stringify(normalizeConfig(initialConfig));
   // Polls normally see the same settings and version. Keep a single compiled

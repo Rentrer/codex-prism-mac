@@ -77,17 +77,22 @@ export function detectInstallOrigin(repoRoot = REPO_ROOT) {
   };
 }
 
-export function triggerSelfReload(origin = detectInstallOrigin()) {
+export function triggerSelfReload(origin, version, {spawnImpl=spawn, timeoutMs=45000}={}) {
   const cliPath = origin.kind === 'homebrew' && fs.existsSync(origin.stableCli) ? origin.stableCli : BIN_CLI;
   const nodeExe = origin.kind === 'homebrew' && fs.existsSync(origin.stableNode) ? origin.stableNode : process.execPath;
   const cwd = fs.existsSync(origin.stableRoot) ? origin.stableRoot : REPO_ROOT;
-  const child = spawn(nodeExe, [cliPath, 'install'], {
-    detached: true,
-    stdio: 'ignore',
-    cwd,
+  return new Promise((resolve,reject)=>{
+    const child = spawnImpl(nodeExe, [cliPath, 'install', '--expect-version', version], {
+      detached: true, stdio: 'ignore', cwd,
+    });
+    const timer = setTimeout(()=>reject(new DOMException('Reload timeout','TimeoutError')),timeoutMs);
+    child.once('error',err=>{ clearTimeout(timer); reject(err); });
+    child.once('exit',code=>{
+      clearTimeout(timer);
+      if (code===0) resolve();
+      else reject(Error('Reload failed'));
+    });
   });
-  child.unref();
-  return { spawned: true, pid: child.pid || 0, cliPath, nodeExe };
 }
 
 function xmlEscape(str) {
@@ -163,8 +168,8 @@ if printf '%s' "$OUT" | /usr/bin/grep -q '"bareCodexRunning": true'; then
     exec ${nodeQ} ${cliQ} launch --restart >/dev/null 2>&1
   fi
 elif printf '%s' "$OUT" | /usr/bin/grep -q '"stuckStartup": true'; then
-  if /usr/bin/osascript -e 'display dialog "Codex 启动超时（可能卡在启动弹窗）。是否清理卡住进程并重新打开 Codex (Prism)？" buttons {"取消", "清理并重启"} default button "清理并重启" with title "Codex Prism"' >/dev/null 2>&1; then
-    exec ${nodeQ} ${cliQ} launch --restart >/dev/null 2>&1
+  if /usr/bin/osascript -e 'display dialog "启动超时。强制退出可能丢失未保存内容，是否继续？" buttons {"取消", "强制退出并重启"} default button "取消" with title "Codex Prism"' >/dev/null 2>&1; then
+    exec ${nodeQ} ${cliQ} launch --restart --force-stuck >/dev/null 2>&1
   fi
 fi
 `;
@@ -191,17 +196,22 @@ function readAppBundleId(appPath) {
   }
 }
 
+function isOwnedLauncherApp(appPath) {
+  return fs.lstatSync(appPath, { throwIfNoEntry: false })?.isDirectory() &&
+    readAppBundleId(appPath) === LAUNCHER_BUNDLE_ID;
+}
+
+export function removeOwnedLauncher(appPath) {
+  if (!isOwnedLauncherApp(appPath)) return false;
+  fs.rmSync(appPath, { recursive: true });
+  return true;
+}
+
 export function createLauncherAppBundle({ appPath, nodeExe, cliPath, codexBundlePath, sign = true }) {
   const parentDir = path.dirname(appPath);
   fs.mkdirSync(parentDir, { recursive: true, mode: 0o755 });
 
-  if (fs.existsSync(appPath)) {
-    const existingId = readAppBundleId(appPath);
-    if (existingId && existingId !== LAUNCHER_BUNDLE_ID) {
-      throw new Error(`Refusing to overwrite unrelated app at ${appPath} (${existingId}).`);
-    }
-  }
-
+  let keepBackup = false;
   const stageDir = fs.mkdtempSync(path.join(parentDir, '.codex-prism-stage-'));
   const stageApp = path.join(stageDir, path.basename(appPath));
   try {
@@ -255,20 +265,30 @@ ${iconFile ? `  <key>CFBundleIconFile</key>\n  <string>${iconFile}</string>\n` :
     }
 
     const backupApp = path.join(stageDir, 'previous.app');
-    const hadExisting = fs.existsSync(appPath);
+    const hadExisting = fs.lstatSync(appPath, { throwIfNoEntry: false });
+    if (hadExisting && !isOwnedLauncherApp(appPath)) {
+      throw new Error(`Refusing to overwrite unrelated app at ${appPath}.`);
+    }
     if (hadExisting) fs.renameSync(appPath, backupApp);
     try {
       fs.renameSync(stageApp, appPath);
     } catch (err) {
-      if (hadExisting && fs.existsSync(backupApp) && !fs.existsSync(appPath)) {
-        try { fs.renameSync(backupApp, appPath); } catch {}
+      if (hadExisting) {
+        keepBackup = true;
+        try {
+          if (fs.lstatSync(appPath, { throwIfNoEntry: false })) throw Error('Destination occupied');
+          fs.renameSync(backupApp, appPath);
+          keepBackup = false;
+        } catch (cause) {
+          throw new Error('Launcher restore failed. Previous application retained at ' + backupApp, { cause });
+        }
       }
       throw err;
     }
 
     return { appPath, signed };
   } finally {
-    fs.rmSync(stageDir, { recursive: true, force: true });
+    if (!keepBackup) fs.rmSync(stageDir, { recursive: true, force: true });
   }
 }
 
@@ -367,12 +387,7 @@ export function uninstallEntrypoints({ purge = false } = {}, homeDir = os.homedi
     } catch {}
   }
 
-  if (fs.existsSync(launcherAppPath)) {
-    try {
-      fs.rmSync(launcherAppPath, { recursive: true, force: true });
-      removed.push(launcherAppPath);
-    } catch {}
-  }
+  if (removeOwnedLauncher(launcherAppPath)) removed.push(launcherAppPath);
 
   const runtimeFiles = [
     paths.launcherSh,
@@ -380,6 +395,7 @@ export function uninstallEntrypoints({ purge = false } = {}, homeDir = os.homedi
     paths.portHintFile,
     paths.stateFile,
     paths.pidFile,
+    paths.wakeFile,
     paths.stopFlagFile,
     paths.logFile,
   ];
@@ -404,10 +420,8 @@ export function startDaemonDetached(homeDir = os.homedir()) {
   ensureDataDirs(homeDir);
   const existingPid = readExistingDaemonPid(homeDir);
   if (existingPid) {
-    try {
-      process.kill(existingPid, 'SIGUSR1');
-      return;
-    } catch {}
+    atomicWriteFileSync(getPaths(homeDir).wakeFile,Date.now()+'\n');
+    return;
   }
   const plistPath = getLaunchAgentPath(homeDir);
   const domain = getGuiDomain();
@@ -425,9 +439,9 @@ export function startDaemonDetached(homeDir = os.homedir()) {
   child.unref();
 }
 
-export async function launchCodexAndEnsureDaemon(homeDir = os.homedir(), { restart = false, port = 0 } = {}) {
+export async function launchCodexAndEnsureDaemon(homeDir = os.homedir(), { restart = false, forceStuck = false, port = 0 } = {}) {
   startDaemonDetached(homeDir);
-  const launchRes = await launchCodexWithCdp({ homeDir, restart, port });
+  const launchRes = await launchCodexWithCdp({ homeDir, restart, forceStuck, port });
   startDaemonDetached(homeDir);
   return launchRes;
 }

@@ -28,6 +28,8 @@ export function getPaths(homeDir = os.homedir()) {
     wallpapersDir: path.join(root, 'wallpapers'),
     stateFile: path.join(root, 'state.json'),
     pidFile: path.join(root, 'daemon.pid'),
+    lockDir: path.join(root, 'daemon.lock'),
+    wakeFile: path.join(root, 'wake.flag'),
     stopFlagFile: path.join(root, 'stop.flag'),
     logFile: path.join(root, 'daemon.log'),
     portHintFile: path.join(root, 'cdp-port'),
@@ -96,27 +98,39 @@ export function ensureDataDirs(homeDir = os.homedir()) {
   return p;
 }
 
+function parseConfig(bytes) {
+  const value = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SyntaxError('Invalid config');
+  return normalizeConfig(value);
+}
+
 export function readConfig(homeDir = os.homedir()) {
-  const p = ensureDataDirs(homeDir);
-  if (!fs.existsSync(p.configFile)) {
-    const def = createDefaultConfig();
-    atomicWriteFileSync(p.configFile, `${JSON.stringify(def, null, 2)}\n`);
-    return def;
-  }
+  const { configFile } = ensureDataDirs(homeDir);
+  let bytes;
   try {
-    assertNoSymlink(p.configFile);
-    const raw = fs.readFileSync(p.configFile, 'utf8').replace(/^\uFEFF/, '');
-    const parsed = JSON.parse(raw);
-    return normalizeConfig(parsed);
-  } catch {
-    return createDefaultConfig();
+    bytes = fs.readFileSync(assertNoSymlink(configFile));
+    return parseConfig(bytes);
+  } catch (err) {
+    if (err.code === 'ENOENT') return writeConfig(createDefaultConfig(), homeDir);
+    if (!(err instanceof SyntaxError)) throw err;
+    atomicWriteFileSync(configFile + '.corrupt', bytes);
+    let recovered;
+    try {
+      recovered = parseConfig(fs.readFileSync(assertNoSymlink(configFile + '.bak')));
+    } catch (backupError) {
+      if (backupError.code !== 'ENOENT' && !(backupError instanceof SyntaxError)) throw backupError;
+      recovered = createDefaultConfig();
+    }
+    return writeConfig(recovered, homeDir);
   }
 }
 
 export function writeConfig(nextConfig, homeDir = os.homedir()) {
   const p = ensureDataDirs(homeDir);
   const normalized = normalizeConfig(nextConfig);
-  atomicWriteFileSync(p.configFile, `${JSON.stringify(normalized, null, 2)}\n`);
+  const content = JSON.stringify(normalized, null, 2) + '\n';
+  atomicWriteFileSync(p.configFile, content);
+  atomicWriteFileSync(p.configFile + '.bak', content);
   return normalized;
 }
 

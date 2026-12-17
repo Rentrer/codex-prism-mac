@@ -31,89 +31,9 @@ function sendHost(payload) {
   return true;
 }
 
-// A signed UI can run on the unmodified 0.2.0 daemon. It only understands
-// the old, combined winter flag. Keep that flag intact for offline rollback.
-// This key contains appearance choices only, never host state or media.
-function viewPreferences() {
-  const key='codex-prism:view-v1';
-  const legacy=!Object.hasOwn(initial.mascot,'winterPets');
-  const topKeys=['dotBackground','immersiveTitle','titleStyle'];
-  const petKeys=['customTeam','lineup','winter','winterPets','snow'];
-  const pick=(obj,keys)=>Object.fromEntries(keys.map(k=>[k,obj[k]]));
-  const select=cfg=>({...pick(cfg,topKeys),mascot:pick(cfg.mascot,petKeys)});
-  const list=items=>Array.isArray(items) && items.length<=petKinds.length &&
-    new Set(items).size===items.length && items.every(k=>petKinds.includes(k));
-  function read() {
-    try {
-      const raw=win.localStorage.getItem(key);
-      if(!raw || raw.length>1024)return null;
-      const obj=JSON.parse(raw), pet=obj?.mascot;
-      if(!pet || !['clear','mist','veil'].includes(obj.titleStyle) ||
-        ![obj.dotBackground,obj.immersiveTitle,pet.customTeam,pet.winter,pet.snow].every(v=>typeof v==='boolean') ||
-        !list(pet.lineup) || (pet.customTeam && !pet.lineup.length) ||
-        !list(pet.winterPets) || (pet.winter && !pet.winterPets.length))return null;
-      return select(obj);
-    } catch { return null; }
-  }
-  let saved=read(), host=initial;
-  const merge=(cfg,view)=>({...cfg,...view,mascot:{...cfg.mascot,...view.mascot}});
-  function receive(next) {
-    host=next;
-    if(saved)return merge(next,saved);
-    if(!legacy)return next;
-    return merge(next,{dotBackground:true,immersiveTitle:true,titleStyle:'veil',
-      mascot:{customTeam:false,lineup:[],winterPets:petKinds,snow:next.mascot.winter}});
-  }
-  function clear() {
-    saved=null;
-    try { win.localStorage.removeItem(key); } catch {}
-  }
-  function reset() {
-    if(sendHost({type:'resetConfig'}))clear();
-    else dock.offline();
-  }
-  function save(patch) {
-    if(!legacy){
-      // After installing the full build, carry over the hot UI choices on
-      // the first explicit save. No writes during startup or host sync.
-      const out=saved ? merge(patch,select(config)) : patch;
-      if(!sendHost({type:'patchConfig',patch:out}))return dock.offline();
-      if(saved)clear();
-      return;
-    }
-    const out={...patch,mascot:{...patch.mascot}};
-    let changed=false;
-    for(const [obj,keys] of [[out,topKeys],[out.mascot,petKeys]]){
-      for(const k of keys)if(Object.hasOwn(obj,k)){delete obj[k];changed=true;}
-    }
-    if(!Object.keys(out.mascot).length)delete out.mascot;
-    if(changed){
-      saved=select(config);
-      try {win.localStorage.setItem(key,JSON.stringify(saved));}
-      catch {dock.toast(text('本地存储不可用，本次调整仅在当前窗口生效','Storage unavailable. Changes apply to this window only.'));}
-    }
-    if(Object.keys(out).length && !sendHost({type:'patchConfig',patch:out}))dock.offline();
-  }
-  listen(win,'storage',event=>{
-    if(event.key!==key || disposed)return;
-    if(!legacy){
-      // A sibling can reset or migrate first. The daemon broadcast and
-      // the storage event arrive independently, in either order.
-      if(!saved || event.newValue!==null)return;
-      saved=null;
-      config=host;
-    }else{
-      saved=read();
-      // Do not undo ordinary settings changed since the last host sync.
-      config=receive({...config,mascot:{...config.mascot,winter:host.mascot.winter}});
-    }
-    lastAppliedJson = JSON.stringify(config);
-    applyAll();
-  });
-  return {receive,save,reset};
+function resetConfig() {
+  if (!sendHost({ type: 'resetConfig' })) dock.offline();
 }
-const preferences=viewPreferences();
-config=preferences.receive(initial);
 
 let themeSwitchTimer = 0;
 function isSliderOnlyPatch(patch) {
@@ -180,7 +100,7 @@ function patchConfig(patch, save = true) {
   };
   if (themeChanged) runWithThemeTransition(commit);
   else commit();
-  if (save) preferences.save(patch);
+  if (save && !sendHost({ type: 'patchConfig', patch })) dock.offline();
 }
 
 function applyAll(refreshDock = true) {
@@ -236,6 +156,7 @@ function boot() {
   de = doc.documentElement;
   if (disposed || excluded() || !doc.getElementById('root')) return dispose();
   try {
+    for (const stale of doc.querySelectorAll('#codex-prism-styles')) stale.remove();
     styleEl = doc.createElement('style');
     styleEl.id = 'codex-prism-styles';
     styleEl.textContent = STYLE_CSS;
@@ -260,9 +181,8 @@ function boot() {
       const { _revision, _thumbs, ...settings } = next;
       const thumbsChanged = !!_thumbs && JSON.stringify(_thumbs) !== JSON.stringify(thumbs);
       if (_thumbs) thumbs = _thumbs;
-      const merged = preferences.receive(settings);
-      const nextJson = JSON.stringify(merged);
-      config = merged;
+      const nextJson = JSON.stringify(settings);
+      config = settings;
       win.__codexPrismStateRevision = String(_revision || '');
       if (includesMedia) {
         const parts = win.__codexPrismIncomingMedia;

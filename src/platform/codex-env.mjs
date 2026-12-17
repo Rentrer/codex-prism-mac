@@ -411,39 +411,44 @@ function signalCodexMainPids(pkg, signal) {
   return sent;
 }
 
-export async function quitCodexGracefully(timeoutMs = 10000, homeDir = os.homedir(), { forceFallback = true } = {}) {
-  const pkg = probeCodexPackageSync({ force: true, homeDir });
+export async function quitCodexGracefully(timeoutMs = 10000, homeDir = os.homedir(), {
+  forceFallback = false, initialPids, probe = probeCodexPackageSync, wait = waitForCodexExit,
+  quit = () => execFileAsync(OSASCRIPT, ['-e', `tell application id "${CODEX_BUNDLE_ID}" to quit`], { timeout: 5000 }),
+} = {}) {
+  const pkg = probe({ force: true, homeDir });
   if (!pkg?.ok || !pkg.running) return { exited: true, wasRunning: false, method: 'none' };
+  const original = new Set(initialPids ?? pkg.mainPids);
+  if (!pkg.mainPids?.length || pkg.mainPids.some(pid => !original.has(pid))) {
+    return { exited: false, wasRunning: true, method: 'changed' };
+  }
   try {
-    await execFileAsync(OSASCRIPT, ['-e', `tell application id "${CODEX_BUNDLE_ID}" to quit`], {
-      timeout: 5000,
-    });
+    await quit();
   } catch {
     // A stuck startup modal on Codex 26.1212 can swallow AppleEvent quit; fall through to signals.
   }
   const gracefulWait = forceFallback ? Math.min(4000, timeoutMs) : timeoutMs;
-  if (await waitForCodexExit(gracefulWait, homeDir)) {
+  if (await wait(gracefulWait, homeDir)) {
     return { exited: true, wasRunning: true, method: 'applescript' };
   }
   if (!forceFallback) return { exited: false, wasRunning: true, method: 'timeout' };
 
-  const curTerm = probeCodexPackageSync({ force: true, homeDir });
+  const curTerm = probe({ force: true, homeDir });
   if (!curTerm.running) return { exited: true, wasRunning: true, method: 'applescript' };
-  signalCodexMainPids(curTerm, 'SIGTERM');
-  if (await waitForCodexExit(2500, homeDir)) {
+  signalCodexMainPids({mainPids: curTerm.mainPids.filter(pid => original.has(pid))}, 'SIGTERM');
+  if (await wait(2500, homeDir)) {
     return { exited: true, wasRunning: true, method: 'sigterm' };
   }
 
-  const curKill = probeCodexPackageSync({ force: true, homeDir });
+  const curKill = probe({ force: true, homeDir });
   if (!curKill.running) return { exited: true, wasRunning: true, method: 'sigterm' };
-  signalCodexMainPids(curKill, 'SIGKILL');
-  if (await waitForCodexExit(2000, homeDir)) {
+  signalCodexMainPids({mainPids: curKill.mainPids.filter(pid => original.has(pid))}, 'SIGKILL');
+  if (await wait(2000, homeDir)) {
     return { exited: true, wasRunning: true, method: 'sigkill' };
   }
   return { exited: false, wasRunning: true, method: 'timeout' };
 }
 
-export async function launchCodexWithCdp({ port = 0, restart = false, homeDir = os.homedir() } = {}) {
+export async function launchCodexWithCdp({ port = 0, restart = false, forceStuck = false, homeDir = os.homedir() } = {}) {
   const pkg = probeCodexPackageSync({ force: true, homeDir });
   if (!pkg?.ok) {
     return { ok: false, error: pkg?.error || 'Codex app not found' };
@@ -473,7 +478,7 @@ export async function launchCodexWithCdp({ port = 0, restart = false, homeDir = 
         message: 'ChatGPT/Codex is already running without a CDP debug port. Quit it first or run `npm run launch -- --restart`.',
       };
     }
-    const quitRes = await quitCodexGracefully(10000, homeDir);
+    const quitRes = await quitCodexGracefully(10000, homeDir, {forceFallback:forceStuck, initialPids:pkg.mainPids});
     if (!quitRes.exited) {
       return {
         ok: false,

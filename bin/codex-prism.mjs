@@ -5,6 +5,7 @@
  * Licensed under GPL-3.0-only
  */
 import fs from 'node:fs';
+import { BASE_VERSION, compileRuntimeBundle } from '../src/runtime/bundle-compiler.mjs';
 import { getPaths, readConfig, readRuntimeState } from '../src/config/store.mjs';
 import { readExistingDaemonPid, runDaemon, stopDaemonAndWait } from '../src/daemon/daemon.mjs';
 import { discoverActiveCodexEndpoint } from '../src/platform/codex-env.mjs';
@@ -28,6 +29,10 @@ const cmd = args[0] || 'status';
 const flags = new Set(args.slice(1));
 
 async function cmdInstall() {
+  const expected = flags.has('--expect-version') ? args[args.indexOf('--expect-version')+1] : BASE_VERSION;
+  if (expected !== BASE_VERSION) throw Error('Unexpected installation version');
+  compileRuntimeBundle();
+  const previous = readRuntimeState()?.instance;
   await stopDaemonAndWait();
   const entry = installEntrypoints();
   readConfig(); // ensure config.json exists
@@ -45,7 +50,8 @@ async function cmdInstall() {
     await new Promise((r) => setTimeout(r, 250));
   }
 
-  const ok=!!daemonPid && state?.daemonPid===daemonPid && ['ready','waiting-for-codex','waiting-for-window','bare-codex-running'].includes(state.status);
+  const ok=!!daemonPid && state?.daemonPid===daemonPid && state.instance && state.instance!==previous &&
+    state.uiVersion===expected && ['ready','waiting-for-codex','waiting-for-window','bare-codex-running'].includes(state.status);
   let launch = null;
   if (ok && flags.has('--launch')) {
     launch = await launchCodexAndEnsureDaemon(undefined, { restart: flags.has('--restart') });
@@ -117,7 +123,7 @@ switch (cmd) {
     await cmdUninstall();
     break;
   case 'launch':
-    console.log(JSON.stringify(await launchCodexAndEnsureDaemon(undefined, { restart: flags.has('--restart') }), null, 2));
+    console.log(JSON.stringify(await launchCodexAndEnsureDaemon(undefined, { restart: flags.has('--restart'), forceStuck: flags.has('--force-stuck') }), null, 2));
     break;
   case 'manage':
     await runInteractiveManager();

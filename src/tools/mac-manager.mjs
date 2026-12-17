@@ -197,7 +197,7 @@ export function formatDoctorReport(report, { color = false, homeDir = os.homedir
     tips.push('Codex 当前是以普通图标启动的，没有调试端口。请选菜单 [2] 或执行 `npm run launch -- --restart` 自动重启并启用 Prism。');
   } else if (pkg?.running) {
     lines.push('  ⚠️ CDP 调试端口: 进程在运行但端口无响应（可能卡在启动弹窗）');
-    tips.push('若 Codex 卡在启动界面，请选菜单 [2] 或执行 `npm run launch -- --restart` 清理卡死进程并重启。');
+    tips.push('若 Codex 卡在启动界面，请选菜单 [2]，确认强制退出前请保存工作。');
   } else {
     lines.push('  ℹ️ CDP 调试端口: Codex 当前未启动');
     tips.push('使用 ~/Applications/Codex (Prism).app 或菜单 [2] 启动带 Prism 的 Codex。');
@@ -352,13 +352,13 @@ async function doLaunchInteractive(rl) {
     res = await launchCodexAndEnsureDaemon(undefined, { restart: true });
   } else if (res.stuckStartup) {
     console.log(c.yellow('⚠️ Codex 启动超时（可能卡在启动弹窗，CDP 端口无响应）。'));
-    const confirm = await askYesNo(rl, '是否清理卡住的 Codex 进程并重新启动？', true);
+    const confirm = await askYesNo(rl, '强制退出可能丢失未保存内容，是否清理卡住的 Codex 进程并重新启动？', false);
     if (!confirm) {
       console.log(c.dim('已取消清理重启。'));
       return;
     }
     console.log(c.cyan('▶ 正在清理卡死进程并重新启动 Codex (Prism)...'));
-    res = await launchCodexAndEnsureDaemon(undefined, { restart: true });
+    res = await launchCodexAndEnsureDaemon(undefined, { restart: true, forceStuck: true });
   }
 
   if (res.ok) {
@@ -426,10 +426,10 @@ async function doCheckAndUpgrade(rl) {
     console.log(c.dim('已取消升级。'));
     return;
   }
-  console.log(c.cyan(`▶ 正在执行升级（${origin.upgradeCommand}）...`));
+  console.log(c.cyan(`▶ 正在升级并验证 v${latestInfo.version}...`));
   try {
-    const up = await performFullUpgrade({ origin, autoReload: true });
-    console.log(c.green(`✅ 升级完成（磁盘版本 v${up.diskVersion || latestInfo.version}），后台正在自动热重启刷新所有 Codex 窗口！`));
+    const up = await performFullUpgrade({ origin, targetVersion:latestInfo.version, tag:latestInfo.tag });
+    console.log(c.green(`升级完成，后台已接管 v${up.diskVersion}。`));
   } catch (err) {
     const code = err?.message || 'failed';
     if (code === 'dirty') {

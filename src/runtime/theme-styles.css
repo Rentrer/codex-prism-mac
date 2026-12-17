@@ -751,10 +751,21 @@ html[data-codex-prism-enabled="1"][data-codex-prism-wallpaper="1"] {
   & #root [data-app-shell-frame]:not(:has([data-app-shell-surface-backing])) [data-app-shell-main-surface] {
     background:color-mix(in srgb,var(--cp-bg) calc(var(--codex-prism-conv-overlay)*100%),transparent)!important;
   }
-  & #root [data-app-shell-main-surface] [data-app-shell-fade] {
+  /* Only cut the transcript in the conversation pane. The toolbar, editor,
+     auxiliary workspace, and native painting with wallpaper off stay intact. */
+  & #root [data-app-shell-main-surface] :is([data-app-shell-fade],[class~="opacity-(--app-shell-content-fade-opacity,1)"]):not([data-app-shell-tab-panel-controller="right"] *):has(~ [data-app-action-timeline-scroll], ~ * [data-app-action-timeline-scroll]) {
     background:transparent!important;
     backdrop-filter:blur(7px);
     mask-image:linear-gradient(#000,transparent);
+  }
+  & #root [data-app-shell-main-surface] :is([data-app-shell-fade],[class~="opacity-(--app-shell-content-fade-opacity,1)"]) ~ :is([data-app-action-timeline-scroll], :has([data-app-action-timeline-scroll])) {
+    --cp-header-cut: max(0px, calc(var(--app-shell-header-height, var(--height-toolbar, 46px)) - var(--app-shell-main-content-frame-top-offset, 0px)));
+  }
+  & #root [data-app-shell-main-surface] :is(
+      [data-app-action-timeline-scroll] [data-thread-scroll-container],
+      [data-app-action-timeline-scroll]:has([data-thread-user-message-navigation-content]):not(:has([data-thread-scroll-container]))
+    ):not([data-app-shell-tab-panel-controller="right"] *, [data-app-shell-active-page="false"] *) {
+    clip-path:inset(var(--cp-header-cut) 0 0);
   }
   & #root [data-app-shell-main-surface] [data-markdown-text-style] {
     text-shadow:0 1px 4px color-mix(in srgb,var(--cp-bg) 65%,transparent);
@@ -1158,7 +1169,4 @@ html[data-codex-os="darwin"][data-codex-prism-enabled="1"][data-codex-prism-titl
 }
 @media (forced-colors:active) {
   html[data-codex-prism-title-style] { --cp-menu-opacity:1; }
-}
-[data-cp-sidebar-motion="1"] > *, [data-cp-sidebar-motion="1"] [data-app-shell-main-pane] {
-  transition:none!important;
 }

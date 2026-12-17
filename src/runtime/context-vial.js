@@ -3,7 +3,7 @@
  * paired with the interactive shallow-water physical glass vial popover card
  * (1:1 Obsidian Prism layout, smooth Vial <-> Bar transition, Codex model specs
  * and 5h/weekly quotas). */
-function mountContextVial(onVisibilityChange) {
+function mountContextVial(onVisibilityChange, onLiveRateLimits) {
   const MODE_KEY = 'codex-prism:vial-mode-v1';
   const CACHE_MODE_KEY = 'codex-prism:vial-cache-mode-v1';
   const ORDER_KEY = 'codex-prism:vial-order-v1';
@@ -192,12 +192,13 @@ function mountContextVial(onVisibilityChange) {
 
     /* Anchored via right + bottom so Vial <-> Bar resize glides left smoothly
        while keeping the top-right toggle button pinned under the user's pointer. */
+    .pv-card [hidden] { display:none !important; }
     .pv-card {
       position: fixed;
       box-sizing: border-box;
       width: min(436px, calc(100vw - 24px));
       padding: 13px 15px 14px 130px;
-      min-height: 288px;
+      min-height: 304px;
       border-radius: var(--cr, 12px);
       border: 1px solid var(--line);
       background: var(--bg);
@@ -285,7 +286,22 @@ function mountContextVial(onVisibilityChange) {
     .pv-hd strong[data-band="near"] { color: var(--wn); }
     .pv-hd strong[data-band="high"] { color: var(--er); }
 
+    .pv-limits {
+      display:flex; flex-wrap:wrap; gap:2px 10px; margin:5px 0 0;
+      font-size:10.5px; line-height:1.45; color:var(--muted);
+    }
+    .pv-limits span { white-space:nowrap; }
+    .pv-tick {
+      position:absolute; left:16px; width:42px; height:0;
+      border-top:1px dashed var(--wn); pointer-events:none;
+    }
+    .pv-tick::after {
+      content:""; position:absolute; right:-2px; top:-2.5px; width:4px; height:4px;
+      border-radius:50%; background:var(--wn);
+    }
+    .pv-card[data-pending="1"] .pv-cv { opacity:.28; }
     .pv-slot {
+      position:relative;
       width: 104px;
       height: 236px;
       margin: auto 0;
@@ -301,6 +317,7 @@ function mountContextVial(onVisibilityChange) {
       cursor: pointer;
     }
     .pv-ft {
+      flex:none;
       width: 100%;
       padding: 0 4px;
       box-sizing: border-box;
@@ -395,28 +412,12 @@ function mountContextVial(onVisibilityChange) {
       border-color: color-mix(in srgb, var(--em) 55%, var(--line));
       background: color-mix(in srgb, var(--ac) 22%, var(--chip-bg));
     }
-    .pv-gear {
-      appearance: none;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 22px;
-      height: 22px;
-      padding: 0;
-      border-radius: 6px;
-      border: 1px solid var(--line);
-      background: var(--chip-bg);
-      color: var(--muted);
-      cursor: pointer;
-      transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease;
-    }
-    .pv-gear:hover {
-      color: var(--ink);
-      border-color: color-mix(in srgb, var(--ac) 65%, var(--line));
-      background: color-mix(in srgb, var(--ac) 12%, var(--chip-bg));
-    }
 
     /* v1.1.0-beta.5 3-Tier Deck & 280ms Long-Press Drag Reorder */
+    .pv-card[data-mode="vial"] .pvl-deck:has([data-blk="quota"][hidden]) {
+      min-height:229px;
+      justify-content:space-evenly;
+    }
     .pvl-deck {
       display: flex;
       flex-direction: column;
@@ -801,8 +802,9 @@ function mountContextVial(onVisibilityChange) {
   // Popover DOM refs
   let host = null, shadow = null, card = null, bridgeEl = null, deckEl = null;
   let railPct = null, railFoot = null, vialSlot = null, vialCanvas = null;
-  let headEl = null, compactBtn = null, gearBtn = null, modeBtn = null;
+  let headEl = null, compactBtn = null, modeBtn = null;
   let blkMap = {};
+  let limitsEl, thresholdEl, vialTick;
   let heroPct = null, heroSub = null, heroTok = null;
   let modelTextEl = null, modelSpecEl = null;
   let bwEl = null, barTrackEl = null, segEls = [], legDotsEl = null, legLabels = [], legTipEl = null;
@@ -821,13 +823,14 @@ function mountContextVial(onVisibilityChange) {
   let barResizeObserver = null, barWidthTier = 3;
 
   // Runtime state
-  let vial = null, rafId = 0, lastFrameAt = 0, lastPointerAt = 0;
+  let vial = null, rafId = 0, frameTimer = 0, lastFrameAt = 0, lastPointerAt = 0;
   let open = false, pinned = false, hoveredSlice = -1, showAvgCache = false, activeChipRole = '';
   let windowBlurred = false, warnHold = false;
   let hoverOpenTimer = 0, hoverCloseTimer = 0, compactTimer = 0, unmountVialTimer = 0;
   let switchingUntil = 0;
   let meterEl = null, composerEl = null, isHome = false;
   let dragging = false, dragLastX = 0;
+  let pendingCompaction = false, previousSample = 0, hostLimits = null;
   let lastFill = 0, lastThreadId = '';
 
   // Real-time frontend usage stream (mcp-notification: thread/tokenUsage/updated & turn/started)
@@ -859,6 +862,15 @@ function mountContextVial(onVisibilityChange) {
   } catch {}
 
   let telemetry = { models: [], session: null, rateLimits: null };
+  const recentSessions = new Map();
+  let liveRateLimits = null;
+  let liveRlSynced = false;
+  let lastForceTelemetryAt = 0;
+  let queryCache = null;
+  let queryCacheUnsub = null;
+  let queryCacheRetryAt = 0;
+  let queryCacheTimer = 0;
+  let queryCacheAttempts = 0;
   let live = {
     usage: null, // 0..100
     usedTokens: null,
@@ -966,16 +978,26 @@ function mountContextVial(onVisibilityChange) {
 
   function extractCurrentThreadId() {
     try {
-      const sp = new URLSearchParams(location.search);
-      const qId = sp.get('threadId') || sp.get('conversationId') || sp.get('id') || '';
       const uuidRe = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
-      const fromQuery = qId.match(uuidRe)?.[1];
-      if (fromQuery) return fromQuery.toLowerCase();
+      if (location.search) {
+        const sp = new URLSearchParams(location.search);
+        const qId = sp.get('threadId') || sp.get('conversationId') || sp.get('id') || '';
+        const fromQuery = qId.match(uuidRe)?.[1];
+        if (fromQuery) return fromQuery.toLowerCase();
+      }
       const fromPath = (location.pathname + ' ' + location.hash).match(uuidRe)?.[1];
       if (fromPath) return fromPath.toLowerCase();
-      const attrNode = composerEl?.closest?.('[data-thread-id],[data-conversation-id]') ||
-        doc.querySelector('[data-app-shell-active-page="true"] [data-thread-id], [data-thread-id]');
-      const fromAttr = (attrNode?.getAttribute?.('data-thread-id') || attrNode?.getAttribute?.('data-conversation-id') || '').match(uuidRe)?.[1];
+      const activeScope = composerEl?.closest?.('[data-app-shell-active-page="true"]');
+      const attrNode =
+        composerEl?.closest?.('[data-thread-id],[data-conversation-id],[data-above-composer-conversation-id]') ||
+        activeScope?.querySelector?.('[data-above-composer-conversation-id],[data-thread-id],[data-conversation-id]') ||
+        doc.querySelector('[data-app-shell-active-page="true"] [data-above-composer-conversation-id], [data-app-shell-active-page="true"] [data-thread-id]');
+      const fromAttr = (
+        attrNode?.getAttribute?.('data-above-composer-conversation-id') ||
+        attrNode?.getAttribute?.('data-thread-id') ||
+        attrNode?.getAttribute?.('data-conversation-id') ||
+        ''
+      ).match(uuidRe)?.[1];
       if (fromAttr) return fromAttr.toLowerCase();
       const selRow = (composerEl?.closest?.('[data-app-shell-frame]') || doc).querySelector(STREAM_SELECTED_SEL);
       const fromRow = (selRow?.dataset?.appActionSidebarThreadId || '').match(uuidRe)?.[1];
@@ -1043,11 +1065,316 @@ function mountContextVial(onVisibilityChange) {
     return Math.min(1, Math.max(0, usage.cachedInputTokens / usage.inputTokens));
   }
 
+  function normalizeLiveWindow(raw, sampledAt = Date.now()) {
+    if (!raw || typeof raw !== 'object') return null;
+    const rawUsed = raw.usedPercent ?? raw.used_percent;
+    const rawRem = raw.remainingPercent ?? raw.remaining_percent;
+    let used = rawUsed != null && rawUsed !== '' && Number.isFinite(Number(rawUsed)) ? Number(rawUsed) : null;
+    if (used === null && rawRem != null && rawRem !== '' && Number.isFinite(Number(rawRem))) used = 100 - Number(rawRem);
+    if (used === null) return null;
+    const usedPercent = Math.min(100, Math.max(0, Math.round(used * 10) / 10));
+    const remainingPercent = Math.min(100, Math.max(0, Math.round((100 - usedPercent) * 10) / 10));
+    const rawMin = raw.windowDurationMins ?? raw.windowMinutes ?? raw.window_minutes ?? raw.window_duration_mins;
+    const rawSec = raw.limit_window_seconds ?? raw.limitWindowSeconds;
+    const wm = rawMin != null && rawMin !== '' ? Number(rawMin) : rawSec != null && rawSec !== '' ? Number(rawSec) / 60 : NaN;
+    const windowMinutes = Number.isFinite(wm) && wm >= 0 ? Math.round(wm) : 0;
+    const rawReset = raw.resetsAt ?? raw.resets_at ?? raw.reset_at ?? raw.resetAt;
+    const rawAfter = raw.reset_after_seconds ?? raw.resetAfterSeconds;
+    let resetsAt = null;
+    if (rawReset != null && rawReset !== '' && Number.isFinite(Number(rawReset)) && Number(rawReset) > 0) {
+      const ra = Number(rawReset);
+      resetsAt = ra < 1e12 ? Math.round(ra * 1000) : Math.round(ra);
+    } else if (rawAfter != null && rawAfter !== '' && Number.isFinite(Number(rawAfter)) && Number(rawAfter) >= 0) {
+      resetsAt = Math.round(sampledAt + Number(rawAfter) * 1000);
+    }
+    return { usedPercent, remainingPercent, windowMinutes, resetsAt };
+  }
+
+  function normalizeLiveRateLimits(container, sampledAt = Date.now()) {
+    if (!container || typeof container !== 'object') return null;
+    const byId = container.rateLimitsByLimitId || container.rate_limits_by_limit_id;
+    let raw = container.rateLimits || container.rate_limits || container.rate_limit || null;
+    if (byId && typeof byId === 'object') {
+      const preferred =
+        byId.codex ||
+        Object.values(byId).find((v) => v && (v.primary || v.secondary || v.primary_window || v.secondary_window));
+      if (preferred) raw = preferred;
+    }
+    if (!raw && (container.primary || container.secondary || container.primary_window || container.secondary_window)) {
+      raw = container;
+    }
+    if (!raw || typeof raw !== 'object') return null;
+    const primary = normalizeLiveWindow(raw.primary || raw.primary_window, sampledAt);
+    const secondary = normalizeLiveWindow(raw.secondary || raw.secondary_window, sampledAt);
+    if (!primary && !secondary) return null;
+    const rawCredits =
+      (raw.credits && typeof raw.credits === 'object' ? raw.credits : null) ||
+      (container.credits && typeof container.credits === 'object' ? container.credits : null);
+    const credits = rawCredits
+      ? {
+          hasCredits: Boolean(rawCredits.hasCredits ?? rawCredits.has_credits),
+          unlimited: Boolean(rawCredits.unlimited),
+          balance: rawCredits.balance != null ? String(rawCredits.balance) : '0',
+        }
+      : null;
+    return {
+      limitId: String(raw.limitId ?? raw.limit_id ?? 'codex'),
+      limitName: raw.limitName ?? raw.limit_name ?? null,
+      planType: String(raw.planType ?? raw.plan_type ?? container.planType ?? container.plan_type ?? ''),
+      primary,
+      secondary,
+      credits,
+      sampledAt: Number.isFinite(sampledAt) ? sampledAt : Date.now(),
+    };
+  }
+
+  function pickFresherRateLimits(a, b) {
+    if (!a) return b || null;
+    if (!b) return a;
+    const ta = Number.isFinite(a.sampledAt) ? a.sampledAt : 0;
+    const tb = Number.isFinite(b.sampledAt) ? b.sampledAt : 0;
+    return ta >= tb ? a : b;
+  }
+
+  function sameRateLimits(a, b) {
+    if (!a || !b) return false;
+    const sameWin = (x, y) =>
+      (!x && !y) ||
+      (x && y && x.usedPercent === y.usedPercent && x.windowMinutes === y.windowMinutes && x.resetsAt === y.resetsAt);
+    return (
+      a.sampledAt === b.sampledAt &&
+      a.planType === b.planType &&
+      sameWin(a.primary, b.primary) &&
+      sameWin(a.secondary, b.secondary) &&
+      (a.credits?.balance ?? null) === (b.credits?.balance ?? null) &&
+      Boolean(a.credits?.unlimited) === Boolean(b.credits?.unlimited)
+    );
+  }
+
+  function ingestLiveRateLimits(container, sampledAt = Date.now()) {
+    const ts = Number.isFinite(sampledAt) && sampledAt > 0 ? Math.round(sampledAt) : Date.now();
+    const parsed = normalizeLiveRateLimits(container, ts);
+    if (!parsed) return false;
+    // Do not let an auxiliary/non-codex single-window bucket erase an existing primary codex bucket.
+    if (liveRateLimits?.limitId === 'codex' && parsed.limitId !== 'codex' && !parsed.secondary && liveRateLimits.secondary) {
+      return false;
+    }
+    const next = pickFresherRateLimits(parsed, liveRateLimits);
+    if (sameRateLimits(next, liveRateLimits) && liveRlSynced) return false;
+    liveRateLimits = next;
+    liveRlSynced = true;
+    try {
+      onLiveRateLimits?.(liveRateLimits);
+    } catch {}
+    if (config.enabled && config.contextVial) {
+      ensureInlineBar();
+      renderInlineBar();
+      if (open) {
+        renderContent();
+        if (viewMode === 'vial') wakeVial(false);
+      }
+    }
+    return true;
+  }
+
+  function isRateLimitQueryKey(queryKey) {
+    if (!Array.isArray(queryKey) || !queryKey.length) return false;
+    const head = queryKey[0];
+    if (head === 'rate-limit-status') return queryKey[1] !== 'image-generation';
+    return head === 'usage-settings-refresh';
+  }
+
+  function hasRateLimitPayload(data) {
+    return Boolean(
+      data && typeof data === 'object' &&
+      (data.rate_limit || data.rateLimits || data.rate_limits || data.primary_window || data.primary)
+    );
+  }
+
+  function ingestRateLimitQuery(q) {
+    if (!q || !isRateLimitQueryKey(q.queryKey)) return false;
+    const st = q.state;
+    if (!st || st.status !== 'success' || !hasRateLimitPayload(st.data)) return false;
+    const ts = Number.isFinite(st.dataUpdatedAt) && st.dataUpdatedAt > 0 ? st.dataUpdatedAt : Date.now();
+    return ingestLiveRateLimits(st.data, ts);
+  }
+
+  function syncFromQueryCache() {
+    if (!queryCache || typeof queryCache.getAll !== 'function') return false;
+    let best = null;
+    let bestTs = -1;
+    try {
+      for (const q of queryCache.getAll()) {
+        if (!isRateLimitQueryKey(q?.queryKey)) continue;
+        const st = q?.state;
+        if (!st || st.status !== 'success' || !hasRateLimitPayload(st.data)) continue;
+        const ts = Number.isFinite(st.dataUpdatedAt) && st.dataUpdatedAt > 0 ? st.dataUpdatedAt : 0;
+        if (ts >= bestTs) {
+          bestTs = ts;
+          best = { data: st.data, ts: ts || Date.now() };
+        }
+      }
+    } catch {
+      return false;
+    }
+    if (!best) return false;
+    return ingestLiveRateLimits(best.data, best.ts);
+  }
+
+  function findHostQueryClient() {
+    const roots = [];
+    if (composerEl?.isConnected) roots.push(composerEl);
+    try {
+      const usageBtn = doc.querySelector?.('button[aria-label="用量"], button[aria-label="Usage"]');
+      if (usageBtn) roots.push(usageBtn);
+      const deepNode = doc.querySelector?.('main button, nav button, #root button, #root > *');
+      if (deepNode) roots.push(deepNode);
+    } catch {}
+    const seen = new Set();
+    for (const el of roots) {
+      if (!el || seen.has(el)) continue;
+      seen.add(el);
+      let fiberKey = '';
+      try {
+        fiberKey = Object.keys(el).find((k) => k.startsWith('__reactFiber')) || '';
+      } catch {}
+      if (!fiberKey) continue;
+      let f = el[fiberKey];
+      let depth = 0;
+      while (f && depth < 140) {
+        const props = f.memoizedProps;
+        const candidates = [props?.value, props?.client, f.memoizedState?.memoizedState];
+        for (const c of candidates) {
+          if (c && typeof c === 'object' && typeof c.getQueryCache === 'function') return c;
+        }
+        let dep = f.dependencies?.firstContext;
+        while (dep) {
+          const v = dep.memoizedValue;
+          if (v && typeof v === 'object' && typeof v.getQueryCache === 'function') return v;
+          dep = dep.next;
+        }
+        f = f.return;
+        depth++;
+      }
+    }
+    return null;
+  }
+
+  function clearQueryCacheTimer() {
+    if (queryCacheTimer) {
+      clearTimeout(queryCacheTimer);
+      queryCacheTimer = 0;
+    }
+  }
+
+  function scheduleQueryCacheRetry() {
+    if (disposed || doc.hidden || queryCacheUnsub || queryCacheTimer || queryCacheAttempts >= 8) return;
+    const delay = Math.min(2000, Math.round(250 * Math.pow(1.5, queryCacheAttempts)));
+    queryCacheAttempts += 1;
+    queryCacheTimer = setTimeout(() => {
+      queryCacheTimer = 0;
+      if (!disposed && !doc.hidden && !queryCacheUnsub) ensureQueryCacheBridge(true);
+    }, delay);
+  }
+
+  function ensureQueryCacheBridge(force = false) {
+    if (disposed) return false;
+    if (queryCacheUnsub) return true;
+    const now = Date.now();
+    if (!force && now < queryCacheRetryAt) return false;
+    queryCacheRetryAt = now + 250;
+    let client = null;
+    try {
+      client = findHostQueryClient();
+    } catch {}
+    if (!client) {
+      scheduleQueryCacheRetry();
+      return false;
+    }
+    let cache = null;
+    try {
+      cache = client.getQueryCache();
+    } catch {}
+    if (!cache || typeof cache.getAll !== 'function') {
+      scheduleQueryCacheRetry();
+      return false;
+    }
+    clearQueryCacheTimer();
+    queryCacheAttempts = 0;
+    queryCache = cache;
+    syncFromQueryCache();
+    if (typeof cache.subscribe === 'function') {
+      try {
+        const unsub = cache.subscribe((event) => {
+          if (disposed) return;
+          if (!event || (event.type !== 'updated' && event.type !== 'added')) return;
+          ingestRateLimitQuery(event.query);
+        });
+        if (typeof unsub === 'function') queryCacheUnsub = unsub;
+      } catch {}
+    }
+    return true;
+  }
+
   function onUsageMessage(event) {
     const msg = event?.data;
-    if (msg?.type !== 'mcp-notification' || (msg.method !== 'thread/tokenUsage/updated' && msg.method !== 'turn/started')) return;
-    if (event.source !== win || event.origin !== win.location.origin || doc.hidden ||
-        !composerEl?.isConnected || disposed || !config.enabled || !config.contextVial) return;
+    if (!msg || typeof msg !== 'object' || event.source !== win || event.origin !== win.location.origin || disposed) return;
+
+    // Passively capture account-level live rate-limit updates & read responses regardless of active view or visibility.
+    const notifMethod = msg.method || msg.message?.method || '';
+    if (msg.type === 'mcp-notification' && notifMethod === 'account/rateLimits/updated') {
+      ingestLiveRateLimits(msg.params || msg.message?.params);
+      return;
+    }
+    if (msg.type === 'mcp-response') {
+      const res = msg.message?.result || msg.result;
+      if (res && typeof res === 'object') {
+        if (msg.requestMethod === 'config/read' && lastThreadId &&
+            (msg.threadId || msg.params?.threadId) === lastThreadId && res.config) {
+          const positive = n => Number.isSafeInteger(n) && n>0 ? n : null;
+          hostLimits = {
+            configuredWindow:positive(res.config.model_context_window),
+            autoCompactLimit:positive(res.config.model_auto_compact_token_limit),
+          };
+          if (open) renderContent();
+        }
+        if (
+          msg.requestMethod === 'account/rateLimits/read' ||
+          res.rateLimits || res.rate_limits || res.rate_limit ||
+          res.rateLimitsByLimitId || res.rate_limits_by_limit_id
+        ) {
+          ingestLiveRateLimits(res);
+        }
+      }
+      return;
+    }
+    if (typeof msg.bodyJsonString === 'string' && msg.bodyJsonString.includes('primary_window')) {
+      try {
+        ingestLiveRateLimits(JSON.parse(msg.bodyJsonString));
+      } catch {}
+      return;
+    }
+
+    if (msg.type === 'mcp-notification' && (notifMethod === 'thread/compacted' ||
+        (notifMethod === 'item/completed' && msg.params?.item?.type === 'contextCompaction'))) {
+      const rawCompactId = typeof msg.params?.threadId === 'string' ? msg.params.threadId : '';
+      const compactId = (
+        rawCompactId.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)?.[1] ||
+        rawCompactId
+      ).toLowerCase();
+      if (compactId) recentSessions.delete(compactId);
+      if (lastThreadId && (rawCompactId === lastThreadId || compactId === lastThreadId)) {
+        resetStream();
+        pendingCompaction = true;
+        previousSample = telemetry.session?.sampledAt || 0;
+        requestFreshTelemetry(true);
+        renderInlineBar();
+        if (open) { renderContent(); wakeVial(true); }
+      }
+      return;
+    }
+    if (msg.type !== 'mcp-notification' || (msg.method !== 'thread/tokenUsage/updated' && msg.method !== 'turn/started')) return;
+    if (doc.hidden || !composerEl?.isConnected || !config.enabled || !config.contextVial) return;
     const { threadId: id, turnId, turn, tokenUsage } = msg.params || {};
     const key = turnId || turn?.id;
     if (![id, key].every((s) => typeof s === 'string' && /^[\w-]{1,100}$/.test(s))) return;
@@ -1060,9 +1387,11 @@ function mountContextVial(onVisibilityChange) {
         cacheHitRate: null,
         totalOut: null,
         speed: null,
+        ttftSeconds: null,
+        turnStartedAt: performance.now(),
         at: 0,
       };
-      requestFreshTelemetry(false);
+      requestFreshTelemetry(true);
       renderInlineBar();
       if (open) renderContent();
       return;
@@ -1074,9 +1403,30 @@ function mountContextVial(onVisibilityChange) {
       resetStream();
       const uuid = id.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)?.[1]?.toLowerCase();
       if (uuid && uuid !== lastThreadId) {
-        lastThreadId = uuid;
-        requestFreshTelemetry(false);
+        changeThread(uuid);
       }
+      streamIdentity.disconnect();
+      streamOwner = ref;
+      streamIdentity.observe(ref.node, {
+        attributes: true,
+        attributeFilter: ['data-app-action-sidebar-thread-id', 'data-app-action-sidebar-thread-selected', 'data-content-search-turn-key'],
+      });
+      streamSample = {
+        threadId: id,
+        turnId: key,
+        lastUsage: null,
+        receivedAt: 0,
+        totalUsage: null,
+        contextWindow: null,
+        cacheHitRate: null,
+        avgCacheRate: null,
+        speed: null,
+        ttftSeconds: null,
+        turnStartedAt: performance.now(),
+        totalOut: null,
+        at: 0,
+      };
+      requestFreshTelemetry(true);
       renderInlineBar();
       if (open) renderContent();
       return;
@@ -1084,20 +1434,35 @@ function mountContextVial(onVisibilityChange) {
 
     const totalUsage = normalizeStreamUsage(tokenUsage?.total);
     const lastUsage = normalizeStreamUsage(tokenUsage?.last);
+    if (lastUsage) pendingCompaction = false;
     const rawWin = tokenUsage?.modelContextWindow ?? tokenUsage?.model_context_window;
     const contextWindow = Number.isSafeInteger(rawWin) && rawWin > 0 ? rawWin : (streamSample?.threadId === id ? streamSample.contextWindow : null);
     const totalOut = totalUsage?.outputTokens ?? null;
     let at = performance.now();
     const prev = streamSample?.turnId === key && streamSample.threadId === id ? streamSample : null;
+    const turnStartedAt = prev?.turnStartedAt || 0;
+    let ttftSeconds = prev?.ttftSeconds ?? null;
+    if (ttftSeconds === null && turnStartedAt > 0 && lastUsage && lastUsage.outputTokens > 0) {
+      const dt = (at - turnStartedAt) / 1000;
+      if (dt >= 0.15 && dt <= 180) ttftSeconds = Math.round(dt * 100) / 100;
+    }
     let speed = null;
+    let sampleOut = totalOut;
     if (Number.isSafeInteger(totalOut) && totalOut >= 0 && Number.isSafeInteger(prev?.totalOut) && prev.totalOut >= 0 && prev.at > 0) {
       const elapsed = at - prev.at;
-      if (totalOut === prev.totalOut) {
+      if (totalOut === prev.totalOut || (totalOut > prev.totalOut && elapsed < 250)) {
         at = prev.at;
+        sampleOut = prev.totalOut;
         speed = prev.speed;
       } else if (totalOut > prev.totalOut && elapsed >= 250) {
         const rate = ((totalOut - prev.totalOut) * 1000) / elapsed;
         if (rate >= 0.1 && rate <= 600) speed = Math.round(rate * 10) / 10;
+      }
+    } else if (turnStartedAt > 0 && lastUsage && lastUsage.outputTokens > 0) {
+      const elapsed = at - turnStartedAt;
+      if (elapsed >= 250 && elapsed <= 300_000) {
+        const rate = (lastUsage.outputTokens * 1000) / elapsed;
+        if (rate >= 0.5 && rate <= 600) speed = Math.round(rate * 10) / 10;
       }
     }
 
@@ -1111,19 +1476,22 @@ function mountContextVial(onVisibilityChange) {
       threadId: id,
       turnId: key,
       lastUsage: lastUsage || prev?.lastUsage || null,
+      receivedAt: lastUsage ? Date.now() : prev?.receivedAt,
       totalUsage: totalUsage || prev?.totalUsage || null,
       contextWindow,
       cacheHitRate: calcCacheRate(lastUsage) ?? prev?.cacheHitRate ?? null,
       avgCacheRate: calcCacheRate(totalUsage) ?? prev?.avgCacheRate ?? null,
       speed,
-      totalOut,
+      ttftSeconds,
+      turnStartedAt,
+      totalOut: sampleOut,
       at,
     };
 
     const uuid = id.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)?.[1]?.toLowerCase();
     if (uuid && uuid !== lastThreadId) {
-      lastThreadId = uuid;
-      requestFreshTelemetry(false);
+      changeThread(uuid);
+      requestFreshTelemetry(true);
     }
 
     const s = computeResolvedState();
@@ -1164,6 +1532,10 @@ function mountContextVial(onVisibilityChange) {
     if (streamOwner && !ownsStream(streamOwner)) resetStream();
     const stream = streamSample;
     const sess = telemetry.session;
+    const pending = pendingCompaction || Boolean(sess?.compacted && !stream?.lastUsage);
+    const timedSession = pending || previousSample ? null : sess;
+    const limits = hostLimits || sess;
+    const autoCompactLimit = limits?.autoCompactLimit || null;
     const rawModel = live.modelText || sess?.model || '';
     const spec = findModelSpec(rawModel) || (sess?.model ? findModelSpec(sess.model) : null);
     const displayName = spec?.displayName || live.modelText || sess?.model || 'Codex';
@@ -1171,10 +1543,11 @@ function mountContextVial(onVisibilityChange) {
 
     const domFrac = live.usage != null ? Math.max(0, Math.min(1, live.usage / 100)) : null;
     const maxTokens =
-      live.maxTokens ||
-      stream?.contextWindow ||
-      spec?.effectiveContextWindow ||
+      (stream?.lastUsage && stream.contextWindow) ||
       sess?.contextWindow ||
+      live.maxTokens ||
+      limits?.configuredWindow ||
+      spec?.effectiveContextWindow ||
       spec?.contextWindow ||
       258400;
 
@@ -1192,16 +1565,13 @@ function mountContextVial(onVisibilityChange) {
         ? Math.max(0, Math.min(1, stream.lastUsage.totalTokens / maxTokens))
         : null;
 
-    const fraction = domFrac ?? streamFrac ?? sessFrac ?? 0;
+    const exact = sess?.matchedExact && sess?.contextWindow && sessFrac !== null;
+    const fraction = pending ? 0 : (streamFrac ?? (exact ? sessFrac : domFrac ?? sessFrac) ?? 0);
     const pct = Math.round(fraction * 100);
-    const activeLastUsage = stream?.lastUsage || (sessionAligned ? sess?.lastUsage : null);
-    const activeTotalUsage = stream?.totalUsage || (sessionAligned ? sess?.totalUsage : null);
-    const usedTokens =
-      live.usedTokens != null
-        ? live.usedTokens
-        : activeLastUsage?.totalTokens > 0
-          ? activeLastUsage.totalTokens
-          : Math.round(fraction * maxTokens);
+    const activeLastUsage = pending ? null : stream?.lastUsage || (sessionAligned ? sess?.lastUsage : null);
+    const activeTotalUsage = pending ? null : stream?.totalUsage || (sessionAligned ? sess?.totalUsage : null);
+    const usedTokens = pending ? null : (streamFrac !== null || exact)
+      ? activeLastUsage.totalTokens : live.usedTokens ?? Math.round(fraction * maxTokens);
 
     let ratios = [0, 0, 0];
     let layerNames = [
@@ -1257,7 +1627,7 @@ function mountContextVial(onVisibilityChange) {
       const eta = expired ? text('已重置', 'reset') : formatResetCompact(w.resetsAt);
       return { ...w, rem, expired, warn, eta };
     };
-    const rl = telemetry.rateLimits;
+    const rl = pickFresherRateLimits(liveRateLimits, telemetry.rateLimits);
     const primary = resolveWin(rl?.primary);
     const secondary = resolveWin(rl?.secondary);
 
@@ -1265,7 +1635,19 @@ function mountContextVial(onVisibilityChange) {
     const band = pct >= 92 ? 'high' : warnHold ? 'near' : 'normal';
     const critical = fraction >= 0.85;
 
+    const liveTtft = stream?.ttftSeconds ?? null;
+    const diskTtft = timedSession?.ttftSeconds ?? null;
+    const streamNewerThanDisk = Boolean(
+      stream?.receivedAt && (!timedSession?.sampledAt || stream.receivedAt > timedSession.sampledAt + 1500)
+    );
+    const ttftSeconds = pending
+      ? null
+      : (live.streaming || streamNewerThanDisk)
+        ? (liveTtft ?? diskTtft)
+        : (diskTtft ?? liveTtft);
+
     return {
+      pending,autoCompactLimit,configuredWindow:limits?.configuredWindow,configResolved:Boolean(hostLimits || sess?.configResolved),
       displayName,
       effortRaw,
       spec,
@@ -1280,10 +1662,13 @@ function mountContextVial(onVisibilityChange) {
       avgCacheRate,
       cacheBreak,
       cacheDetails,
-      latestTps: stream?.speed ?? sess?.latestTps ?? null,
-      avgTps: sess?.avgTps ?? null,
-      ttftSeconds: sess?.ttftSeconds ?? null,
+      latestTps: pending ? null : stream?.speed ?? timedSession?.latestTps ?? null,
+      avgTps: timedSession?.avgTps ?? null,
+      ttftSeconds,
       totalSessionTokens: activeTotalUsage?.totalTokens ?? null,
+      turns: sessionAligned ? (Number(sess?.turns) || 0) : 0,
+      turnSteps: sessionAligned ? (Number(sess?.turnSteps) || 0) : 0,
+      totalSteps: sessionAligned ? (Number(sess?.totalSteps) || 0) : 0,
       planType: rl?.planType || '',
       credits: rl?.credits || null,
       primary,
@@ -1292,7 +1677,7 @@ function mountContextVial(onVisibilityChange) {
       warnHold,
       critical,
       streaming: live.streaming,
-      hasContext: live.usage != null || Boolean(stream?.lastUsage) || sessionAligned,
+      hasContext: pending || live.usage != null || Boolean(stream?.lastUsage) || sessionAligned,
     };
   }
 
@@ -1325,24 +1710,31 @@ function mountContextVial(onVisibilityChange) {
   }
 
   function insertCompactCommand() {
-    const editor = composerEl?.querySelector(editorSel) || doc.querySelector(editorSel);
+    if (!composerEl?.isConnected) return;
+    const editor = composerEl.querySelector('.ProseMirror, [contenteditable="true"], textarea');
+    if (!editor?.isConnected || editor.disabled || editor.readOnly ||
+        (editor.getClientRects && !editor.getClientRects().length)) return;
+    const plain = editor.tagName === 'TEXTAREA';
+    if (plain ? editor.value : editor.textContent || editor.querySelector('[contenteditable="false"],img,video')) return;
     let inserted = false;
     if (editor) {
       try {
         editor.focus();
-        if (editor.tagName === 'TEXTAREA' || editor.tagName === 'INPUT') {
+        if (plain) {
           editor.value = '/compact';
           editor.dispatchEvent(new Event('input', { bubbles: true }));
           inserted = true;
         } else {
-          inserted = Boolean(doc.execCommand?.('insertText', false, '/compact'));
+          if (doc.activeElement === editor && editor.contains(doc.getSelection()?.anchorNode) &&
+              editor.contains(doc.getSelection()?.focusNode)) {
+            inserted = Boolean(doc.execCommand?.('insertText', false, '/compact'));
+          }
         }
       } catch {}
     }
-    try { win.navigator?.clipboard?.writeText?.('/compact'); } catch {}
-    if (compactBtn) {
+    if (inserted && compactBtn) {
       clearTimeout(compactTimer);
-      compactBtn.textContent = inserted ? text('✓ 已填入', '✓ Inserted') : text('✓ 已复制', '✓ Copied');
+      compactBtn.textContent = text('✓ 已填入', '✓ Inserted');
       compactTimer = setTimeout(() => {
         if (compactBtn) compactBtn.textContent = '/compact';
       }, 1400);
@@ -1365,6 +1757,7 @@ function mountContextVial(onVisibilityChange) {
   function updateBarTier() {
     if (!composerEl) return;
     const w = composerEl.clientWidth || composerEl.getBoundingClientRect().width || 0;
+    if (w <= 0) return;
     const next = w >= 620 ? 3 : w >= 500 ? 2 : w >= 400 ? 1 : 0;
     if (next !== barWidthTier) {
       barWidthTier = next;
@@ -1372,9 +1765,19 @@ function mountContextVial(onVisibilityChange) {
     }
   }
 
+  function isNonThreadComposer(box) {
+    if (!box) return true;
+    if (isHome || box.closest?.('[data-composer-placement="home"]')) return true;
+    if (box.closest?.('[data-composer-placement="thread"],[data-thread-scroll-footer]')) return false;
+    if (box.getAttribute?.('data-composer-layout') === 'single-line') return true;
+    if (box.closest?.('.messaging-root,.conversation-footer,.reply-chain-host,main.thread-pane')) return true;
+    const railSurface = box.closest?.('[data-rail-home-surface]')?.getAttribute?.('data-rail-home-surface');
+    if (railSurface === 'other') return true;
+    return false;
+  }
+
   function ensureInlineBar() {
-    const onHome = isHome || Boolean(composerEl?.closest?.('[data-composer-placement="home"]'));
-    const active = Boolean(config.enabled && config.contextVial && composerEl?.isConnected && !onHome);
+    const active = Boolean(config.enabled && config.contextVial && composerEl?.isConnected && !isNonThreadComposer(composerEl));
     setAttr(de, 'data-codex-prism-vial', active ? '1' : null);
     if (!active) {
       closePopover();
@@ -1455,6 +1858,7 @@ function mountContextVial(onVisibilityChange) {
     barResizeObserver = new ResizeObserver(updateBarTier);
     barResizeObserver.observe(composerEl);
     updateBarTier();
+    if (ensureQueryCacheBridge(true)) syncFromQueryCache();
   }
 
   function renderInlineBar() {
@@ -1515,7 +1919,8 @@ function mountContextVial(onVisibilityChange) {
       chipCtx.style.setProperty('--cp-pb-deg', deg + 'deg');
       chipCtx.style.setProperty('--cp-pb-pct', `${Math.max(0, Math.min(100, s.pct))}%`);
       chipCtx.dataset.warn = s.band === 'high' ? '2' : s.band === 'near' ? '1' : '0';
-      chipCtxVal.textContent = `${s.pct}%`;
+      chipCtxVal.textContent = s.pending ? '—' : s.pct + '%';
+      chipCtx.title = s.pending ? text('已压缩，等待更新','Compacted, waiting for usage') : text('上下文占用','Context usage');
     }
 
     barEl.hidden = chipQuota.hidden && chipTps.hidden && chipCache.hidden && chipCtx.hidden;
@@ -1700,42 +2105,6 @@ function mountContextVial(onVisibilityChange) {
     compactBtn.title = text('填入 /compact 压缩上下文', 'Insert /compact');
     compactBtn.onclick = (e) => { e.stopPropagation(); insertCompactCommand(); };
 
-    gearBtn = doc.createElement('button');
-    gearBtn.type = 'button';
-    gearBtn.className = 'pv-gear';
-    gearBtn.title = text('遥测设置（Shift+点击恢复默认区块顺序）', 'Telemetry settings (Shift+Click to reset block order)');
-    gearBtn.setAttribute('aria-label', text('遥测设置', 'Telemetry settings'));
-    const gSvg = doc.createElementNS ? doc.createElementNS('http://www.w3.org/2000/svg', 'svg') : doc.createElement('svg');
-    gSvg.setAttribute('viewBox', '0 0 16 16');
-    gSvg.setAttribute('width', '12');
-    gSvg.setAttribute('height', '12');
-    gSvg.setAttribute('fill', 'none');
-    gSvg.setAttribute('stroke', 'currentColor');
-    gSvg.setAttribute('stroke-width', '1.45');
-    gSvg.setAttribute('stroke-linecap', 'round');
-    gSvg.setAttribute('stroke-linejoin', 'round');
-    gSvg.setAttribute('aria-hidden', 'true');
-    const gPath = doc.createElementNS ? doc.createElementNS('http://www.w3.org/2000/svg', 'path') : doc.createElement('path');
-    gPath.setAttribute('d', 'M7 1.6h2l.4 1.6 1.4.8 1.5-.5 1 1.7-1.1 1.2v3.2l1.1 1.2-1 1.7-1.5-.5-1.4.8L9 14.4H7l-.4-1.6-1.4-.8-1.5.5-1-1.7 1.1-1.2V6.4L2.7 5.2l1-1.7 1.5.5 1.4-.8z');
-    const gCir = doc.createElementNS ? doc.createElementNS('http://www.w3.org/2000/svg', 'circle') : doc.createElement('circle');
-    gCir.setAttribute('cx', '8');
-    gCir.setAttribute('cy', '8');
-    gCir.setAttribute('r', '2.1');
-    gSvg.append(gPath, gCir);
-    gearBtn.append(gSvg);
-    gearBtn.onclick = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.shiftKey) {
-        blockOrder = [...BLOCK_IDS];
-        saveBlockOrder();
-        applyBlockOrder();
-        return;
-      }
-      closePopover();
-      try { dock?.open?.('effects'); } catch {}
-    };
-
     modeBtn = doc.createElement('button');
     modeBtn.type = 'button';
     modeBtn.className = 'pv-btn';
@@ -1744,7 +2113,7 @@ function mountContextVial(onVisibilityChange) {
       e.stopPropagation();
       toggleViewMode();
     };
-    acts.append(compactBtn, gearBtn, modeBtn);
+    acts.append(compactBtn, modeBtn);
     headEl.append(titleEl, acts);
 
     // Drag header horizontally to slosh liquid
@@ -1801,9 +2170,9 @@ function mountContextVial(onVisibilityChange) {
       seg.addEventListener('pointerleave', () => { if (hoveredSlice === idx) setHoveredSlice(-1); });
       return seg;
     });
-    const th = doc.createElement('i');
-    th.className = 'pv-th';
-    barTrackEl.append(...segEls, th);
+    thresholdEl = doc.createElement('i');
+    thresholdEl.className = 'pv-th';
+    barTrackEl.append(...segEls, thresholdEl);
 
     const legRow = doc.createElement('div');
     legRow.className = 'pvl-leg';
@@ -1827,7 +2196,9 @@ function mountContextVial(onVisibilityChange) {
     legRow.append(legDotsEl, legTipEl);
     bwEl.append(barTrackEl, legRow);
 
-    blkCtx.append(ctxTop, modelRow, bwEl);
+    limitsEl = doc.createElement('div');
+    limitsEl.className = 'pv-limits';
+    blkCtx.append(ctxTop, modelRow, bwEl, limitsEl);
 
     // Block 2: 3-Cell Horizontal Performance KPI Strip
     const blkPerf = doc.createElement('section');
@@ -1979,17 +2350,22 @@ function mountContextVial(onVisibilityChange) {
     if (vial && open && viewMode === 'vial') { vial.step(0.016); wakeVial(false); }
   }
 
+  function stopVialFrames() {
+    clearTimeout(frameTimer);
+    cancelAnimationFrame(rafId);
+    frameTimer = rafId = lastFrameAt = 0;
+  }
+
   function unmountVialCanvas() {
     clearTimeout(unmountVialTimer);
     unmountVialTimer = 0;
-    cancelAnimationFrame(rafId);
-    rafId = 0;
-    lastFrameAt = 0;
+    stopVialFrames();
     if (vial) {
       try { vial.dispose(); } catch {}
       vial = null;
     }
     if (vialSlot) vialSlot.replaceChildren();
+    vialTick = null;
     vialCanvas = null;
   }
 
@@ -2001,7 +2377,10 @@ function mountContextVial(onVisibilityChange) {
     vialCanvas.className = 'pv-cv';
     vialCanvas.width = 104;
     vialCanvas.height = 236;
-    vialSlot.append(vialCanvas);
+    vialTick = doc.createElement('i');
+    vialTick.className = 'pv-tick';
+    vialTick.hidden = true;
+    vialSlot.append(vialCanvas,vialTick);
     const st0 = computeResolvedState();
     vial = vialCore.mountPhysicalWaterVial(vialCanvas, {
       doc,
@@ -2011,7 +2390,6 @@ function mountContextVial(onVisibilityChange) {
       maxTokens: st0.maxTokens,
       streaming: st0.streaming,
       ambientWave: true,
-      reduceMotion: motion() === 'off',
       onWake: () => wakeVial(false),
       getState: () => {
         const s = computeResolvedState();
@@ -2046,16 +2424,17 @@ function mountContextVial(onVisibilityChange) {
     const calmAmbient = !live.streaming && !dragging && hoveredSlice < 0 &&
       (Date.now() - lastPointerAt > 650) &&
       (!dbg || (!dbg.fallingCount && dbg.waveEnergy < 0.45));
-    const minGap = config.performanceMode ? (calmAmbient ? 66 : 33) : (calmAmbient ? 33 : 0);
-    if (lastFrameAt > 0 && minGap > 0 && now - lastFrameAt < minGap) {
-      rafId = requestAnimationFrame(tickVial);
-      return;
-    }
+    const minGap = perfActive() ? (calmAmbient ? 66 : 33) : (calmAmbient ? 33 : 0);
     const dt = lastFrameAt > 0 ? Math.min(0.05, Math.max(0.004, (now - lastFrameAt) / 1000)) : 0.016;
     lastFrameAt = now;
     try { vial.step(dt); } catch {}
     if (!vial.isSettled()) {
-      rafId = requestAnimationFrame(tickVial);
+      if (minGap) {
+        frameTimer = setTimeout(() => {
+          frameTimer = 0;
+          if (!rafId) rafId = requestAnimationFrame(tickVial);
+        }, minGap - 7);
+      } else rafId = requestAnimationFrame(tickVial);
     } else {
       lastFrameAt = 0;
     }
@@ -2063,11 +2442,12 @@ function mountContextVial(onVisibilityChange) {
 
   function wakeVial(force = false) {
     if (disposed || !open || viewMode !== 'vial' || !vial || doc.hidden || windowBlurred) {
-      cancelAnimationFrame(rafId);
-      rafId = 0;
-      lastFrameAt = 0;
+      stopVialFrames();
       return;
     }
+    if (frameTimer && !force && !live.streaming && !dragging && hoveredSlice < 0 && Date.now() - lastPointerAt > 650) return;
+    clearTimeout(frameTimer);
+    frameTimer = 0;
     if (force) vial.wake?.();
     if (!rafId && (force || !vial.isSettled())) {
       rafId = requestAnimationFrame(tickVial);
@@ -2098,7 +2478,8 @@ function mountContextVial(onVisibilityChange) {
     syncShadowTheme(s.critical);
 
     card.dataset.mode = viewMode;
-    railPct.textContent = `${s.pct}%`;
+    card.dataset.pending = s.pending ? '1' : '0';
+    railPct.textContent = s.pending ? '—' : s.pct + '%';
     railPct.dataset.band = s.band;
     const tps = s.latestTps ?? s.avgTps;
     railFoot.textContent = Number.isFinite(tps) && tps > 0 ? formatTps(tps) : (formatEffortLabel(s.effortRaw) || formatTok(s.maxTokens));
@@ -2111,9 +2492,34 @@ function mountContextVial(onVisibilityChange) {
 
     // Tier 1: Context Hero + Model + Specs + 3-Segment Bar + Dot Legend
     heroPct.dataset.band = s.band;
-    heroPct.textContent = `${s.pct}%`;
-    heroSub.textContent = text(`已用 · ${s.remPct}% 剩余`, `used · ${s.remPct}% free`);
-    heroTok.textContent = `${formatTokPrecise(s.usedTokens)} / ${formatTokPrecise(s.maxTokens)}`;
+    heroPct.textContent = railPct.textContent;
+    heroSub.textContent = s.pending ? text('已压缩，等待更新','Waiting for usage') :
+      text('已用 · '+s.remPct+'% 剩余','used · '+s.remPct+'% free');
+    const fmt = n => n.toLocaleString('en-US');
+    heroTok.textContent = s.pending ? '—' : formatTokPrecise(s.usedTokens)+' / '+formatTokPrecise(s.maxTokens);
+    heroTok.title = s.pending ? '' : fmt(s.usedTokens)+' / '+fmt(s.maxTokens);
+    const limit = s.autoCompactLimit;
+    const ratio = limit && limit <= s.maxTokens ? limit / s.maxTokens : null;
+    thresholdEl.hidden = !ratio;
+    if (ratio) thresholdEl.style.left = (ratio * 100)+'%';
+    if (vialTick) {
+      vialTick.hidden = !ratio;
+      // Match the water surface range in vial-core (hem + 14 to lip + 8).
+      if (ratio) vialTick.style.top = (212 - ratio * 188)+'px';
+    }
+    const labels = [];
+    if (s.configuredWindow) labels.push(text('配置窗口 ','Configured ')+fmt(s.configuredWindow));
+    if (s.configResolved) labels.push(text('自动压缩 ','Auto-compact ')+(limit ? fmt(limit) : text('模型默认','Model default')));
+    if (limit && !s.pending && s.hasContext) labels.push(text('距阈值 ','Until threshold ')+fmt(Math.max(0,limit-s.usedTokens)));
+    limitsEl.hidden = !labels.length;
+    if (limitsEl.dataset.key !== labels.join('|')) {
+      limitsEl.dataset.key = labels.join('|');
+      limitsEl.replaceChildren(...labels.map(label=>{
+        const span=doc.createElement('span');
+        span.textContent=label;
+        return span;
+      }));
+    }
 
     const eff = formatEffortLabel(s.effortRaw);
     modelTextEl.textContent = eff ? `${s.displayName} (${eff})` : s.displayName;
@@ -2133,7 +2539,7 @@ function mountContextVial(onVisibilityChange) {
     modelSpecEl.textContent = [winPair, mods].filter(Boolean).join(' · ');
     const fullSpecTip = [
       modelTextEl.textContent,
-      s.spec?.contextWindow ? `${formatTokPrecise(s.maxTokens)} / ${formatTokPrecise(s.spec.contextWindow)} (${s.spec.effectivePercent}%)` : '',
+      s.spec?.contextWindow ? `${formatTokPrecise(s.maxTokens)} / ${formatTokPrecise(s.spec.contextWindow)} (${Math.round(100 * s.maxTokens / s.spec.contextWindow)}%)` : '',
       effRange ? `${text('推理', 'Effort')}: ${effRange}` : '',
       s.spec?.modalities?.length ? s.spec.modalities.join(', ') : '',
     ].filter(Boolean).join(' · ');
@@ -2188,7 +2594,7 @@ function mountContextVial(onVisibilityChange) {
     const windows = [];
     if (s.primary) windows.push(['primary', s.primary]);
     if (s.secondary) windows.push(['secondary', s.secondary]);
-    const hideQuota = !windows.length && !s.totalSessionTokens;
+    const hideQuota = !windows.length && !s.totalSessionTokens && !s.turns && !s.totalSteps;
     if (blkMap.quota) blkMap.quota.hidden = hideQuota;
     if (!hideQuota) {
       const minRem = windows.length ? Math.min(...windows.map(([, w]) => w.rem)) : 100;
@@ -2220,10 +2626,27 @@ function mountContextVial(onVisibilityChange) {
 
       const taskParts = [];
       if (s.totalSessionTokens) taskParts.push(text(`会话累计 · ${formatTok(s.totalSessionTokens, true)}`, `Session · ${formatTok(s.totalSessionTokens, true)}`));
+      if (s.turns > 0 && s.totalSteps > 0) {
+        taskParts.push(
+          s.turns > 1 && s.turnSteps > 0 && s.turnSteps < s.totalSteps
+            ? text(`第 ${s.turns} 轮 · ${s.turnSteps}/${s.totalSteps} 步`, `T${s.turns} · ${s.turnSteps}/${s.totalSteps} steps`)
+            : text(`${s.turns} 轮 · ${s.totalSteps} 步`, `${s.turns}T · ${s.totalSteps} steps`)
+        );
+      } else if (s.totalSteps > 0) {
+        taskParts.push(text(`${s.totalSteps} 步`, `${s.totalSteps} steps`));
+      } else if (s.turns > 0) {
+        taskParts.push(text(`${s.turns} 轮`, `${s.turns}T`));
+      }
       if (s.credits?.unlimited) taskParts.push(text('无限积分', 'Unlimited'));
       else if (s.credits?.hasCredits) taskParts.push(text(`积分 ${s.credits.balance}`, `Credits ${s.credits.balance}`));
       qTaskEl.hidden = !taskParts.length;
       qTaskEl.textContent = taskParts.join(' · ');
+      qTaskEl.title = (s.turns > 0 || s.totalSteps > 0)
+        ? text(
+            `共 ${s.turns} 轮 · 本轮 ${s.turnSteps} 步 · 累计 ${s.totalSteps} 步`,
+            `${s.turns} turns · ${s.turnSteps} steps this turn · ${s.totalSteps} total steps`
+          )
+        : '';
     }
     applyBlockOrder();
   }
@@ -2262,9 +2685,40 @@ function mountContextVial(onVisibilityChange) {
     }
   }
 
+  function rememberSession(sess) {
+    const id = sess?.threadId;
+    if (!id) return;
+    if (sess.compacted) {
+      recentSessions.delete(id);
+      return;
+    }
+    if (!sess.matchedExact) return;
+    recentSessions.delete(id);
+    recentSessions.set(id, sess);
+    if (recentSessions.size > 12) {
+      const oldest = recentSessions.keys().next().value;
+      if (oldest) recentSessions.delete(oldest);
+    }
+  }
+
+  function changeThread(id) {
+    if (lastThreadId === id) return;
+    const switching = Boolean(lastThreadId);
+    lastThreadId = id;
+    telemetry.session = id ? (recentSessions.get(id) || null) : null;
+    pendingCompaction = false; previousSample = 0; hostLimits = null;
+    if (!switching) return;
+    live.usedTokens = live.maxTokens = live.usage = null;
+    live.modelText = live.effortText = '';
+    lastFill = 0;
+    warnHold = false;
+    if (streamSample && (!id || !streamSample.threadId.toLowerCase().includes(id))) resetStream();
+  }
+
   function requestFreshTelemetry(force = false) {
+    if (!config.enabled || (!config.contextVial && !config.taskIsland)) return;
     const tid = extractCurrentThreadId();
-    if (tid) lastThreadId = tid;
+    if (tid) changeThread(tid);
     sendHost({ type: 'requestTelemetry', threadId: tid || lastThreadId, force });
   }
 
@@ -2288,7 +2742,11 @@ function mountContextVial(onVisibilityChange) {
       if (open && card) card.classList.add('open');
     });
     if (!wasOpen) {
-      requestFreshTelemetry(false);
+      if (ensureQueryCacheBridge(true)) syncFromQueryCache();
+      const now = Date.now();
+      const shouldForce = now - lastForceTelemetryAt >= 5000;
+      if (shouldForce) lastForceTelemetryAt = now;
+      requestFreshTelemetry(shouldForce);
       onVisibilityChange?.(true);
       if (vial && viewMode === 'vial') { vial.impulse(0.65); wakeVial(true); }
     }
@@ -2402,26 +2860,40 @@ function mountContextVial(onVisibilityChange) {
   listen(win, 'resize', positionCard, { passive: true });
   listen(win, 'blur', () => {
     windowBlurred = true;
-    cancelAnimationFrame(rafId);
-    rafId = 0;
-    lastFrameAt = 0;
+    stopVialFrames();
   });
   listen(win, 'focus', () => {
     windowBlurred = false;
+    if (ensureQueryCacheBridge(false)) syncFromQueryCache();
+    if (config.enabled && config.contextVial) {
+      renderInlineBar();
+      if (open) renderContent();
+      const now = Date.now();
+      if (now - lastForceTelemetryAt >= 30_000) {
+        lastForceTelemetryAt = now;
+        requestFreshTelemetry(true);
+      }
+    }
     if (open && viewMode === 'vial' && !doc.hidden) wakeVial(false);
   });
   listen(doc, 'visibilitychange', () => {
     if (doc.hidden) {
-      cancelAnimationFrame(rafId);
-      rafId = 0;
-      lastFrameAt = 0;
+      stopVialFrames();
+      clearQueryCacheTimer();
       // Do not count background pause time into live TPS while keeping cached totals.
       if (streamSample) {
         streamSample.totalOut = null;
         streamSample.at = 0;
+        streamSample.turnStartedAt = 0;
       }
-    } else if (open && viewMode === 'vial') {
-      wakeVial(true);
+    } else {
+      if (ensureQueryCacheBridge(true)) syncFromQueryCache();
+      if (config.enabled && config.contextVial) {
+        if (lastThreadId) requestFreshTelemetry(false);
+        renderInlineBar();
+        if (open) renderContent();
+      }
+      if (open && viewMode === 'vial') wakeVial(true);
     }
   });
 
@@ -2447,8 +2919,13 @@ function mountContextVial(onVisibilityChange) {
   function update({ box, meter, usage, tip, streaming, home }) {
     if (box !== undefined) composerEl = box || null;
     if (home !== undefined) isHome = Boolean(home);
+    const tid = isHome ? '' : extractCurrentThreadId();
+    const changed = tid !== lastThreadId && (tid || isHome);
+    if (changed) changeThread(tid);
     if (meter !== undefined) bindMeter(meter || null);
     if (usage !== undefined) live.usage = usage;
+    const started = streaming === true && !live.streaming;
+    const finished = streaming === false && live.streaming;
     if (streaming !== undefined) live.streaming = Boolean(streaming);
     if (tip) {
       const parsed = parseTooltipTokens(tip);
@@ -2461,22 +2938,20 @@ function mountContextVial(onVisibilityChange) {
     if (modelText) live.modelText = modelText;
     if (effortText) live.effortText = effortText;
 
-    const onHome = isHome || Boolean(composerEl?.closest?.('[data-composer-placement="home"]'));
-    if (onHome) {
+    ensureQueryCacheBridge(false);
+
+    if (isNonThreadComposer(composerEl)) {
       ensureInlineBar();
       return;
     }
 
-    const tid = extractCurrentThreadId();
-    if (tid && tid !== lastThreadId) {
-      lastThreadId = tid;
-      live.usedTokens = null;
-      live.maxTokens = null;
-      if (streamSample && !streamSample.threadId.toLowerCase().includes(tid)) resetStream();
-      requestFreshTelemetry(false);
-    }
-
+    const hadBar = Boolean(barEl?.isConnected);
     ensureInlineBar();
+    const justMountedBar = !hadBar && Boolean(barEl?.isConnected);
+
+    if ((changed || started) && tid) requestFreshTelemetry(started);
+    else if ((justMountedBar || finished) && tid) requestFreshTelemetry(false);
+
     renderInlineBar();
 
     const s = computeResolvedState();
@@ -2495,9 +2970,26 @@ function mountContextVial(onVisibilityChange) {
 
   function setTelemetry(next) {
     if (!next || typeof next !== 'object') return;
+    const stale = lastThreadId && next.session?.threadId && next.session.threadId !== lastThreadId;
+    if (!stale && next.session?.matchedExact) {
+      rememberSession(next.session);
+      if (next.session.configResolved && (next.session.configuredWindow !== telemetry.session?.configuredWindow ||
+          next.session.autoCompactLimit !== telemetry.session?.autoCompactLimit)) hostLimits = null;
+      if (next.session.compacted && !telemetry.session?.compacted &&
+          !(streamSample?.lastUsage && next.session.sampledAt && streamSample.receivedAt > next.session.sampledAt)) {
+        pendingCompaction = true;
+        resetStream();
+        live.usage = live.usedTokens = live.maxTokens = null;
+      } else if (next.session.lastUsage && (!previousSample || next.session.sampledAt > previousSample)) {
+        pendingCompaction = false;
+        previousSample = 0;
+      }
+    }
     telemetry = {
       models: Array.isArray(next.models) ? next.models : telemetry.models,
-      session: next.session !== undefined ? next.session : telemetry.session,
+      session: stale || next.session === undefined ? telemetry.session :
+        next.session?.matchedExact === false || (lastThreadId && next.session?.threadId !== lastThreadId)
+          ? null : next.session,
       rateLimits: next.rateLimits !== undefined ? next.rateLimits : telemetry.rateLimits,
     };
     ensureInlineBar();
@@ -2518,6 +3010,13 @@ function mountContextVial(onVisibilityChange) {
   }
 
   function destroy() {
+    clearQueryCacheTimer();
+    queryCacheRetryAt = 0;
+    queryCacheAttempts = 0;
+    try { queryCacheUnsub?.(); } catch {}
+    queryCacheUnsub = null;
+    queryCache = null;
+    recentSessions.clear();
     resetStream();
     closePopover();
     unmountInlineBar();
@@ -2529,5 +3028,7 @@ function mountContextVial(onVisibilityChange) {
     isHome = false;
   }
 
-  return { update, setTelemetry, applyTheme, destroy };
+  ensureQueryCacheBridge(true);
+
+  return { update, setTelemetry, applyTheme, destroy, currentThread: extractCurrentThreadId };
 }

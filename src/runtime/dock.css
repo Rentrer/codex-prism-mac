@@ -177,25 +177,6 @@ svg { flex:none; }
 .project-actions .chip { flex:1 0 112px; box-sizing:border-box; padding:9px; color:var(--ink-primary); text-decoration:none; }
 .project-star:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .project-star svg { color:var(--accent); }
-.project-sponsor svg { color:color-mix(in oklab,#fe7199 80%,var(--ink-primary)); }
-.project-sponsor[aria-expanded=true] { color:var(--accent); background:var(--accent-soft); }
-.project-sponsor[aria-expanded=true] svg { fill:currentColor; }
-.support-panel { display:grid; gap:14px; justify-items:center; text-align:center; }
-.support-panel .segment { flex:1; }
-.support-paper { width:min(100%,232px); box-sizing:border-box; padding:10px; background:white; border-radius:13px; }
-@media (max-height:600px) {
-  .support-panel { gap:9px; }
-  .support-paper { width:min(100%,208px); }
-}
-.support-code { position:relative; aspect-ratio:1; overflow:hidden; }
-.support-code img { display:block; position:absolute; max-width:none; height:auto; }
-/* Frame the code on each original poster. Keep a white margin on all four sides. */
-.support-code img[data-method=wechat] {
-  width:calc(100% * 1037 / 424); left:calc(-100% * 306 / 424); top:calc(-100% * 166 / 424);
-}
-.support-code img[data-method=alipay] {
-  width:calc(100% * 1080 / 752); left:calc(-100% * 164 / 752); top:calc(-100% * 559 / 752);
-}
 
 .font-sample { font-size:17px; min-height:40px; margin:0; overflow-wrap:anywhere; }
 .font-input { padding:9px 10px; background:var(--recessed); border:1px solid var(--hairline); border-radius:9px; min-width:0; }
@@ -204,8 +185,6 @@ svg { flex:none; }
 .portrait { width:min(94%,68px); image-rendering:pixelated; }
 .tricks,.bond-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
 .tricks .chip { padding:8px 3px; gap:5px; }
-.bond-meter { height:4px; border-radius:6px; overflow:hidden; background:var(--hairline); }
-.bond-meter i { display:block; background:var(--accent); height:100%; }
 .bond { display:flex; flex-direction:column; gap:10px; }
 .bond-head-right { display:inline-flex; align-items:center; gap:7px; }
 .bond-expand-btn { min-height:24px; padding:2px 9px; font-size:11px; border-radius:999px; }
@@ -330,10 +309,10 @@ svg { flex:none; }
 .update-version i {width:6px;height:6px;border-radius:100%;background:currentColor}
 .update-actions .chip {min-height:32px;gap:6px;flex:auto}
 .update-actions .chip:disabled {opacity:.65;cursor:wait}
-.update-card:is([data-phase="rejected"],[data-phase="recovery"],[data-phase="interrupted"]) .hint {color:var(--ink-primary)}
+.update-card:is([data-phase="dirty"],[data-phase="failed"],[data-phase="timeout"]) .hint {color:var(--ink-primary)}
 @media (prefers-reduced-motion:no-preference) {
-  :host([data-motion="smooth"]) .update-card:is([data-phase="checking"],[data-phase="fetching"],[data-phase="applying"]) svg,
-  :host([data-motion="ultra"]) .update-card:is([data-phase="checking"],[data-phase="fetching"],[data-phase="applying"]) svg {
+  :host([data-motion="smooth"]) .update-card:is([data-phase="checking"],[data-phase="updating"],[data-phase="restarting"]) svg,
+  :host([data-motion="ultra"]) .update-card:is([data-phase="checking"],[data-phase="updating"],[data-phase="restarting"]) svg {
     animation:cp-update-turn 1.25s linear infinite;
   }
 }

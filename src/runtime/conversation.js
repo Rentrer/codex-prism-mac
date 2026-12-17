@@ -44,19 +44,22 @@ function mountConversation() {
   const pacer=createFramePacer();
   const aura=convAuraCore.createConvAuraState();
   const glass = mountLiquidGlass(pacer,()=>typing || scrolled);
-  const feedback=mountTaskFeedback();
+  const feedback=mountTaskFeedback(()=>vial.currentThread());
   const historyWindow=mountHistoryWindow(()=>{
     if(!rim || sleeping || disposed)return;
     rimDirty=true;
     if(!paused())syncRim();
   });
-  const vial = mountContextVial(open => { pickerOpen = open; hold(180); });
   const studio = mountHomeStudio(() => {
     if (!disposed && rim && !paused()) {
       rim.rescanNow();
       rim.mountNewBoxes();
     }
   });
+  const vial = mountContextVial(
+    open => { pickerOpen = open; hold(180); },
+    rl => { studio.setRateLimits(rl); }
+  );
   const controls = mountComposerControls(
     open => { pickerOpen = open; hold(180); },
     ctx => vial.update({ ...ctx, streaming, home })
@@ -136,7 +139,18 @@ function mountConversation() {
     sky = glyphs = waves = layer = gridKey = pointer = null;
     skyKey=''; needsPaint=false; wakeUntil=last=0;
   }
+  let centeredHome=null;
+  function syncHomeLayout() {
+    const next=home && config.enabled && config.homeLayout==='centered' ?
+      composer?.closest('[data-composer-placement="home"],[class*="group/home-composer-layout"],[data-rail-home-surface]') : null;
+    if (centeredHome!==next) {
+      centeredHome?.removeAttribute('data-cp-home-layout');
+      centeredHome=next;
+      next?.setAttribute('data-cp-home-layout','centered');
+    }
+  }
   function syncSky() {
+    if (home && config.homeLayout==='native') return releaseSky();
     const field = !perfActive() && (config.ripple === 'all' || (home && config.ripple === 'home'));
     if (perfActive() && (sky || glyphs)) releaseSky();
     if (!pane || !config.enabled || config.intensity === 0 || (!config.ambientGlow && !field)) return releaseSky();
@@ -430,6 +444,17 @@ function mountConversation() {
     glyphs.invalidate();
     wake(press ? 2050 : 1050);
   }
+  function isHomeComposer(box) {
+    if (!box) return false;
+    if (box.closest('[data-composer-placement="thread"],[data-thread-find-composer],[data-thread-scroll-footer],.messaging-root,.conversation-footer,.reply-chain-host,main.thread-pane')) {
+      return false;
+    }
+    const placement = box.closest('[data-composer-placement]')?.getAttribute('data-composer-placement');
+    if (placement) return placement === 'home';
+    const railSurface = box.closest('[data-rail-home-surface]')?.getAttribute('data-rail-home-surface');
+    if (railSurface === 'other') return false;
+    return Boolean(box.closest('[class*="group/home-composer-layout"]'));
+  }
   function scan() {
     rescanId = 0;
     if (disposed || sleeping) return;
@@ -456,8 +481,9 @@ function mountConversation() {
     for (const el of observed) if (!targets.has(el)) { resize.unobserve(el); observed.delete(el); }
     for (const el of targets) if (!observed.has(el)) { observed.add(el); resize.observe(el); }
     const prevHome = wasHome;
-    home = !!composer && !composer.closest('[data-composer-placement="thread"],[data-thread-find-composer],[data-thread-scroll-footer]');
+    home = isHomeComposer(composer);
     wasHome = home;
+    syncHomeLayout();
     if(historyWindow.sync(pane)) rimDirty=true;
     const task=tasks.read(composer,pane,historyWindow.last());
     const running=task.busy;
@@ -553,7 +579,7 @@ function mountConversation() {
     }
   });
   const observe=()=>observer.observe(host, {childList:true,subtree:true,attributes:true,
-    attributeFilter:['data-app-shell-active-page','aria-label','data-composer-placement','data-stop-response','data-turn-status',
+    attributeFilter:['data-app-shell-active-page','data-rail-home-surface','aria-label','data-composer-placement','data-stop-response','data-turn-status',
       'data-final-response','data-turn-error','data-response-error','data-tool-kind','data-test-status','data-changed-file-count',
       'data-approval-pending','data-approval-request','data-approval-prompt']});
   observe();
@@ -611,6 +637,8 @@ function mountConversation() {
     if(sleeping && !disposed)feedback.suspend();else feedback.clear();
     controls.destroy();vial.destroy();studio.destroy();tasks.destroy();glass.destroy();
     historyWindow.clear();releaseRim();releaseSky();aura.reset();
+    centeredHome?.removeAttribute('data-cp-home-layout');
+    centeredHome=null;
     composer=pane=null;streaming=pickerOpen=pendingScan=false;finishAt=0;
   }
   let lastRefreshSig = '';

@@ -1044,7 +1044,7 @@ color = vec4(rgb * a, a);
     const renderer = (columns > 0 && rows > 0)
       ? pickRen(canvas, options, () => createWebGL2Renderer(canvas, columns, rows), () => create2DRenderer(canvas, columns, rows))
       : null;
-    const isGpuMod = Boolean(renderer && (renderer.gpuIdleMod || renderer.mode === 'webgl2' || renderer.mode === 'worker-webgl2'));
+    const isGpuMod = Boolean(renderer && (renderer.gpuIdleMod || renderer.mode === 'webgl2'));
     const { cellWidth, cellHeight } = RIPPLE;
     let cells = 0, glow, patch, glyphs, edge, mask, breathSin, breathCos, wasLit, colClouds;
     let lastIdleRefreshMs = -Infinity, lastIdleDark = null, lastIdleAlphaScale = -1;
@@ -1190,7 +1190,6 @@ color = vec4(rgb * a, a);
         const nc = clampDim(nextCols), nr = clampDim(nextRows);
         if (!renderer || typeof renderer.resize !== 'function' || nc <= 0 || nr <= 0) return false;
         if (nc === columns && nr === rows) {
-          if (renderer.mode === 'worker-webgl2' && nextDpr) renderer.resize(nc, nr, nextDpr);
           stale = true;
           return true;
         }
@@ -1292,9 +1291,7 @@ color = vec4(rgb * a, a);
           eff.alphaScale !== lastIdleAlphaScale ||
           !isGpuMod ||
           M.abs(now - lastIdleRefreshMs) >= idleUploadGap;
-        const curDpr = renderer.mode === 'worker-webgl2'
-          ? (renderer.getBufferSize?.().dpr || 1)
-          : canvas.width / (columns * cellWidth);
+        const curDpr = canvas.width / (columns * cellWidth);
 
         if (isGpuMod && !needIdleRefresh && !waveActive && !glowing && burst <= 0) {
           renderer.draw(eff, curDpr, false);
@@ -2158,11 +2155,10 @@ outColor = clamp(vec4(premulRgb, outAlpha), 0., 1.);
       },
     };
   }
-  const WORKER_SHADERS = Object.freeze({ glowVs: GLOW_VERT_SHADER, glowFs: HORIZON_FRAGMENT_SHADER, fieldVs: VERTEX_SHADER, fieldFs: FRAGMENT_SHADER });
   return {
     RIPPLE, SPECTRUM, SPECTRUM_LIGHT, HORIZON_SPECTRUM, HORIZON_PRISM_STOPS, HORIZON_DAYLIGHT_STOPS,
     HORIZON_SPECTRUM_MODES, HORIZON_SEMANTIC_MODES, HORIZON_FRAGMENT_SHADER, GLOW_VERT_SHADER, GLOW_FRAG_SHADER,
-    VERTEX_SHADER, FRAGMENT_SHADER, WORKER_SHADERS, getGlyphSpectrumStops, computeHorizonUniforms, packFieldDrawParams, detectHostSpectrumCode,
+    VERTEX_SHADER, FRAGMENT_SHADER, getGlyphSpectrumStops, computeHorizonUniforms, packFieldDrawParams, detectHostSpectrumCode,
     DEFAULT_HORIZON_AURA, GLYPHS, TANH_LUT, fTanh, hash, valueNoise, fractalNoise, glyphIndex, cloudClear, patchClear,
     spectrumRgb, horizonPrismRgb, resolveHorizonSpectrumCode, resolveHorizonSemanticCode, resolveHorizonDpr,
     computeNebulaLobes, createWaveField, parseCssColorToRgb, parseAmbientScale, createGlyphField, mountBrandHorizonGlow,

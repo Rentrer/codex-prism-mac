@@ -4,9 +4,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import fs from 'node:fs';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { compileRuntimeBundle } from '../src/runtime/bundle-compiler.mjs';
 import { SPECTRUM } from '../src/config/spectrum.mjs';
 import { transferWallpaper } from '../src/daemon/wallpaper-media.mjs';
@@ -65,7 +62,7 @@ async function fixture(t, settings={}) {
   return page;
 }
 
-test('System shows local support codes only on request and leaves starring to GitHub',async t => {
+test('System links to the macOS project and both upstreams',async t => {
   const page = await fixture(t,{language:'zh-CN',dockWidth:380});
   page.setDefaultTimeout(4000);
   const requests = [];
@@ -73,7 +70,7 @@ test('System shows local support codes only on request and leaves starring to Gi
   await page.setViewportSize({width:1060,height:550});
   await page.keyboard.press('Alt+Shift+p');
   await page.locator('[data-tab=system]').click();
-  const repo='https://github.com/XiGuaOhh/codex-prism';
+  const repo='https://github.com/Rentrer/codex-prism-mac';
   const star=page.getByRole('link',{name:'GitHub Star'});
   assert.equal(await star.getAttribute('href'),repo);
   assert.equal(await star.getAttribute('target'),'_blank');
@@ -83,30 +80,9 @@ test('System shows local support codes only on request and leaves starring to Gi
   }));
   await page.getByRole('button',{name:'复制仓库链接'}).click();
   assert.equal(await page.evaluate(()=>window.copied),repo);
-  const open=page.getByRole('button',{name:'赞助',exact:true});
-  const code=page.locator('.support-code img');
-  assert.equal(await open.getAttribute('aria-expanded'),'false');
-  assert.equal(await code.getAttribute('src'),null);
-  await open.press('Enter');
-  assert.equal(await open.getAttribute('aria-expanded'),'true');
-  for (const [method,w,h] of [['微信赞赏',1037,1037],['支付宝',1080,1620],['微信赞赏',1037,1037]]) {
-    const option=page.getByRole('button',{name:method,exact:true});
-    await option.press('Space');
-    assert.equal(await option.getAttribute('aria-pressed'),'true');
-    assert.deepEqual(await code.evaluate(async img=>{
-      await img.decode();
-      return [img.src.startsWith('data:image/'),img.naturalWidth,img.naturalHeight];
-    }),[true,w,h]);
-    const box=await page.locator('.support-paper').boundingBox();
-    assert.ok(box.y>0 && box.y+box.height<=550 && box.width===box.height);
-  }
-  await open.click();
-  assert.equal(await code.getAttribute('src'),null);
-  await open.click();
-  await page.keyboard.press('Escape');
-  await page.keyboard.press('Alt+Shift+p');
-  assert.equal(await open.getAttribute('aria-expanded'),'false');
-  assert.equal(await code.getAttribute('src'),null);
+  assert.equal(await page.locator('.project-actions a').count(),3);
+  assert.equal(await page.locator('.project-actions a[href$="/XiGuaOhh/codex-prism"]').count(),1);
+  assert.equal(await page.locator('.project-actions a[href$="/RMvdesi/obsidian-prism"]').count(),1);
   assert.deepEqual(requests,[]);
 });
 
@@ -193,7 +169,7 @@ test('Prism Spectrum falls back to a muted native loop when the stream cannot op
 
 const transparent = 'rgba(0, 0, 0, 0)';
 test('wallpaper shows through the backing and the conversation, then restores the shell',async t => {
-  const page = await fixture(t,{wallpaper:{enabled:true,scene:'aurora'}});
+  const page = await fixture(t,{wallpaper:{enabled:true,scene:'aurora',convOverlay:0}});
   await page.locator('.cp-wp-media').evaluate(img=>img.decode());
   // Compare rendered pixels to catch an opaque sibling even if the main
   // element's computed background looks correct.
@@ -217,7 +193,7 @@ test('wallpaper shows through the backing and the conversation, then restores th
       style('main').backgroundColor,style('[data-app-shell-fade]').backgroundImage];
   });
   const [back,main,fade] = await paint();
-  assert.equal(back,transparent);
+  assert.ok(back===transparent || /\/ 0\)$/.test(back),back);
   assert.doesNotMatch(main,/^rgb\(/);
   assert.doesNotMatch(fade,/\brgb\(/);
   await page.evaluate(cfg=>window.__codexPrismApplyHostState(cfg,false),normalizeConfig({mascot:{enabled:false}}));
@@ -736,7 +712,7 @@ async function scrollFixture(t, settings={}) {
 }
 
 test('scrolling the transcript pauses refraction without changing the footer, glass tint or blur',async t=>{
-  const page=await scrollFixture(t);
+  const page=await scrollFixture(t,{wallpaper:{enabled:true,scene:'aurora'}});
   const state=()=>page.evaluate(()=>{
     const box=getComputedStyle(document.querySelector('[data-composer-surface-variant]'));
     const footer=getComputedStyle(document.querySelector('.host-footer'),'::before');
@@ -909,7 +885,10 @@ test('an empty composer aligns the caret with the first line on either side of a
 
 const workSettings={language:'zh-CN',darkPalette:'warm',accent:'amber',reduceCodexMotion:true,motionLevel:'ultra',
   mascot:{enabled:true,group:'solo',species:'dragon',taskReactions:false}};
-const hostPatch=(page,extra)=>page.evaluate(cfg=>window.__codexPrismApplyHostState(cfg,false),normalizeConfig({...workSettings,...extra}));
+const hostPatch=(page,extra)=>page.evaluate(async cfg=>{
+  await window.__codexPrismApplyHostState(cfg,false);
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+},normalizeConfig({...workSettings,...extra}));
 async function taskStart(page) {
   await page.evaluate(()=>{
     const t=document.createElement('article');t.dataset.turnTranscript='';
@@ -926,7 +905,7 @@ test('the island, a single perimeter sweep and workbench use live evidence and s
   await page.waitForSelector('.cp-task-flow',{state:'attached',timeout:2200});
   await page.waitForSelector('[data-workbench="editing"]',{state:'attached',timeout:2200});
   assert.equal(await island.getAttribute('data-phase'),'editing');
-  assert.equal(await island.evaluate(n=>getComputedStyle(n).pointerEvents),'none');
+  assert.equal(await island.evaluate(n=>getComputedStyle(n).pointerEvents),'auto');
   assert.doesNotMatch(await island.innerText(),/文件|通过/);
   assert.equal(await pet.getAttribute('data-task'),'idle');
   await hostPatch(page,{taskFlow:false});
@@ -982,14 +961,15 @@ test('the dock persists each motion switch and previews stay local',async t=>{
   await page.locator('[data-tab=motion]').click({timeout:2400});
   const controls=page.locator('[data-setting]');
   assert.deepEqual((await controls.evaluateAll(list=>list.map(b=>b.dataset.setting))).sort(),
-    ['adaptiveFps','highRefresh','longChat','deepSleep','taskFlow','taskIsland','petWorkbench','blurSaver','inputPriority','onDemand','smartVideo','freezeOnScroll'].sort());
+    ['adaptiveFps','highRefresh','longChat','deepSleep','taskFlow','taskIsland','petWorkbench','blurSaver','inputPriority','onDemand','smartVideo','freezeOnScroll','batterySaver'].sort());
   for(const key of await controls.evaluateAll(list=>list.map(b=>b.dataset.setting))){
     const control=page.locator('[data-setting="'+key+'"]');
+    const before=await control.getAttribute('aria-checked')==='true';
     await control.click({timeout:2000});
-    assert.equal(await control.getAttribute('aria-checked'),'false');
-    assert.deepEqual(await page.evaluate(()=>window.requests.at(-1)),{type:'patchConfig',patch:{[key]:false}});
+    assert.equal(await control.getAttribute('aria-checked'),String(!before));
+    assert.deepEqual(await page.evaluate(()=>window.requests.filter(m=>m.type==='patchConfig').at(-1)),{type:'patchConfig',patch:{[key]:!before}});
     await control.click({timeout:2000});
-    assert.equal(await control.getAttribute('aria-checked'),'true');
+    assert.equal(await control.getAttribute('aria-checked'),String(before));
   }
   await page.locator('[data-activity=testing]').click();
   await page.waitForSelector('#codex-prism-task-island[data-phase=testing]',{timeout:1800});
@@ -1054,6 +1034,7 @@ test('long conversations bound bubble queries and keep native scroll height and 
   });
   assert.equal(selected,'Turn 0');
   await hostPatch(page,{longChat:false});
+  await page.waitForSelector('[data-cp-distant]',{state:'detached',timeout:1800});
   assert.equal(await visible(),160);
   assert.equal(await rail.evaluate(el=>el.scrollHeight),height);
 });
@@ -1524,13 +1505,11 @@ test('menu triggers and portals leave pointer optics still, then release them on
   assert.equal(await light(),'320px');
 });
 
-test('the System card checks only on trusted clicks, confirms updates and can roll back without a page reload',async t=>{
+test('updates require trusted clicks and confirmation for Git and Homebrew, archives stay manual',async t=>{
   const page=await fixture(t,{language:'zh-CN',dockWidth:380});
   page.setDefaultTimeout(4800);
-  const {UI_PARTS,UPDATE_ACCESS,BASE_VERSION}=await import('../src/runtime/bundle-compiler.mjs');
-  const fs=await import('node:fs');
-  const files=Object.fromEntries(UI_PARTS.map(name=>[name,fs.readFileSync(new URL('../src/runtime/'+name,import.meta.url),'utf8')]));
-  const version='8001.0.1',bytes=835205;
+  const {UPDATE_ACCESS,BASE_VERSION}=await import('../src/runtime/bundle-compiler.mjs');
+  const version='8001.0.1';
   const requests=[];
   page.on('request',req=>requests.push(req.url()));
   await page.setViewportSize({width:900,height:670});
@@ -1550,35 +1529,28 @@ test('the System card checks only on trusted clicks, confirms updates and can ro
   await check.click();
   assert.deepEqual(await actions(),['check']);
   assert.equal(await check.isDisabled(),true);
-  const state={phase:'available',available:version,current:BASE_VERSION,bytes};
-  await page.evaluate(s=>window.__codexPrismUpdateState(s),state);
-  const install=card.getByRole('button',{name:/更新到/});
-  await install.click();
-  await page.getByRole('button',{name:'取消',exact:true}).click();
-  assert.deepEqual(await actions(),['check']);
-  await install.click();
-  await page.getByRole('alertdialog').getByRole('button',{name:/更新到/}).click();
-  assert.deepEqual(await actions(),['check','install']);
-  const valid=await page.evaluate(({access,version})=>changes.every(m=>m.access===access)&&changes[1].version===version,
-    {access:UPDATE_ACCESS,version});
-  assert.equal(valid,true);
-  const switchTo=async(ui,state)=>{
-    const {script}=compileRuntimeBundle(normalizeConfig({language:'zh-CN',dockWidth:380}),ui);
-    await page.evaluate(({source,state})=>{
-      Function('location',source)({protocol:'app:',host:'-',pathname:'/index.html',search:''});
-      window.__codexPrismUpdateState(state,true);
-    },{source:script,state});
-    assert.equal(await page.locator('#codex-prism-dock-host').count(),1);
-    assert.equal(await page.locator('#codex-prism-styles').count(),1);
+  const show=installKind=>page.evaluate(s=>window.__codexPrismUpdateState(s),
+    {phase:'available',available:version,current:BASE_VERSION,installKind});
+  const upgrade=card.getByRole('button',{name:/一键升级到/});
+  await show('archive');
+  assert.equal(await upgrade.count(),0);
+  for (const kind of ['git','homebrew']) {
+    await show(kind);
+    await upgrade.click();
+    await page.getByRole('button',{name:'取消',exact:true}).click();
+    assert.deepEqual(await actions(),['check']);
+  }
+  await upgrade.click();
+  await page.getByRole('alertdialog').getByRole('button',{name:/升级到/}).click();
+  assert.deepEqual(await actions(),['check','upgrade']);
+  assert.ok(await page.evaluate(({access,version})=>changes.every(m=>m.access===access)&&changes[1].version===version,
+    {access:UPDATE_ACCESS,version}));
+  for (const phase of ['verifying','restarting','failed']) {
+    await page.evaluate(phase=>window.__codexPrismUpdateState({phase,installKind:'homebrew'}),phase);
+    assert.equal(await check.isDisabled(),phase!=='failed');
     assert.ok(await page.evaluate(()=>savedEditor===document.querySelector('.ProseMirror') && savedEditor.textContent==='保留输入'));
     assert.equal(await card.evaluate(c=>c.scrollWidth<=c.clientWidth+1),true);
-  };
-  await switchTo({version,files},{phase:'installed',current:version,previous:BASE_VERSION,bytes:0});
-  await card.getByRole('button',{name:/回退到/}).click();
-  await page.getByRole('alertdialog').getByRole('button',{name:/回退到/}).click();
-  assert.deepEqual(await actions(),['check','install','rollback']);
-  await switchTo(null,{phase:'rolledBack',current:BASE_VERSION,bytes:0});
-  assert.equal(await card.getByRole('button',{name:/回退到/}).count(),0);
+  }
   assert.deepEqual(requests.filter(url=>/^https?:/.test(url)),[]);
 });
 
@@ -1679,7 +1651,7 @@ test('Immersive title bar keeps the host menu and drag region live in each style
   await modes.getByRole('button',{name:'磨砂'}).click();
   const mist=await view();
   assert.notEqual(mist[0],transparent);
-  assert.match(mist[1],/blur\(12px\)/);
+  assert.match(mist[1],/blur\(14px\)/);
   await page.getByRole('switch',{name:'沉浸式标题栏'}).click();
   assert.equal(await modes.count(),0);
   assert.notEqual((await view())[0],transparent);
@@ -1698,9 +1670,15 @@ test('Free team supports 1–4 members, keyboard and drag reorder, per-pet outfi
   const actor=kind=>page.locator('[data-mascot-id="'+kind+'"]');
   const add=kind=>page.locator('.pet-gallery button[data-species="'+kind+'"]').click();
   const chip=kind=>page.locator('.team-slot[data-species="'+kind+'"]');
-  const order=()=>page.locator('[data-mascot-id]').evaluateAll(els=>els
-    .sort((a,b)=>a.getBoundingClientRect().left-b.getBoundingClientRect().left).map(a=>a.dataset.mascotId));
-  const pose=kind=>actor(kind).locator('canvas').evaluate(c=>c.toDataURL());
+  const order=async()=>{
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    return page.locator('[data-mascot-id]').evaluateAll(els=>els
+      .sort((a,b)=>a.getBoundingClientRect().left-b.getBoundingClientRect().left).map(a=>a.dataset.mascotId));
+  };
+  const pose=kind=>actor(kind).locator('canvas').evaluate(async c=>{
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+    return c.toDataURL();
+  });
   assert.deepEqual(await order(),['dragon']);
   await toggle('自由编队').click();
   await add('dragon');
@@ -1721,7 +1699,7 @@ test('Free team supports 1–4 members, keyboard and drag reorder, per-pet outfi
   await toggle('全员冬装').click();
   const warm=await Promise.all(['cat','whale','clawd','dragon'].map(pose));
   assert.ok(plain.every((p,i)=>p!==warm[i]),'each actor must repaint in its own costume');
-  assert.equal(await toggle('打字落雪').getAttribute('aria-checked'),'false');
+  assert.equal(await toggle('冬日雪景').getAttribute('aria-checked'),'false');
   await page.getByRole('button',{name:'紫猫冬装',exact:true}).click();
   assert.equal(await pose('cat'),plain[0]);
   assert.equal(await pose('dragon'),warm[3]);
@@ -1740,15 +1718,18 @@ test('Typing snow can run without costumes, stops on disable and respects reduce
   page.setDefaultTimeout(4000);
   const stage=page.locator('#codex-prism-mascot-host');
   await stage.waitFor({state:'attached'});
-  const type=()=>page.locator('.ProseMirror').evaluate(editor=>{
-    editor.dispatchEvent(new InputEvent('input',{bubbles:true,data:'!'}));
-    return document.querySelectorAll('.cp-flake').length;
-  });
-  assert.equal(await type(),3);
+  const snow=page.locator('canvas.cp-snow-scene');
+  const paint=()=>snow.evaluate(c=>c.toDataURL());
+  const first=await paint();
+  await page.locator('.ProseMirror').pressSequentially('!');
+  await page.waitForFunction(first=>document.querySelector('canvas.cp-snow-scene').toDataURL()!==first,first);
   await hostPatch(page,{...cfg,mascot:{...cfg.mascot,winter:true,snow:false}});
-  assert.equal(await type(),0);
+  await snow.waitFor({state:'detached'});
   await hostPatch(page,{...cfg,motionLevel:'off'});
-  assert.equal(await type(),0);
+  const still=await paint();
+  await page.locator('.ProseMirror').pressSequentially('!');
+  await page.waitForTimeout(100);
+  assert.equal(await paint()===still,true);
 });
 
 test('Dot wallpaper reaches the anchored header and the 16px space under the editor',async t=>{
@@ -1821,116 +1802,79 @@ test('Dot wallpaper reaches the anchored header and the 16px space under the edi
   }
 });
 
-test('v0.2.0 host accepts updated UI sources, keeps choices through sync, rollback and full installation',async t=>{
-  const {UI_PARTS}=await import('../src/runtime/bundle-compiler.mjs');
-  const files=Object.fromEntries(UI_PARTS.map(name=>[name,fs.readFileSync(new URL('../src/runtime/'+name,import.meta.url),'utf8')]));
-  const cfg=normalizeConfig({language:'zh-CN',themeMode:'dark',motionLevel:'off',
+test('legacy winter preferences survive full bundle sync and reset through the host',async t=>{
+  const cfg=normalizeConfig({language:'zh-CN',motionLevel:'off',
     mascot:{species:'dragon',group:'solo',enabled:true,winter:true}});
-  const legacy=structuredClone(cfg);
-  for(const k of ['dotBackground','immersiveTitle','titleStyle'])delete legacy[k];
-  for(const k of ['customTeam','lineup','winterPets','snow'])delete legacy.mascot[k];
-  // CI can supply an unpacked v0.2.0 ZIP. A plain checkout exercises the
-  // same renderer entry points with the seven extra settings removed.
-  const old=process.env.PRISM_PREVIOUS_DIR;
-  const compiler=old ? await import(pathToFileURL(path.join(old,'src/runtime/bundle-compiler.mjs')).href) : null;
-  if(compiler){
-    assert.equal(compiler.BASE_VERSION,'0.2.0');
-    assert.deepEqual(compiler.UI_PARTS,UI_PARTS);
-  }
-  const update={version:'0.2.1',files};
-  const script=compiler ? compiler.compileRuntimeBundle(legacy,update).script :
-    compileRuntimeBundle(cfg,update).script.replace('const initial = '+JSON.stringify(cfg)+';',()=> 'const initial = '+JSON.stringify(legacy)+';');
-  assert.ok(script.includes('const initial = '+JSON.stringify(legacy)+';'));
-  const ctx=await browser.newContext();
-  t.after(()=>ctx.close());
-  await ctx.route('**/*',route=>route.fulfill({contentType:'text/html',body:html}));
-  const errors=[];
-  const load=async(page,source)=>{
-    await page.evaluate(source=>{
-      window.patches=[];
-      window.__codexPrismHostCall=raw=>{
-        const msg=JSON.parse(raw);
-        if(msg.type==='patchConfig')window.patches.push(msg.patch);
-        if(msg.type==='resetConfig')window.reset=true;
-      };
-      Function('location',source)({protocol:'app:',host:'-',pathname:location.pathname,search:''});
-    },source);
-    await page.waitForSelector('#codex-prism-dock-host',{state:'attached'});
-  };
-  const open=async name=>{
-    const page=await ctx.newPage();
-    page.setDefaultTimeout(4600);
-    page.on('pageerror',e=>errors.push(e.message));
-    await page.goto('https://prism.invalid/'+name+'.html');
-    await page.evaluate(()=>localStorage.setItem('codex-prism:mascot-bond-v1',JSON.stringify({
-      v:1,pets:{cat:{xp:105},dragon:{xp:17}},codex:{}})));
-    await load(page,script);
-    return page;
-  };
-  const panel=async(p,tab)=>{
-    await p.keyboard.press('Alt+Shift+p');
-    await p.locator('[data-tab='+tab+']').click();
-  };
-  const toggle=(p,name)=>p.getByRole('switch',{name,exact:true});
-  const main=await open('index'), second=await open('detached-window');
-  await panel(main,'mascot');
-  assert.equal(await toggle(main,'打字落雪').getAttribute('aria-checked'),'true');
-  await toggle(main,'打字落雪').click();
-  await toggle(main,'自由编队').click();
-  await main.locator('.pet-gallery [data-species=cat]').click();
-  await main.locator('.team-slot[data-species=cat]').click();
-  assert.equal(await main.locator('.bond small').innerText(),'105 XP');
-  await main.getByRole('button',{name:'小龙冬装',exact:true}).click();
-  await main.locator('[data-tab=appearance]').click();
-  await toggle(main,'Dot 背景适配').click();
-  await main.getByRole('group',{name:'标题栏样式'}).getByRole('button',{name:'磨砂'}).click();
-  await second.waitForSelector('html[data-codex-prism-title-style=mist]:not([data-codex-prism-dot-background])');
-  const inspect=async p=>{
-    await p.evaluate(state=>window.__codexPrismApplyHostState(state,false),{...legacy,_revision:'legacy'});
-    assert.equal(await p.locator('html').getAttribute('data-codex-prism-title-style'),'mist');
-    await panel(p,'mascot');
-    assert.deepEqual(await p.locator('.team-slot').evaluateAll(nodes=>nodes.map(n=>n.dataset.species)),['cat','dragon']);
-    assert.equal(await toggle(p,'打字落雪').getAttribute('aria-checked'),'false');
-    assert.equal(await p.getByRole('button',{name:'小龙冬装',exact:true}).getAttribute('aria-pressed'),'false');
-  };
-  await inspect(second);
-  assert.deepEqual(await main.evaluate(()=>window.patches),[]);
-  if(compiler){
-    await load(main,compiler.compileRuntimeBundle(legacy).script);
-    assert.equal(await main.locator('html').getAttribute('data-codex-prism-title-style'),null);
-  }
-  await main.reload();
-  await load(main,script);
-  await inspect(main);
-  const full=compileRuntimeBundle(cfg).script;
-  await main.reload();
-  await load(main,full);
-  await panel(main,'mascot');
-  await toggle(main,'打字落雪').click();
-  const migrated=await main.evaluate(()=>window.patches.at(-1));
-  assert.deepEqual(migrated.mascot.lineup,['cat','dragon']);
-  assert.equal(migrated.mascot.snow,true);
-  assert.equal(migrated.dotBackground,false);
-  assert.equal(migrated.titleStyle,'mist');
-  assert.deepEqual(Object.keys(migrated).sort(),['dotBackground','immersiveTitle','mascot','titleStyle']);
-  await main.reload();
-  await load(main,full);
-  assert.equal(await main.locator('html').getAttribute('data-codex-prism-title-style'),'veil');
+  const page=await fixture(t,cfg);
+  page.setDefaultTimeout(4600);
+  await page.evaluate(()=>{
+    window.patches=[];
+    window.__codexPrismHostCall=raw=>{
+      const msg=JSON.parse(raw);
+      if(msg.type==='patchConfig') patches.push(msg.patch);
+      if(msg.type==='resetConfig') window.reset=true;
+    };
+  });
+  await page.keyboard.press('Alt+Shift+p');
+  await page.locator('[data-tab=mascot]').click();
+  const snow=page.getByRole('switch',{name:'冬日雪景',exact:true});
+  assert.equal(await snow.getAttribute('aria-checked'),'true');
+  await snow.click();
+  const patch=await page.evaluate(()=>patches.at(-1));
+  assert.equal(patch.mascot.snow,false);
+  await hostPatch(page,{...cfg,mascot:{...cfg.mascot,...patch.mascot}});
+  assert.equal(await snow.getAttribute('aria-checked'),'false');
+  assert.equal(await page.getByRole('switch',{name:'全员冬装'}).getAttribute('aria-checked'),'true');
+  await page.locator('[data-tab=system]').click();
+  await page.getByRole('button',{name:'重置界面设置',exact:true}).click();
+  await page.getByRole('button',{name:'重置',exact:true}).click();
+  assert.equal(await page.evaluate(()=>window.reset),true);
+});
 
-  // A corrupt preference must never become a general host config patch.
-  await second.evaluate(()=>localStorage.setItem('codex-prism:view-v1',JSON.stringify({
-    enabled:false,titleStyle:'bad',mascot:{customTeam:true,lineup:['fake']}})));
-  await second.reload();
-  await load(second,script);
-  await panel(second,'mascot');
-  assert.equal(await toggle(second,'自由编队').getAttribute('aria-checked'),'false');
-  await toggle(second,'全员冬装').click();
-  assert.deepEqual(await second.evaluate(()=>window.patches),[]);
-  await second.locator('[data-tab=system]').click();
-  await second.getByRole('button',{name:'重置界面设置',exact:true}).click();
-  await second.getByRole('button',{name:'重置',exact:true}).click();
-  assert.deepEqual(await second.evaluate(()=>[window.reset,localStorage.getItem('codex-prism:view-v1')]),[true,null]);
-  assert.deepEqual(errors,[]);
+test('Focus and Eco hide the team, Ultra restores it unless manually disabled',async t=>{
+  const lineup=['dragon','whale','cat','clawd'];
+  const page=await fixture(t,{language:'zh-CN',mascot:{enabled:true,customTeam:true,lineup}});
+  page.setDefaultTimeout(3000);
+  const preset=id=>page.locator('[data-scene-preset='+id+']').click();
+  const team=page.locator('#codex-prism-mascot-host [data-mascot-id]');
+  await team.nth(3).waitFor();
+  await page.keyboard.press('Alt+Shift+p');
+  await page.locator('[data-tab=appearance]').click();
+  await preset('focus');
+  await team.first().waitFor({state:'detached'});
+  await preset('eco');
+  await preset('ultra');
+  await team.nth(3).waitFor();
+  assert.deepEqual((await team.evaluateAll(nodes=>nodes.map(n=>n.dataset.mascotId))).sort(),lineup.sort());
+  await preset('eco');
+  await page.locator('[data-tab=mascot]').click();
+  const toggle=page.getByRole('switch',{name:'像素伙伴',exact:true});
+  await toggle.click();
+  await team.nth(3).waitFor();
+  await toggle.click();
+  await team.first().waitFor({state:'detached'});
+  await page.locator('[data-tab=appearance]').click();
+  await preset('ultra');
+  await page.locator('[data-tab=mascot]').click();
+  assert.equal(await toggle.getAttribute('aria-checked'),'false');
+  assert.equal(await team.count(),0);
+});
+
+test('battery guard releases lens resources and restores them once on charge',async t=>{
+  const page=await fixture(t,{liquidGlass:true});
+  page.setDefaultTimeout(3000);
+  await page.evaluate(()=>{
+    window.power=Object.assign(new EventTarget(),{charging:false});
+    Object.defineProperty(navigator,'getBattery',{value:async()=>power});
+  });
+  await hostPatch(page,{batterySaver:true,liquidGlass:true});
+  await page.waitForSelector('[data-codex-prism-battery-saving]',{state:'attached'});
+  assert.equal(await page.locator('[data-cp-glass],.cp-glass-light').count(),0);
+  await page.evaluate(()=>{power.charging=true;power.dispatchEvent(new Event('chargingchange'));});
+  await page.waitForSelector('[data-cp-glass="lens"]');
+  assert.equal(await page.locator('.cp-glass-light').count(),1);
+  await page.evaluate(()=>window.__codexPrismDispose());
+  assert.equal(await page.locator('[data-cp-glass],.cp-glass-light').count(),0);
 });
 
 test('Changing the free team order returns stacked actors to their new slots',async t=>{
@@ -1969,7 +1913,7 @@ test('Title bar also follows alternate menu rows and a direct menu without tinti
   assert.equal(glass[2],'none');
 });
 
-test('Full install drops pending preferences on reset in either storage and host event order',async t=>{
+test('full install ignores stale UI-only preferences in either storage and host event order',async t=>{
   const cfg=normalizeConfig({language:'zh-CN',mascot:{enabled:false}});
   const {script}=compileRuntimeBundle(cfg);
   const page=await browser.newPage();
@@ -1979,12 +1923,17 @@ test('Full install drops pending preferences on reset in either storage and host
   for(const hostFirst of [true,false]){
     const result=await page.evaluate(({script,cfg,hostFirst})=>{
       const key='codex-prism:view-v1';
+      localStorage.setItem('codex-prism:hs-cache-v1','old');
+      localStorage.setItem('codex-prism:live-rl-v1','old');
+      localStorage.setItem('host-pref','keep');
       localStorage.setItem(key,JSON.stringify({dotBackground:false,immersiveTitle:true,titleStyle:'mist',
         mascot:{customTeam:false,lineup:[],winter:false,winterPets:['dragon'],snow:true}}));
       window.__codexPrismHostCall=()=>{};
       Function('location',script)({protocol:'app:',host:'-',pathname:'/index.html',search:''});
       const style=()=>document.documentElement.dataset.codexPrismTitleStyle;
       const first=style();
+      window.__codexPrismHomeStats({records:[],generatedAt:Date.now()});
+      const retained=['codex-prism:hs-cache-v1','codex-prism:live-rl-v1','host-pref'].map(k=>localStorage.getItem(k));
       const host=()=>window.__codexPrismApplyHostState(cfg,false);
       const storage=()=>{
         localStorage.removeItem(key);
@@ -1993,8 +1942,94 @@ test('Full install drops pending preferences on reset in either storage and host
       if(hostFirst){host();storage();}else{storage();host();}
       const last=style();
       window.__codexPrismDispose();
-      return [first,last];
+      return [first,last,...retained];
     },{script,cfg,hostFirst});
-    assert.deepEqual(result,['mist','veil']);
+    assert.deepEqual(result,['veil','veil',null,null,'keep']);
   }
+});
+
+test('context card uses the session window and waits for fresh tokens after compaction',async t=>{
+  const page=await fixture(t,{language:'zh-CN'});
+  page.setDefaultTimeout(3000);
+  const threadId='12345678-1234-1234-1234-123456789abc';
+  await page.evaluate(id=>{
+    const box=document.querySelector('[data-composer-surface-variant]');
+    box.dataset.threadId=id;
+    box.insertAdjacentHTML('beforeend','<div><span data-context-usage aria-label="Context usage 91%">91%</span><div data-composer-trailing-controls></div></div>');
+  },threadId);
+  const chip=page.locator('.cp-pb-chip[data-role=ctx]');
+  await chip.waitFor({state:'attached'});
+  const update=extra=>page.evaluate(session=>window.__codexPrismTelemetry({session}),{
+    threadId,matchedExact:true,model:'gpt-5-codex',contextWindow:100000,autoCompactLimit:80000,
+    configuredWindow:110000,configResolved:true,...extra});
+  await update({lastUsage:{totalTokens:40000},sampledAt:1000,latestTps:34.1,ttftSeconds:4.63});
+  assert.equal(await chip.textContent(),'40%');
+  await chip.click();
+  await page.locator('.pv-card.open').waitFor();
+  const speed=page.locator('[data-kpi="speed"] .pvl-kv');
+  const ttft=page.locator('[data-kpi="ttft"] .pvl-kv');
+  assert.ok(await speed.isVisible() && await ttft.isVisible());
+  assert.equal(await speed.textContent(),'34.1tok/s');
+  assert.equal(await ttft.textContent(),'4.63s');
+  assert.match(await page.locator('.pv-limits').textContent(),/80,000/);
+  assert.equal(await page.locator('.pvl-blk[data-blk=quota]').isVisible(),false);
+  assert.ok(await page.locator('.pv-ft').evaluate(n=>n.clientHeight>=12));
+  assert.equal(await page.locator('.pv-th').evaluate(el=>el.style.left),'80%');
+  assert.ok(await page.locator('.pv-tick').isVisible());
+  await page.evaluate(threadId=>window.dispatchEvent(new MessageEvent('message',{
+    origin:window.location.origin,source:window,data:{type:'mcp-response',requestMethod:'config/read',threadId,
+      result:{config:{model_context_window:120000,model_auto_compact_token_limit:70000}}}
+  })),threadId);
+  assert.match(await page.locator('.pv-limits').textContent(),/70,000/);
+  await page.evaluate(threadId=>window.dispatchEvent(new MessageEvent('message',{
+    origin:window.location.origin,source:window,data:{type:'mcp-notification',method:'thread/compacted',params:{threadId}}
+  })),threadId);
+  assert.equal(await speed.textContent(),'—');
+  assert.equal(await ttft.textContent(),'—');
+  await update({compacted:true});
+  assert.equal(await speed.textContent(),'—');
+  assert.equal(await ttft.textContent(),'—');
+  assert.equal(await chip.textContent(),'—');
+  assert.match(await page.locator('.pvl-sub').textContent(),/等待/);
+  await update({lastUsage:{totalTokens:6000},sampledAt:2000,autoCompactLimit:null,latestTps:42,ttftSeconds:1.78});
+  assert.equal(await speed.textContent(),'42.0tok/s');
+  assert.equal(await ttft.textContent(),'1.78s');
+  assert.equal(await chip.textContent(),'6%');
+  assert.equal(await page.locator('.pv-tick').isVisible(),false);
+  assert.match(await page.locator('.pv-limits').textContent(),/模型默认/);
+});
+
+test('wallpaper clips only the active transcript, leaving the right workspace and footer alone',async t=>{
+  const page=await fixture(t,{wallpaper:{enabled:true,scene:'aurora'}});
+  await page.evaluate(()=>{
+    const main=document.querySelector('main');
+    main.style.cssText='--app-shell-header-height:52px;--app-shell-main-content-frame-top-offset:8px';
+    main.querySelector('[data-app-action-timeline-scroll]').insertAdjacentHTML('afterbegin',
+      '<div data-thread-scroll-container id="transcript"><article data-turn-transcript>content</article></div>');
+    main.insertAdjacentHTML('beforeend','<aside data-app-shell-tab-panel-controller="right"><div data-app-shell-fade id="right-fade"></div><div data-thread-scroll-container id="right-scroll"></div></aside>');
+  });
+  const clip=sel=>page.locator(sel).evaluate(n=>getComputedStyle(n).clipPath);
+  assert.equal(await clip('#transcript'),'inset(44px 0px 0px)');
+  assert.equal(await clip('.host-footer'),'none');
+  assert.equal(await clip('#right-scroll'),'none');
+  assert.match(await page.locator('#right-fade').evaluate(n=>getComputedStyle(n).backgroundImage),/gradient/);
+  await hostPatch(page,{wallpaper:{enabled:false}});
+  assert.equal(await clip('#transcript'),'none');
+});
+
+test('home layouts switch between Studio, centered and native without touching drafts',async t=>{
+  const page=await homeAndDot(t);
+  const home=page.locator('[data-composer-placement=home]');
+  const draft=home.locator('.ProseMirror');
+  await draft.fill('draft');
+  const change=homeLayout=>hostPatch(page,{homeLayout,mascot:{enabled:false}});
+  await change('centered');
+  assert.equal(await home.getAttribute('data-cp-home-layout'),'centered');
+  assert.equal(await page.locator('#codex-prism-home-studio-seat').count(),0);
+  await change('native');
+  assert.equal(await home.getAttribute('data-cp-home-layout'),null);
+  assert.equal(await page.locator('.cp-atmosphere[data-home="1"]').count(),0);
+  await change('studio');
+  await page.locator('#codex-prism-home-studio-seat').waitFor({state:'attached',timeout:3000});
+  assert.equal(await draft.textContent(),'draft');
 });

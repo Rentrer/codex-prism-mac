@@ -7,6 +7,7 @@ function mountHomeStudio(onLayoutChange) {
   const ARCHIVE_KEY = 'codex-prism:hs-archived-v1';
   const METRIC_KEY = 'codex-prism:hs-metric-v1';
   const CACHE_KEY = 'codex-prism:hs-cache-v1';
+  const LIVE_RL_KEY = 'codex-prism:live-rl-v1';
   const COMPACT_WIDTH_PX = 520;
   const EXPAND_DURATION_MS = 240;
   const COLLAPSE_FADE_MS = 110;
@@ -111,25 +112,25 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
   let lastRenderKey = '';
   let animSeq = 0, animTimer = 0, animCleanTimer = 0, animRaf = 0;
 
-  function loadCachedStats() {
-    if (statsSnap) return;
-    try {
-      const rawCache = win.localStorage?.getItem(CACHE_KEY);
-      if (rawCache && rawCache.length < 280000) {
-        const parsed = JSON.parse(rawCache);
-        if (parsed && Array.isArray(parsed.records)) {
-          statsSnap = parsed;
-          if (parsed.rateLimits && !liveRateLimits) liveRateLimits = parsed.rateLimits;
-        }
-      }
-    } catch {}
+  function mergeRateLimits(rl) {
+    if (!rl || (!rl.primary && !rl.secondary)) return false;
+    const curTs = Number.isFinite(liveRateLimits?.sampledAt) ? liveRateLimits.sampledAt : 0;
+    const nextTs = Number.isFinite(rl.sampledAt) ? rl.sampledAt : 0;
+    if (liveRateLimits && nextTs < curTs) return false;
+    liveRateLimits = rl;
+    return true;
   }
+
+  // Retire persistent usage snapshots without touching host preferences.
+  try {
+    win.localStorage?.removeItem(CACHE_KEY);
+    win.localStorage?.removeItem(LIVE_RL_KEY);
+  } catch {}
 
   try {
     if (win.localStorage?.getItem(EXPAND_KEY) === '1') isExpanded = true;
     if (win.localStorage?.getItem(ARCHIVE_KEY) === 'active') includeArchived = false;
     if (win.localStorage?.getItem(METRIC_KEY) === 'billable') metricMode = 'billable';
-    loadCachedStats();
   } catch {}
 
   const isFn = (v) => typeof v === 'function';
@@ -1528,7 +1529,6 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
       return;
     }
     if (enteringHome) {
-      if (!statsSnap) loadCachedStats();
       if (!statsSnap) bookPick = Math.random();
     }
     if (enteringHome || !requested) requestStats(false);
@@ -1541,22 +1541,19 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
     retryTimer = 0;
     if (!payload || typeof payload !== 'object') return;
     statsSnap = payload;
-    if (payload.rateLimits) liveRateLimits = payload.rateLimits;
-    try {
-      const serialized = JSON.stringify(payload);
-      if (serialized.length < 280000) win.localStorage?.setItem(CACHE_KEY, serialized);
-    } catch {}
+    if (payload.rateLimits) mergeRateLimits(payload.rateLimits);
     if (isHomeNow && config.enabled && config.homeStudio) render(true);
   }
 
   function setRateLimits(rl) {
-    if (!rl) return;
-    liveRateLimits = rl;
+    if (!mergeRateLimits(rl)) return;
     if (isHomeNow && config.enabled && config.homeStudio && (activeTab === 'quotas' || isExpanded)) render(true);
   }
 
   function applyTheme() {
     if (!config.enabled || !config.homeStudio) {
+      statsSnap = liveRateLimits = null;
+      requested = false;
       unmount();
       return;
     }

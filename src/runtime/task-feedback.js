@@ -3,13 +3,14 @@
  * live mcp-notification stream awareness (thinking / generating tok/s / delta),
  * smooth width morphing + hover detail drawer, and long-task return hold.
  * Strictly passive: never reads message text or clicks host business controls. */
-function mountTaskFeedback() {
+function mountTaskFeedback(currentThread = () => '') {
   const LONG_TASK_MS = 20_000;
   let box, pane, bar, chip, rowEl, label, clock, meta, glyph, detailEl, beam, flowAnim, enter, expiry, clockTimer;
   let detTokEl, detCacheEl, detFilesEl, detModelEl, scrollBtnEl;
   let live = { phase: 'idle' }, demo, started = 0, stamp = '', lastPhase = 'idle', placed = false;
   let intent = -Infinity, liveStarted = 0, parked = null;
   let telemetryTaskStartAt = 0;
+  let telemetryProgress = { turns: 0, turnSteps: 0, totalSteps: 0 };
   let hovered = false, expanded = false, hoverTimer = 0, leaveTimer = 0, maxIslandW = 356;
   let pendingReturn = null, returnHoldTimer = 0, returnPulse = false;
 
@@ -113,6 +114,8 @@ function mountTaskFeedback() {
     const { threadId, turnId, turn, tokenUsage } = msg.params || {};
     const key = turnId || turn?.id || '';
     if (typeof threadId !== 'string' || !/^[\w-]{1,100}$/.test(threadId)) return;
+    const active = currentThread();
+    if (active && !threadId.toLowerCase().includes(active)) return;
     const now = performance.now();
 
     if (msg.method === 'turn/started') {
@@ -252,7 +255,7 @@ function mountTaskFeedback() {
     const top = bar?.isConnected ? bar.getBoundingClientRect() : null;
     const x = r.left + r.width / 2;
     const y = (top?.width && top.height >= 24) ? top.bottom + 12 : r.top + 12;
-    maxIslandW = Math.max(120, Math.min(368, Math.round(r.width - 24)));
+    maxIslandW = Math.max(120, Math.min(416, Math.round(r.width - 24)));
     chip.style.left = Math.round(x) + 'px';
     chip.style.top = Math.round(y) + 'px';
     chip.style.maxWidth = maxIslandW + 'px';
@@ -333,6 +336,18 @@ function mountTaskFeedback() {
     if (state.test === 'passed') fileParts.push(text('通过', 'Passed'));
     else if (state.test === 'failed') fileParts.push(text('失败', 'Failed'));
     else if (kind === 'testing') fileParts.push(text('测试中', 'Testing'));
+    const pTurns = !demo ? telemetryProgress.turns : 0;
+    const pSteps = !demo ? telemetryProgress.turnSteps : 0;
+    const pTotal = !demo ? telemetryProgress.totalSteps : 0;
+    if (pSteps > 0) {
+      fileParts.push(
+        pTotal > pSteps
+          ? text(`${pSteps}/${pTotal} 步`, `${pSteps}/${pTotal} steps`)
+          : text(`${pSteps} 步`, `${pSteps} steps`)
+      );
+    } else if (pTurns > 0) {
+      fileParts.push(text(`第 ${pTurns} 轮`, `Turn ${pTurns}`));
+    }
     const filesStr = fileParts.length ? fileParts.join(' · ') : (running ? text('进行中', 'Active') : text('无改动', 'Clean'));
     detTokEl.textContent = tokStr;
     detCacheEl.textContent = cacheStr;
@@ -440,10 +455,13 @@ function mountTaskFeedback() {
       clockTimer = setInterval(tick, 1000);
     }
 
+    const pTurns = !demo ? telemetryProgress.turns : 0;
+    const pSteps = !demo ? telemetryProgress.turnSteps : 0;
+    const pTotal = !demo ? telemetryProgress.totalSteps : 0;
     const tpsRounded = running && stream?.tps > 0 ? stream.tps.toFixed(1) : '';
     const tokDelta = stream?.turnTotal > 0 ? fmtTok(stream.turnTotal) : '';
     const cacheKey = stream?.cachePct != null ? Math.round(stream.cachePct) : '';
-    const key = [kind, files, test, tpsRounded, tokDelta, cacheKey, !!demo, +returnPulse, config.language, de.lang, moving()].join(':');
+    const key = [kind, files, test, pTurns, pSteps, pTotal, tpsRounded, tokDelta, cacheKey, !!demo, +returnPulse, config.language, de.lang, moving()].join(':');
     if (key === stamp) return;
 
     const prior = chip.dataset.phase;
@@ -462,6 +480,13 @@ function mountTaskFeedback() {
     }
 
     meta.replaceChildren();
+    if (pTurns > 0 && pSteps > 0) {
+      meta.append(el('span', 'cp-status-steps', text(`第 ${pTurns} 轮 · ${pSteps} 步`, `T${pTurns} · ${pSteps} steps`)));
+    } else if (pSteps > 0) {
+      meta.append(el('span', 'cp-status-steps', text(`${pSteps} 步`, `${pSteps} steps`)));
+    } else if (pTurns > 1) {
+      meta.append(el('span', 'cp-status-steps', text(`第 ${pTurns} 轮`, `Turn ${pTurns}`)));
+    }
     if (files > 0) meta.append(el('span', '', files + text(' 个文件', files === 1 ? ' file' : ' files')));
     if (test === 'passed' || test === 'failed') {
       const ok = test === 'passed';
@@ -574,6 +599,7 @@ function mountTaskFeedback() {
   function clear() {
     endDemo(); dropIsland(); stopFlow(); resetStream();
     pendingReturn = null; telemetryTaskStartAt = 0;
+    telemetryProgress = { turns: 0, turnSteps: 0, totalSteps: 0 };
     live = { phase: 'idle' }; lastPhase = 'idle'; pane = box = null; started = 0;
   }
 
@@ -622,11 +648,23 @@ function mountTaskFeedback() {
 
   function setTelemetry(payload) {
     const sess = payload?.session;
-    const ts = Number(sess?.activeTaskStartedAt || 0);
-    telemetryTaskStartAt = Number.isFinite(ts) && ts > 0 && sess?.matchedExact !== false ? ts : 0;
+    const active = currentThread();
+    const valid = Boolean(sess && sess.matchedExact !== false && (!active || sess.threadId === active));
+    const ts = valid ? Number(sess.activeTaskStartedAt || 0) : 0;
+    telemetryTaskStartAt = Number.isFinite(ts) && ts > 0 ? ts : 0;
+    telemetryProgress = valid
+      ? {
+          turns: Math.max(0, Math.floor(Number(sess.turns) || 0)),
+          turnSteps: Math.max(0, Math.floor(Number(sess.turnSteps) || 0)),
+          totalSteps: Math.max(0, Math.floor(Number(sess.totalSteps) || 0)),
+        }
+      : { turns: 0, turnSteps: 0, totalSteps: 0 };
     if (!demo && live.phase === 'working' && telemetryTaskStartAt > 0) {
       syncClockFromLive(false);
       if (clock) clock.textContent = fmtElapsed(performance.now() - started);
+    }
+    if (!demo && live.phase !== 'idle' && chip && !doc.hidden) {
+      updateIsland(live);
     }
   }
 

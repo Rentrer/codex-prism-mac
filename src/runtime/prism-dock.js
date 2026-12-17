@@ -1,6 +1,7 @@
 /* Codex Prism Dock · GPL-3.0-only · 2026-12-14
  * Port of the RMvdesi/obsidian-prism drawer, adapted to Codex window controls. */
 function mountPrismDock() {
+  for (const stale of doc.querySelectorAll('#codex-prism-dock-host')) stale.remove();
   const host = el('div');
   host.id = 'codex-prism-dock-host';
   const shadow = host.attachShadow({mode:'open'});
@@ -200,7 +201,7 @@ function mountPrismDock() {
   function updateState(state,restore=false) {
     clearTimeout(updateTimer);
     ui.update=state;
-    if (['checking','fetching','applying','updating','restarting'].includes(state.phase)) {
+    if (['checking','updating','verifying','restarting'].includes(state.phase)) {
       const ms=state.phase==='checking'?15000:state.phase==='updating'?190000:90000;
       updateTimer=setTimeout(()=>updateState({...state,phase:'offline'}),ms);
     }
@@ -210,7 +211,7 @@ function mountPrismDock() {
   function requestUpdate(event,action,version,current) {
     if(!(event instanceof MouseEvent) || !event.isTrusted || !panel.contains(event.currentTarget) ||
        !open || activeTab!=='system' || disposed) return;
-    const phase=action==='check'?'checking':action==='upgrade'?'updating':action==='install'?'fetching':'applying';
+    const phase=action==='check'?'checking':'updating';
     updateState({...ui.update,phase});
     if(!sendHost({type:'uiUpdate',action,access:updateAccess,version,current}))updateState({...ui.update,phase:'offline'});
   }
@@ -397,7 +398,6 @@ function mountPrismDock() {
       if (media || activeTab==='wallpaper') render(true);
     },
     destroy() {
-      closeTavern(false);
       if (win.cancelIdleCallback) win.cancelIdleCallback(warmTimer); else clearTimeout(warmTimer);
       clearTimeout(updateTimer); clearTimeout(busyTimer); clearTimeout(toastTimer); cancelAnimationFrame(positionId);
       visibility.disconnect(); watchedBars.clear(); slotObserver.disconnect();

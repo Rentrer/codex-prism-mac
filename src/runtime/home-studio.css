@@ -1505,3 +1505,15 @@ html:is([data-codex-prism-motion="off"], [data-codex-prism-perf-mode="performanc
     transition: none !important;
   }
 }
+
+/* Center the existing home region without reparenting the native editor. */
+html[data-codex-prism-enabled="1"] #root [data-cp-home-layout="centered"] {
+  display:flex !important;
+  flex-direction:column !important;
+  justify-content:safe center !important;
+  margin-block:auto !important;
+  margin-inline:auto !important;
+  min-height:min(72vh, 100%) !important;
+  width:min(100%, 780px) !important;
+  box-sizing:border-box;
+}

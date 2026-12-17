@@ -154,27 +154,33 @@ const SPECIMEN_ACCENTS = {
   mono: { d: '#b4bac8', l: '#1e222a', g: 'rgba(180,186,200,0.18)' },
 };
 const SPECIMEN_RADII = { sharp: '2px', balanced: '5px', soft: '9px' };
+// Preserve the reason for hiding across Focus -> Eco and daemon restarts.
+function hideForPreset(pet) {
+  return { enabled: false, hiddenByPreset: pet.enabled || pet.hiddenByPreset === true };
+}
+
 const SCENE_PRESETS = [
   {
     id: 'ultra',
     zh: '灵动',
     en: 'Ultra',
     match: c => !c.performanceMode && c.motionLevel === 'ultra' && c.ambientGlow && c.intensity >= 90 && c.ripple !== 'off',
-    patch: () => ({ enabled: true, motionLevel: 'ultra', performanceMode: false, ambientGlow: true, intensity: 100, ripple: 'home', smoothCaret: true, liquidGlass: true }),
+    patch: pet => ({ enabled: true, motionLevel: 'ultra', performanceMode: false, ambientGlow: true, intensity: 100, ripple: 'home', smoothCaret: true, liquidGlass: true,
+      ...(pet.hiddenByPreset && { mascot: { enabled: true, hiddenByPreset: false } }) }),
   },
   {
     id: 'focus',
     zh: '专注',
     en: 'Focus',
     match: c => !c.performanceMode && c.motionLevel === 'reduced' && c.ripple === 'off' && c.intensity > 0 && c.intensity <= 45,
-    patch: () => ({ enabled: true, motionLevel: 'reduced', performanceMode: false, ambientGlow: true, intensity: 35, ripple: 'off', smoothCaret: true, mascot: { enabled: false } }),
+    patch: pet => ({ enabled: true, motionLevel: 'reduced', performanceMode: false, ambientGlow: true, intensity: 35, ripple: 'off', smoothCaret: true, mascot: hideForPreset(pet) }),
   },
   {
     id: 'eco',
     zh: '省电',
     en: 'Eco',
     match: c => c.performanceMode && c.motionLevel === 'off' && c.ripple === 'off' && (!c.ambientGlow || c.intensity === 0),
-    patch: () => ({ enabled: true, motionLevel: 'off', performanceMode: true, ambientGlow: false, intensity: 0, ripple: 'off', smoothCaret: false, mascot: { enabled: false } }),
+    patch: pet => ({ enabled: true, motionLevel: 'off', performanceMode: true, ambientGlow: false, intensity: 0, ripple: 'off', smoothCaret: false, mascot: hideForPreset(pet) }),
   },
 ];
 
@@ -248,7 +254,7 @@ function opticalSpecimenCard(ui) {
     const active = p.match(config);
     const b = pressed(
       button('chip swiss-preset-btn', text(p.zh, p.en), () => {
-        patchConfig(p.patch());
+        patchConfig(p.patch(config.mascot));
         ui.toast(text(`已切换「${p.zh}」场景预设`, `Switched to ${p.en} preset`));
       }),
       active
@@ -291,7 +297,7 @@ function appearanceView(ui) {
   const autoLabel=text('壁纸智能取色','Wallpaper colors');
   const glassLabel=text('液态玻璃','Liquid glass');
   const vialLabel=text('上下文玻璃瓶','Context vial');
-  const studioLabel=text('首页用量面板','Home Studio stats');
+  const studioLabel=text('首页布局','Home layout');
   const autoOn=config.autoTint && config.accent==='follow';
   const tintStrip=el('div','tint-strip',...Array.from({length:4},()=>el('i')));
   tintStrip.setAttribute('aria-hidden','true');
@@ -327,8 +333,12 @@ function appearanceView(ui) {
       config.liquidGlass && slider(text('折射强度','Refraction'),'glassStrength',100),
       line(vialLabel,toggle(vialLabel,config.contextVial,on=>patchConfig({contextVial:on}),
         text('在输入框下方显示液态上下文试管、缓存命中率与实时配额。','Show the liquid context vial, cache hit rate and live quotas beside the input box.'))),
-      line(studioLabel,toggle(studioLabel,config.homeStudio,on=>patchConfig({homeStudio:on}),
-        text('在新对话首页显示本地用量统计、热力图、模型分布与配额。','Show local usage stats, heatmap, model breakdown and quotas on the Home screen.'))),
+      line(studioLabel,segments(studioLabel,[
+        ['studio',text('看板','Studio')],['centered',text('居中','Centered')],['native',text('原生','Native')]],
+        config.homeLayout,homeLayout=>patchConfig({homeLayout,homeStudio:homeLayout==='studio'}))),
+      note(config.homeLayout==='studio' ? text('显示本地用量、热力图与配额。','Show local usage, activity and quotas.') :
+        config.homeLayout==='centered' ? text('居中显示输入区，保留光晕和字符波纹。','Center the composer and keep home effects.') :
+        text('使用 Codex 首页布局，暂停首页光晕和字符波纹。','Use the Codex layout and pause home effects.')),
       line(bubble,segments(bubble,[['prism',text('棱镜','Prism')],['aura',text('柔雾','Mist')],['classic',text('经典','Classic')]],config.bubbleStyle,v=>patchConfig({bubbleStyle:v}))),
       line(corner,segments(corner,[['sharp',text('利落','Crisp')],['balanced',text('均衡','Balanced')],['soft',text('圆润','Soft')]],config.cornerStyle,v=>patchConfig({cornerStyle:v})))),
     card(line(glow,toggle(glow,config.ambientGlow,v=>patchConfig({ambientGlow:v}),
@@ -726,7 +736,7 @@ function mascotView(ui) {
     mascotRig.mascotArt.drawMainActor(canvas.getContext('2d'),kind,'idle',0,5,7,4,{winter:pet.winter && wears,reduced:true});
     const index=members.indexOf(kind);
     const active=pet.customTeam ? index>=0 : pet.species===kind;
-    const choose=()=>pet.customTeam?pick(kind):patchConfig({enabled:true,mascot:{species:kind,enabled:true}});
+    const choose=()=>pet.customTeam?pick(kind):patchConfig({enabled:true,mascot:{species:kind,enabled:true,hiddenByPreset:false}});
     const badge=el('span','pet-index',pet.customTeam && index>=0 ? String(index+1) : icon('check',11));
     badge.setAttribute('aria-hidden','true');
     const tile=pressed(button('portrait-button',label,choose,active && badge,canvas,label),active);
@@ -818,7 +828,7 @@ function mascotView(ui) {
   const habitats=text('昼夜自动,台灯,灯笼,蜡烛,篝火,水晶,星光瓶,仙人掌,沙漏,咖啡,书堆,黑胶',
     'Auto,Lamp,Lantern,Candle,Campfire,Crystal,Star jar,Cactus,Sandglass,Coffee,Books,Vinyl').split(',');
   return [
-    el('section','themes',heading(title,toggle(title,pet.enabled,v=>update({enabled:v}),
+    el('section','themes',heading(title,toggle(title,pet.enabled,v=>update({enabled:v,hiddenByPreset:false}),
       text('在输入框上方显示选中的像素桌宠。','Show your selected pixel companions above the input box.'))),roster),
     team,wardrobe,
     card(line(sizeTitle,segments(sizeTitle,[['sm',text('小巧','Small')],['md',text('标准','Regular')]],pet.size,v=>update({size:v}))),
@@ -871,7 +881,7 @@ function updateCard(ui) {
     releaseUrl,
     upgradeCommand,
   } = ui.update;
-  const busy = ['checking', 'fetching', 'applying', 'updating', 'restarting'].includes(phase);
+  const busy = ['checking', 'updating', 'verifying', 'restarting'].includes(phase);
   const canAutoUpgrade = installKind === 'homebrew' || installKind === 'git';
   const viaLabel = installKind === 'homebrew'
     ? text('Homebrew 自动升级并热重启', 'Homebrew upgrade + auto reload')
@@ -901,9 +911,11 @@ function updateCard(ui) {
       '正在升级到 v' + (available || '') + '，请稍候（完成后将自动热重启，无需重开 Codex）…',
       'Upgrading to v' + (available || '') + '… Daemon will auto-reload without restarting Codex.',
     ],
+    verifying: ['正在校验磁盘版本和界面代码…','Verifying the installed version and UI…'],
+    ready: ['新版后台已就绪。','The new daemon is ready.'],
     restarting: [
-      '升级完成，正在重启后台并热刷新所有窗口…',
-      'Upgrade complete. Restarting daemon and refreshing windows…',
+      '版本校验通过，正在等待新版后台接管…',
+      'Version verified. Waiting for the new daemon…',
     ],
     manual: [
       '当前为独立压缩包安装，请打开发布页下载新版，解压后双击 Codex-Prism-Manager.command 选 [1] 覆盖安装（无需先卸载旧版）。',
@@ -916,12 +928,12 @@ function updateCard(ui) {
     unpublished: ['暂未找到正式发布的版本。', 'No published release found yet.'],
     incompatible: ['线上版本格式暂不兼容，请前往发布页查看说明。', 'Release format is incompatible. Check the releases page.'],
     network: ['无法连接 GitHub，请检查网络后重试。', 'Cannot reach GitHub. Check your connection and try again.'],
-    timeout: ['连接或升级超时，原版本已保留。请稍后重试。', 'Connection or upgrade timed out. Your current version is unchanged.'],
+    timeout: ['连接或升级超时，请核对本地版本后重试。', 'Connection or upgrade timed out. Check the installed version before retrying.'],
     denied: ['GitHub 拒绝访问，请检查网络或稍后重试。', 'GitHub denied access. Check your connection and try again.'],
     rate: ['GitHub 暂时限制了请求，请稍后重试。', 'GitHub request limit reached. Try again later.'],
     expired: ['版本信息已过期，请重新检查更新。', 'The update check expired. Please check again.'],
     failed: [
-      '自动升级未完成，原版本已保留。可复制升级命令在终端运行，或打开发布页查看。',
+      '无法确认升级完成，请核对本地版本和后台状态后重试。',
       'Auto-upgrade did not finish. Copy the command to run in Terminal or open the releases page.',
     ],
     offline: ['守护进程未响应，请检查 Prism 是否正在运行。', 'No response from the Prism daemon.'],
@@ -941,7 +953,7 @@ function updateCard(ui) {
 
   if (phase === 'available' && available && canAutoUpgrade) {
     const label = text('一键升级到 v' + available, 'Upgrade to v' + available);
-    const cmdPreview = upgradeCommand || (installKind === 'homebrew' ? 'brew upgrade codex-prism-mac' : 'git pull --ff-only');
+    const cmdPreview = installKind === 'git' ? text('Git 快进到发布标签','Git fast-forward to the release tag') : upgradeCommand;
     const question = text(
       '确认将前后端统一升级到 v' + available + '？（将执行 ' + cmdPreview + ' 并自动热重启后台，壁纸与配置完整保留，无需重开 Codex）',
       'Upgrade both daemon and UI to v' + available + '? Runs ' + cmdPreview + ' and reloads automatically without restarting Codex.'
@@ -1000,6 +1012,6 @@ function systemView(ui) {
       el('code','source','github.com/RMvdesi/obsidian-prism'),
       note('0DNANCY · AG Pulse · LLYSH-HANNARI · yiheng8023 · chimney'),
       el('code','source',VERSION)),
-    button('upload',text('重置界面设置','Reset appearance'),()=>ui.ask(text('恢复初始设置？保留壁纸图库和收藏。','Restore defaults and keep the gallery?'),text('重置','Reset'),preferences.reset)),
+    button('upload',text('重置界面设置','Reset appearance'),()=>ui.ask(text('恢复初始设置？保留壁纸图库和收藏。','Restore defaults and keep the gallery?'),text('重置','Reset'),resetConfig)),
   ];
 }

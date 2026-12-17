@@ -480,7 +480,19 @@ test('shallow-water vial physics responds to slosh, droplets and fill changes th
   assert.equal(normalizeConfig({}).contextVial,true);
 });
 
-test('local Codex telemetry parses model catalog, exact thread tokens and 5h/weekly quotas without reading prompts',t=>{
+test('message and tool records are counted without deserializing their bodies',t=>{
+  const body='SYNTHETIC_PRIVATE_BODY';
+  const rows=[{type:'event_msg',payload:{type:'user_message',message:body}},
+    {type:'response_item',payload:{type:'message',role:'assistant',content:body}},
+    {type:'response_item',payload:{type:'function_call',arguments:body}}].map(r=>JSON.stringify(r)).join('\n');
+  const parse=JSON.parse;
+  let seen=0;
+  t.mock.method(JSON,'parse',(raw,...args)=>{if(raw.includes(body))seen++;return parse(raw,...args);});
+  assert.equal(parseRolloutUsage(rows).messages,2);
+  assert.equal(parseRolloutTail(rows).totalSteps,1);
+  assert.equal(seen,0);
+});
+test('local Codex telemetry parses model catalog, exact thread tokens and 5h/weekly quotas without retaining prompts',t=>{
   const home=isolated(t);
   const codexDir=path.join(home,'.codex');
   const sessDir=path.join(codexDir,'sessions','2026','12','15');
@@ -570,6 +582,9 @@ test('local Codex telemetry parses model catalog, exact thread tokens and 5h/wee
   const emptySess=readCodexTelemetry({homeDir:home,threadId:tidB});
   assert.equal(emptySess.session.model,'gpt-6.2-sol');
   assert.equal(emptySess.rateLimits.primary.remainingPercent,81);
+  const missing=readCodexTelemetry({homeDir:home,threadId:'11111111-2222-3333-4444-555555555555'});
+  assert.equal(missing.session,null);
+  assert.equal(missing.rateLimits.primary.remainingPercent,81);
 
   // Touching an older historical rollout file must NOT let its stale/expired rate_limits
   // shadow a newer rate_limits event from an actively used thread.
@@ -603,7 +618,7 @@ test('local Codex telemetry parses model catalog, exact thread tokens and 5h/wee
   assert.equal(viewingOld.rateLimits.primary.remainingPercent,81);
   assert.equal(viewingOld.rateLimits.secondary.remainingPercent,31);
 
-  assert.deepEqual(parseRolloutTail('not-json\n'),{tokenCount:null,rateLimits:null,turnContext:null,activeTaskStartedAt:0});
+  assert.deepEqual(parseRolloutTail('not-json\n'),{tokenCount:null,rateLimits:null,turnContext:null,activeTaskStartedAt:0,turns:0,turnSteps:0,totalSteps:0});
 });
 
 test('context vial fuses live mcp-notification usage with local telemetry and guards thread ownership',()=>{
@@ -672,7 +687,7 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
     querySelector:sel=>sel.includes('data-app-action-sidebar-thread-selected')?selectedRow:null,
   };
   const ctx=vm.createContext({
-    win, doc, de, location:win.location,
+    win, doc, de, location:win.location, URLSearchParams,
     config:{enabled:true,contextVial:true,accent:'follow',darkPalette:'obsidian',lightPreset:'crystal'},
     disposed:false,
     editorSel:'.ProseMirror',
@@ -750,6 +765,35 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
   assert.equal(chipQuota.children[1].textContent,'12%');
   assert.equal(chipQuota.dataset.warn,'2');
 
+  // Live mcp-notification (account/rateLimits/updated) and mcp-response override stale rollout snapshots
+  const futureSec=Math.floor((Date.now()+14400_000)/1000);
+  emit({source:win,origin:'app://-',data:{type:'mcp-notification',method:'account/rateLimits/updated',params:{rateLimits:{limitId:'codex',planType:'plus',primary:{usedPercent:18,windowDurationMins:300,resetsAt:futureSec},secondary:{usedPercent:30,windowDurationMins:10080,resetsAt:futureSec+86400}}}}});
+  assert.equal(chipQuota.children[0].textContent,'Wk');
+  assert.equal(chipQuota.children[1].textContent,'70%');
+  assert.equal(chipQuota.dataset.warn,'0');
+
+  // Stale rollout telemetry with an older sampledAt must NOT overwrite fresher live MCP quota
+  vial.setTelemetry({
+    rateLimits:{
+      planType:'plus',
+      sampledAt:Date.now()-3600_000,
+      primary:{remainingPercent:5,usedPercent:95,windowMinutes:300,resetsAt:futureReset},
+      secondary:{remainingPercent:16,usedPercent:84,windowMinutes:10080,resetsAt:futureReset+86400_000},
+    },
+  });
+  assert.equal(chipQuota.children[1].textContent,'70%');
+
+  // mcp-response with Codex's actual msg.message.result envelope updates live quota cleanly
+  emit({source:win,origin:'app://-',data:{type:'mcp-response',requestMethod:'account/rateLimits/read',message:{id:'rl-1',result:{rateLimitsByLimitId:{codex:{planType:'plus',primary:{used_percent:9,window_minutes:300,resets_at:futureSec},secondary:{used_percent:22,window_minutes:10080,resets_at:futureSec+86400}}}}}}});
+  assert.equal(chipQuota.children[1].textContent,'78%');
+
+  // wham/usage bodyJsonString (rate_limit.primary_window / secondary_window) also parses cleanly and ignores null used_percent
+  emit({source:win,origin:'app://-',data:{type:'fetch-response',bodyJsonString:JSON.stringify({plan_type:'plus',rate_limit:{primary_window:{used_percent:15,limit_window_seconds:18000,reset_at:futureSec},secondary_window:{used_percent:11,limit_window_seconds:604800,reset_at:futureSec+86400}}})}});
+  assert.equal(chipQuota.children[0].textContent,'5h');
+  assert.equal(chipQuota.children[1].textContent,'85%');
+  emit({source:win,origin:'app://-',data:{type:'mcp-notification',method:'account/rateLimits/updated',params:{rateLimits:{primary:{usedPercent:null},secondary:{usedPercent:null}}}}});
+  assert.equal(chipQuota.children[1].textContent,'85%');
+
   // Critical threshold & hysteresis: 86% triggers critical + near band, 79% holds warn, 77% clears
   vial.update({box:composer,usage:86,streaming:false});
   assert.equal(bar.dataset.critical,'1');
@@ -764,6 +808,28 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
   emit({source:win,origin:'app://-',data:{type:'mcp-notification',method:'thread/tokenUsage/updated',params:{threadId:tid,turnId:'t2',tokenUsage:{last:{inputTokens:10000,cachedInputTokens:2000,outputTokens:100,totalTokens:10100},total:{inputTokens:30000,cachedInputTokens:17000,outputTokens:250,totalTokens:30250}}}}});
   assert.equal(chipCache.children[1].textContent,'20.0%');
   assert.equal(chipCache.dataset.warn,'2');
+
+  const lastRequest=hostCalls.filter(c=>c.type==='requestTelemetry').length;
+  vial.update({box:composer,streaming:true});
+  assert.ok(hostCalls.slice(lastRequest).some(c=>c.type==='requestTelemetry' && c.force===true));
+  // A delayed rollout marker must not discard a newer, owned post-compaction stream.
+  const notification=(method,params)=>emit({source:win,origin:'app://-',data:{
+    type:'mcp-notification',method,params:{threadId:tid,turnId:'t3',...params}}});
+  notification('thread/compacted');
+  assert.equal(chipCtx.children[2].textContent,'—');
+  notification('thread/tokenUsage/updated',{tokenUsage:{modelContextWindow:10000,last:{totalTokens:600}}});
+  assert.equal(chipCtx.children[2].textContent,'6%');
+  vial.setTelemetry({session:{threadId:tid,matchedExact:true,compacted:true,sampledAt:Date.now()-500}});
+  assert.equal(chipCtx.children[2].textContent,'6%');
+
+  const nextThread='11111111-2222-3333-4444-555555555555';
+  selectedRow.dataset.appActionSidebarThreadId=nextThread;
+  vial.update({box:composer,streaming:false});
+  const session={threadId:nextThread,matchedExact:true,contextWindow:1000,lastUsage:{totalTokens:300}};
+  vial.setTelemetry({session});
+  assert.equal(chipCtx.children[2].textContent,'30%');
+  vial.setTelemetry({session:{...session,threadId:tid,lastUsage:{totalTokens:990}}});
+  assert.equal(chipCtx.children[2].textContent,'30%');
 
   // On Home view, inline composer telemetry strip must unmount cleanly and restore on thread view
   vial.update({box:composer,home:true,streaming:false});
@@ -816,7 +882,9 @@ test('home stats reader aggregates rollout deltas, billable tokens, cache and su
   assert.deepEqual(day.ms['gpt-6.3-astra'], [16000, 4000, 15000, 12000, 1000]);
 
   const reader = createHomeStatsReader({ homeDir: home });
-  const snap = await reader.refresh({ force: true });
+  const pending = reader.refresh({ force: true });
+  assert.equal(reader.refresh({force:true}),pending);
+  const snap = await pending;
   assert.equal(snap.records.length, 2);
   assert.equal(snap.records.filter(r => r.archived).length, 1);
   assert.equal(snap.records.filter(r => r.subagent).length, 1);
@@ -1005,6 +1073,57 @@ test('conversation scan keeps active home composer when Home Studio pushes it be
   const convSrc = fs.readFileSync(new URL('../src/runtime/conversation.js', import.meta.url), 'utf8');
   assert.match(convSrc, /const visible = inViewport\.length \? inViewport : activeCandidates;/);
   assert.match(convSrc, /el\.classList\.contains\('cp-home-panel'\)/);
+
+  // Verify isHomeComposer rejects Dot messaging / non-home rail surfaces while accepting Home
+  const fnMatch = convSrc.match(/function isHomeComposer\(box\)\s*\{[\s\S]*?\n  \}/);
+  assert.ok(fnMatch, 'isHomeComposer helper must exist in conversation.js');
+  const isHomeComposer = new Function(`return (${fnMatch[0]});`)();
+
+  const makeBox = ({ matches = {}, attrs = {} } = {}) => ({
+    closest(sel) {
+      for (const [k, v] of Object.entries(matches)) {
+        if (sel.includes(k)) return v;
+      }
+      for (const [k, v] of Object.entries(attrs)) {
+        if (sel === `[${k}]`) return { getAttribute: () => v };
+      }
+      return null;
+    },
+  });
+
+  // Real Home composer (with placement="home")
+  assert.equal(isHomeComposer(makeBox({ attrs: { 'data-composer-placement': 'home' } })), true);
+  // Real Home composer (via group/home-composer-layout without placement attribute)
+  assert.equal(isHomeComposer(makeBox({ matches: { 'group/home-composer-layout': {} } })), true);
+  // Thread composer
+  assert.equal(isHomeComposer(makeBox({ matches: { 'data-composer-placement="thread"': {} } })), false);
+  // Dot messaging composer (messaging-root + data-rail-home-surface="other", no placement)
+  assert.equal(isHomeComposer(makeBox({ matches: { '.messaging-root': {} }, attrs: { 'data-rail-home-surface': 'other' } })), false);
+  // Non-home rail surface even without messaging-root
+  assert.equal(isHomeComposer(makeBox({ attrs: { 'data-rail-home-surface': 'other' } })), false);
+  // Generic standalone composer without home markers must not mount Home Studio
+  assert.equal(isHomeComposer(makeBox()), false);
+
+  // Verify context-vial skips Dot messaging / single-line composers as well as Home
+  const vialSrc = fs.readFileSync(new URL('../src/runtime/context-vial.js', import.meta.url), 'utf8');
+  const nonThreadMatch = vialSrc.match(/function isNonThreadComposer\(box\)\s*\{[\s\S]*?\n  \}/);
+  assert.ok(nonThreadMatch, 'isNonThreadComposer helper must exist in context-vial.js');
+  const makeCheck = (isHomeVal) => new Function('isHome', `return (${nonThreadMatch[0]});`)(isHomeVal);
+  const check = makeCheck(false);
+  const makeVialBox = ({ layout = 'multiline', matches = {}, attrs = {} } = {}) => ({
+    getAttribute(k) { return k === 'data-composer-layout' ? layout : null; },
+    closest(sel) {
+      for (const [k, v] of Object.entries(matches)) if (sel.includes(k)) return v;
+      for (const [k, v] of Object.entries(attrs)) if (sel === `[${k}]`) return { getAttribute: () => v };
+      return null;
+    },
+  });
+  assert.equal(check(makeVialBox()), false);
+  assert.equal(check(makeVialBox({ matches: { 'data-composer-placement="thread"': {} }, attrs: { 'data-rail-home-surface': 'local-thread' } })), false);
+  assert.equal(check(makeVialBox({ layout: 'single-line' })), true);
+  assert.equal(check(makeVialBox({ matches: { '.messaging-root': {} } })), true);
+  assert.equal(check(makeVialBox({ attrs: { 'data-rail-home-surface': 'other' } })), true);
+  assert.equal(makeCheck(true)(makeVialBox()), true);
 });
 
 test('home studio adapts height via CSS custom property and compact mode without scrolling host page or rebuilding DOM', () => {
@@ -1297,6 +1416,30 @@ test('mascot hop transition rules and compiled bundle include all four physics s
   assert.ok(!bundle.script.includes('starTavernAtlas'));
   assert.ok(!bundle.script.includes('rippleWorker'));
   assert.ok(!bundle.script.includes('mountSidebarMotion'));
+});
+
+test('scene changes only restore companions hidden by a preset, including after a reload', t => {
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),'prism-preset-'));
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+  const source=fs.readFileSync(new URL('../src/runtime/dock-views.js',import.meta.url),'utf8');
+  const apply=id=>{
+    const ctx=vm.createContext({config:readConfig(home),navigator:{platform:'MacIntel',userAgent:''}});
+    vm.runInContext(source,ctx);
+    const preset=vm.runInContext('SCENE_PRESETS',ctx).find(p=>p.id===id);
+    return updateConfigPatch(preset.patch(ctx.config.mascot),home).mascot;
+  };
+  const initial=updateConfigPatch({mascot:{enabled:true,customTeam:true,
+    lineup:['dragon','whale','cat','clawd'],winter:true,snow:true}},home).mascot;
+  for(const first of ['focus','eco']){
+    assert.equal(apply(first).enabled,false);
+    assert.equal(apply(first).enabled,false);
+    assert.equal(apply(first==='focus'?'eco':'focus').enabled,false);
+    assert.deepEqual(apply('ultra'),initial);
+  }
+  updateConfigPatch({mascot:{enabled:false}},home);
+  apply('focus');
+  apply('eco');
+  assert.equal(apply('ultra').enabled,false);
 });
 
 test('beta.5 dual-layer Prism/Aura bubbles, Live Optical Specimen, and Ultra/Focus/Eco scene presets', () => {
@@ -1782,14 +1925,731 @@ test('task island syncs elapsed clock from host elapsed text and telemetry activ
   const chip2 = body.children.find(n => n.id === 'codex-prism-task-island');
   assert.equal(findAll(chip2, n => n.className === 'cp-status-clock')[0].textContent, '1:02:03');
 
-  // 3. Fallback to telemetry activeTaskStartedAt when host DOM has no elapsed label
+  // 3. Fallback to telemetry activeTaskStartedAt when host DOM has no elapsed label, and show turn/tool steps
   elapsedNode.textContent = '';
   const box3 = makeNode('div');
   box3.closest = (sel) => sel === '[data-thread-scroll-footer]' ? footer : null;
   tf.apply(box3, pane, { phase: 'working', activity: 'working' });
-  tf.setTelemetry({ session: { activeTaskStartedAt: nowEpoch - 125_000, matchedExact: true } });
+  tf.setTelemetry({ session: { activeTaskStartedAt: nowEpoch - 125_000, turns: 3, turnSteps: 4, totalSteps: 9, matchedExact: true } });
   const chip3 = body.children.find(n => n.id === 'codex-prism-task-island');
   assert.equal(findAll(chip3, n => n.className === 'cp-status-clock')[0].textContent, '2:05');
+  assert.equal(findAll(chip3, n => n.className === 'cp-status-steps')[0].textContent, '第 3 轮 · 4 步');
+  assert.ok(findAll(chip3, n => n.className === 'cp-ti-stat-val').some(n => n.textContent.includes('4/9 步')));
 
   tf.clear();
+});
+
+test('telemetry prefers SQLite threads.rollout_path for rollout continuations and counts turns and tool steps', async () => {
+  const { readCodexTelemetry, lookupSqliteRolloutEntry } = await import('../src/daemon/codex-telemetry.mjs');
+  const { DatabaseSync } = await import('node:sqlite');
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-tel-sqlite-'));
+  try {
+    const codexDir = path.join(tmpHome, '.codex');
+    const sessDir = path.join(codexDir, 'sessions', '2026', '12', '17');
+    fs.mkdirSync(sessDir, { recursive: true });
+    const tid = 'abcdef12-3456-4789-abcd-ef1234567890';
+    const oldFile = path.join(sessDir, `rollout-2026-12-17T08-00-00-${tid}.jsonl`);
+    const contFile = path.join(sessDir, 'rollout-2026-12-17T09-30-00-continuation.jsonl');
+
+    fs.writeFileSync(oldFile, [
+      JSON.stringify({ timestamp: '2026-12-17T08:00:00.000Z', type: 'turn_context', payload: { model: 'gpt-5.2', effort: 'low' } }),
+      JSON.stringify({ timestamp: '2026-12-17T08:00:05.000Z', type: 'event_msg', payload: { type: 'token_count', info: { model_context_window: 258400, last_token_usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, total_tokens: 1100 } } } }),
+    ].join('\n') + '\n', 'utf8');
+
+    fs.writeFileSync(contFile, [
+      JSON.stringify({ timestamp: '2026-12-17T09:30:00.000Z', type: 'turn_context', payload: { model: 'gpt-5.3-codex', effort: 'high' } }),
+      JSON.stringify({ timestamp: '2026-12-17T09:30:01.000Z', type: 'event_msg', payload: { type: 'task_started' } }),
+      JSON.stringify({ timestamp: '2026-12-17T09:30:03.000Z', type: 'response_item', payload: { type: 'function_call', name: 'shell' } }),
+      JSON.stringify({ timestamp: '2026-12-17T09:30:10.000Z', type: 'event_msg', payload: { type: 'task_complete' } }),
+      JSON.stringify({ timestamp: '2026-12-17T09:31:00.000Z', type: 'event_msg', payload: { type: 'task_started' } }),
+      JSON.stringify({ timestamp: '2026-12-17T09:31:02.000Z', type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch' } }),
+      JSON.stringify({ timestamp: '2026-12-17T09:31:04.000Z', type: 'response_item', payload: { type: 'mcp_tool_call', name: 'search' } }),
+      JSON.stringify({ timestamp: '2026-12-17T09:31:05.000Z', type: 'event_msg', payload: { type: 'token_count', info: { model_context_window: 258400, last_token_usage: { input_tokens: 24000, cached_input_tokens: 20000, output_tokens: 800, total_tokens: 24800 } } } }),
+    ].join('\n') + '\n', 'utf8');
+
+    const db = new DatabaseSync(path.join(codexDir, 'state_5.sqlite'));
+    db.exec('PRAGMA journal_mode=WAL');
+    db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT)');
+    db.prepare('INSERT INTO threads (id, rollout_path) VALUES (?, ?)').run(tid, contFile);
+    const badTid = '11111111-2222-3333-4444-555555555555';
+    db.prepare('INSERT INTO threads (id, rollout_path) VALUES (?, ?)').run(badTid, '/etc/passwd');
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      db.prepare('UPDATE threads SET rollout_path=? WHERE id=?').run(oldFile,tid);
+      assert.equal(lookupSqliteRolloutEntry(codexDir,tid,true)?.filePath,contFile);
+      db.exec('ROLLBACK');
+    } finally { db.close(); }
+
+    // Continuation rollout is resolved via SQLite instead of the stale UUID-named file
+    const snap = readCodexTelemetry({ homeDir: tmpHome, threadId: tid, force: true });
+    assert.equal(snap.session?.model, 'gpt-5.3-codex');
+    assert.equal(snap.session?.lastUsage?.totalTokens, 24800);
+    assert.equal(snap.session?.turns, 2);
+    assert.equal(snap.session?.turnSteps, 2);
+    assert.equal(snap.session?.totalSteps, 3);
+    assert.equal(snap.session?.activeTaskStartedAt, Date.parse('2026-12-17T09:31:00.000Z'));
+
+    // Paths outside ~/.codex are strictly rejected
+    assert.equal(lookupSqliteRolloutEntry(codexDir, badTid, true), null);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('mountPrismDock removes stale dock hosts and destroy() tears down without ReferenceError', () => {
+  const src = fs.readFileSync(new URL('../src/runtime/prism-dock.js', import.meta.url), 'utf8');
+  assert.ok(!src.includes('closeTavern'), 'stale closeTavern call must not remain in prism-dock.js');
+  assert.ok(!src.includes('openTavern'), 'stale openTavern call must not remain in prism-dock.js');
+
+  const bodyChildren = [];
+  const makeNode = (tag) => {
+    const attrs = new Map();
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      id: '',
+      className: '',
+      dataset: {},
+      children: [],
+      hidden: false,
+      inert: false,
+      style: {
+        setProperty(k, v) { this[k] = String(v); },
+        removeProperty(k) { delete this[k]; },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      append(...items) { this.children.push(...items.filter(Boolean)); },
+      replaceChildren(...items) { this.children = items.filter(Boolean); },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      contains() { return false; },
+      focus() {},
+      remove() {
+        const idx = bodyChildren.indexOf(this);
+        if (idx >= 0) bodyChildren.splice(idx, 1);
+      },
+      attachShadow() {
+        this.shadowRoot = {
+          children: [],
+          append(...items) { this.children.push(...items.filter(Boolean)); },
+          querySelectorAll() { return []; },
+        };
+        return this.shadowRoot;
+      },
+    };
+    return node;
+  };
+  const staleHost = makeNode('div');
+  staleHost.id = 'codex-prism-dock-host';
+  bodyChildren.push(staleHost);
+
+  const el = (tag, cls = '', ...children) => {
+    const n = makeNode(tag);
+    n.className = cls;
+    n.append(...children);
+    return n;
+  };
+  let disconnected = 0;
+  class FakeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() { disconnected++; }
+  }
+  const doc = {
+    body: { append(node) { bodyChildren.push(node); } },
+    hidden: false,
+    activeElement: null,
+    querySelector() { return null; },
+    querySelectorAll(sel) {
+      if (sel === '#codex-prism-dock-host') return bodyChildren.filter(n => n.id === 'codex-prism-dock-host');
+      return [];
+    },
+  };
+  const de = makeNode('html');
+  de.lang = 'zh-CN';
+  const win = {
+    innerWidth: 1440,
+    innerHeight: 900,
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  };
+  const factory = new Function(
+    'doc', 'win', 'de', 'el', 'button', 'mark', 'setAttr', 'listen', 'styleVar',
+    'appearanceView', 'wallpaperView', 'motionView', 'mascotView', 'systemView',
+    'DOCK_CSS', 'UI_VERSION', 'titlebarSel', 'inactiveSurface', 'config', 'disposed',
+    'mode', 'motion', 'colors', 'mascot', 'bondCore', 'ResizeObserver', 'MutationObserver',
+    'navigator', 'innerWidth', 'innerHeight', 'requestAnimationFrame', 'cancelAnimationFrame',
+    'getComputedStyle', 'text', 'tabInfo', 'action', 'pressed', 'prismSwitch', 'icon', 'sendHost', 'updateAccess', 'paper', 'bondPanel',
+    `${src}\nreturn mountPrismDock();`
+  );
+  const dock = factory(
+    doc, win, de, el,
+    (cls, label) => el('button', cls, label),
+    () => el('span', 'mark'),
+    (node, name, val) => val == null ? node.removeAttribute(name) : node.setAttribute(name, val),
+    () => {},
+    () => {},
+    () => [], () => [], () => [], () => [], () => [],
+    '', '0.2.3', 'header[data-app-shell-titlebar="true"]', () => false,
+    { keepOpen: false, dockWidth: 424, hiddenTabs: [], lightPreset: 'paper', darkPalette: 'obsidian', accent: 'follow', liquidGlass: true, glassStrength: 50, enabled: true },
+    false,
+    () => 'dark', () => 'smooth', { colors: null }, { avoidDock() {}, notify() {} },
+    { EVENT_NAME: 'cp-bond' }, FakeObserver, FakeObserver,
+    { platform: 'MacIntel', userAgent: 'Macintosh', windowControlsOverlay: null },
+    1440, 900, win.requestAnimationFrame, win.cancelAnimationFrame,
+    () => ({ getPropertyValue: () => '' }),
+    (zh) => zh, () => [['appearance', '外观'], ['system', '系统']],
+    () => el('button'), (b) => b, () => el('button'), () => el('span'),
+    () => true, '', { uploadMediaFile: async () => {} }, () => el('div')
+  );
+
+  // Stale host was cleaned up and only 1 fresh host exists
+  assert.equal(bodyChildren.filter(n => n.id === 'codex-prism-dock-host').length, 1);
+  assert.notEqual(bodyChildren[0], staleHost);
+
+  // destroy() must execute cleanly without throwing and remove the host & disconnect observers
+  assert.doesNotThrow(() => dock.destroy());
+  assert.equal(bodyChildren.filter(n => n.id === 'codex-prism-dock-host').length, 0);
+  assert.ok(disconnected >= 4, `expected all 4 observers disconnected, got ${disconnected}`);
+});
+
+test('context-vial bridges Codex React QueryCache rate-limit-status snapshots and live updates cleanly', () => {
+  const src = fs.readFileSync(new URL('../src/runtime/context-vial.js', import.meta.url), 'utf8');
+  const makeEl = (tag = 'div') => {
+    const attrs = new Map();
+    const el = {
+      tagName: tag.toUpperCase(), className: '', textContent: '', title: '', hidden: false, isConnected: true,
+      dataset: {}, children: [], parentElement: null, clientWidth: 700,
+      style: { setProperty(k, v) { this[k] = String(v); }, removeProperty(k) { delete this[k]; } },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      getBoundingClientRect: () => ({ width: 700, height: 48, top: 700, right: 900 }),
+      append(...nodes) { for (const n of nodes) { if (n && typeof n === 'object') { n.parentElement = el; n.isConnected = true; el.children.push(n); } } },
+      insertBefore(n, ref) { n.parentElement = el; n.isConnected = true; const i = el.children.indexOf(ref); if (i >= 0) el.children.splice(i, 0, n); else el.children.push(n); },
+      remove() { el.isConnected = false; if (el.parentElement) { const i = el.parentElement.children.indexOf(el); if (i >= 0) el.parentElement.children.splice(i, 1); } },
+      addEventListener() {}, removeEventListener() {},
+      querySelector() { return null; }, querySelectorAll() { return []; }, closest() { return null; }, matches() { return false; },
+    };
+    return el;
+  };
+
+  const now = Date.now();
+  const futureSec = Math.floor((now + 14400_000) / 1000);
+  const subs = new Set();
+  const queries = [
+    {
+      queryKey: ['rate-limit-status', 'image-generation', 'ignored'],
+      state: { status: 'success', dataUpdatedAt: now + 99999, data: { plan_type: 'free', rate_limit: { primary_window: { used_percent: 99, limit_window_seconds: 18000, reset_at: futureSec } } } },
+    },
+    {
+      queryKey: ['rate-limit-status', 'u1', 'a1'],
+      state: { status: 'pending', dataUpdatedAt: 0, data: undefined },
+    },
+    {
+      queryKey: ['rate-limit-status', 'u1', 'a1'],
+      state: {
+        status: 'success',
+        dataUpdatedAt: now,
+        data: {
+          plan_type: 'plus',
+          rate_limit: {
+            primary_window: { used_percent: 0, limit_window_seconds: 18000, reset_at: futureSec },
+            secondary_window: { used_percent: 0, limit_window_seconds: 604800, reset_at: futureSec + 500000 },
+          },
+          credits: { has_credits: false, unlimited: false, balance: '0' },
+        },
+      },
+    },
+  ];
+  const fakeQueryClient = {
+    getQueryCache() {
+      return {
+        getAll: () => queries,
+        subscribe(cb) {
+          subs.add(cb);
+          return () => subs.delete(cb);
+        },
+      };
+    },
+  };
+  const usageBtn = makeEl('button');
+  usageBtn.__reactFiber$test = {
+    return: {
+      memoizedProps: { client: fakeQueryClient },
+      return: null,
+    },
+  };
+
+  const toolbarRow = makeEl('div');
+  const trailing = makeEl('div');
+  toolbarRow.append(trailing);
+  const composer = makeEl('div');
+  composer.querySelector = (sel) => sel === '[data-composer-trailing-controls]' ? trailing : null;
+  const de = makeEl('html');
+  const storage = new Map();
+  const win = {
+    location: { origin: 'app://-', pathname: '/', search: '', hash: '' },
+    innerWidth: 1280, innerHeight: 800,
+    localStorage: {
+      getItem: (k) => storage.has(k) ? storage.get(k) : null,
+      setItem: (k, v) => storage.set(k, String(v)),
+    },
+    addEventListener() {}, removeEventListener() {},
+  };
+  const doc = {
+    hidden: false,
+    createElement: (tag) => makeEl(tag),
+    querySelector: (sel) => sel.includes('aria-label="Usage"') ? usageBtn : null,
+  };
+  const liveUpdates = [];
+  const ctx = vm.createContext({
+    win, doc, de, location: win.location, URLSearchParams,
+    config: { enabled: true, contextVial: true, accent: 'follow', darkPalette: 'obsidian', lightPreset: 'crystal' },
+    disposed: false,
+    editorSel: '.ProseMirror',
+    listen() {},
+    setAttr: (el, k, v) => { if (v == null) el.removeAttribute(k); else el.setAttribute(k, v); },
+    text: (_zh, en) => en,
+    mode: () => 'dark', palette: () => 'obsidian', motion: () => 'smooth', perfActive: () => false,
+    sendHost: () => true,
+    vialCore: {
+      mountPhysicalWaterVial: () => ({
+        step() {}, impulse() {}, spawnDroplet() {}, isSettled: () => true, destroy() {},
+        debugState: () => ({ fallingCount: 0, waveEnergy: 0 }),
+      }),
+    },
+    performance: { now: () => 1000 },
+    CSS: { escape: (s) => s },
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    setTimeout, clearTimeout,
+    onLive: (rl) => liveUpdates.push(rl),
+  });
+  vm.runInContext(src, ctx);
+  const vial = vm.runInContext('mountContextVial(null, onLive)', ctx);
+
+  // Bootstrapped immediately on mount from Codex QueryCache (ignoring image-generation & pending)
+  assert.equal(subs.size, 1, 'should subscribe once to host QueryCache');
+  assert.equal(liveUpdates.length, 1);
+  assert.equal(liveUpdates[0].planType, 'plus');
+  assert.equal(liveUpdates[0].primary.remainingPercent, 100);
+  assert.equal(liveUpdates[0].secondary.remainingPercent, 100);
+  assert.equal(storage.has('codex-prism:live-rl-v1'),false);
+
+  // Even stale rollout telemetry cannot overwrite fresher QueryCache snapshot
+  vial.setTelemetry({
+    rateLimits: {
+      planType: 'plus',
+      sampledAt: now - 86400_000,
+      primary: { remainingPercent: 46, usedPercent: 54, windowMinutes: 300, resetsAt: now - 3600_000 },
+      secondary: { remainingPercent: 16, usedPercent: 84, windowMinutes: 10080, resetsAt: now + 86400_000 },
+    },
+  });
+  vial.update({ box: composer, usage: 25, streaming: false });
+  const bar = toolbarRow.children[0];
+  const [chipQuota] = bar.children;
+  assert.equal(chipQuota.children[0].textContent, '5h');
+  assert.equal(chipQuota.children[1].textContent, '100%');
+
+  // Live QueryCache update (e.g. background 30s /wham/usage poll or Celsius Push) updates immediately
+  const updatedQuery = {
+    queryKey: ['rate-limit-status', 'u1', 'a1'],
+    state: {
+      status: 'success',
+      dataUpdatedAt: now + 30_000,
+      data: {
+        plan_type: 'plus',
+        rate_limit: {
+          primary_window: { used_percent: 12, limit_window_seconds: 18000, reset_at: futureSec },
+          secondary_window: { used_percent: 4, limit_window_seconds: 604800, reset_at: futureSec + 500000 },
+        },
+      },
+    },
+  };
+  for (const cb of subs) cb({ type: 'updated', query: updatedQuery });
+  assert.equal(chipQuota.children[0].textContent, '5h');
+  assert.equal(chipQuota.children[1].textContent, '88%');
+  assert.equal(liveUpdates.length, 2);
+  assert.equal(liveUpdates[1].primary.remainingPercent, 88);
+
+  // destroy() unsubscribes cleanly without leaks
+  vial.destroy();
+  assert.equal(subs.size, 0, 'destroy() must unsubscribe from QueryCache');
+});
+
+test('context-vial reads data-above-composer-conversation-id, restores recent sessions in-memory, and reconnects QueryCache after deepSleep', () => {
+  const src = fs.readFileSync(new URL('../src/runtime/context-vial.js', import.meta.url), 'utf8');
+  const daemonSrc = fs.readFileSync(new URL('../src/daemon/daemon.mjs', import.meta.url), 'utf8');
+  assert.match(daemonSrc, /async function pushTelemetry\(entry, force = false, deliver = false\)/);
+  assert.match(daemonSrc, /if \(!force && !deliver && entry\.pushedTelemetrySig === payload\.sig\)/);
+  assert.match(daemonSrc, /entry\.pendingTelemetry\s*=\s*true/);
+
+  const makeEl = (tag = 'div') => {
+    const attrs = new Map();
+    const el = {
+      tagName: tag.toUpperCase(), className: '', textContent: '', title: '', hidden: false, isConnected: true,
+      dataset: {}, children: [], parentElement: null, clientWidth: 700,
+      style: { setProperty(k, v) { this[k] = String(v); }, removeProperty(k) { delete this[k]; } },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      getBoundingClientRect: () => ({ width: el.clientWidth, height: 48, top: 700, right: 900 }),
+      append(...nodes) { for (const n of nodes) { if (n && typeof n === 'object') { n.parentElement = el; n.isConnected = true; el.children.push(n); } } },
+      insertBefore(n, ref) { n.parentElement = el; n.isConnected = true; const i = el.children.indexOf(ref); if (i >= 0) el.children.splice(i, 0, n); else el.children.push(n); },
+      remove() { el.isConnected = false; if (el.parentElement) { const i = el.parentElement.children.indexOf(el); if (i >= 0) el.parentElement.children.splice(i, 1); } },
+      addEventListener() {}, removeEventListener() {},
+      querySelector() { return null; }, querySelectorAll() { return []; }, closest() { return null; }, matches() { return false; },
+    };
+    return el;
+  };
+
+  const tidA = '019e16ff-b11c-71f2-ade3-950c9f8f13c5';
+  const tidB = '019e213c-2d58-7f92-9be9-b5dfe0af9391';
+  const aboveNode = makeEl('div');
+  aboveNode.setAttribute('data-above-composer-conversation-id', tidA);
+  const activePage = makeEl('div');
+  activePage.querySelector = (sel) => sel.includes('data-above-composer-conversation-id') ? aboveNode : null;
+
+  const toolbarRow = makeEl('div');
+  const trailing = makeEl('div');
+  toolbarRow.append(trailing);
+  const composer = makeEl('div');
+  composer.querySelector = (sel) => sel === '[data-composer-trailing-controls]' ? trailing : null;
+  composer.closest = (sel) => sel.includes('data-app-shell-active-page="true"') ? activePage : null;
+
+  const now = Date.now();
+  const futureSec = Math.floor((now + 14400_000) / 1000);
+  const subs = new Set();
+  const fakeQueryClient = {
+    getQueryCache() {
+      return {
+        getAll: () => [{
+          queryKey: ['rate-limit-status', 'u1', 'a1'],
+          state: {
+            status: 'success',
+            dataUpdatedAt: now,
+            data: { plan_type: 'plus', rate_limit: { primary_window: { used_percent: 14, limit_window_seconds: 18000, reset_at: futureSec } } },
+          },
+        }],
+        subscribe(cb) { subs.add(cb); return () => subs.delete(cb); },
+      };
+    },
+  };
+  let reactMounted = false;
+  const usageBtn = makeEl('button');
+  usageBtn.__reactFiber$test = { return: { memoizedProps: { client: fakeQueryClient }, return: null } };
+
+  const de = makeEl('html');
+  const win = {
+    location: { origin: 'app://-', pathname: '/index.html', search: '', hash: '' },
+    innerWidth: 1280, innerHeight: 800,
+    addEventListener() {}, removeEventListener() {},
+  };
+  const doc = {
+    hidden: false,
+    createElement: (tag) => makeEl(tag),
+    querySelector: (sel) => {
+      if (sel.includes('aria-label="Usage"')) return reactMounted ? usageBtn : null;
+      if (sel.includes('data-above-composer-conversation-id')) return aboveNode;
+      return null;
+    },
+  };
+  const hostCalls = [];
+  let timers = [];
+  const ctx = vm.createContext({
+    win, doc, de, location: win.location, URLSearchParams,
+    config: { enabled: true, contextVial: true, accent: 'follow', darkPalette: 'obsidian', lightPreset: 'crystal' },
+    disposed: false,
+    editorSel: '.ProseMirror',
+    listen() {},
+    setAttr: (el, k, v) => { if (v == null) el.removeAttribute(k); else el.setAttribute(k, v); },
+    text: (_zh, en) => en,
+    mode: () => 'dark', palette: () => 'obsidian', motion: () => 'smooth',
+    sendHost: (p) => { hostCalls.push(p); return true; },
+    vialCore: {},
+    performance: { now: () => 1000 },
+    CSS: { escape: (s) => s },
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    setTimeout: (fn, ms) => { const id = timers.length + 1; timers.push({ id, fn, ms, cleared: false }); return id; },
+    clearTimeout: (id) => { const t = timers.find(x => x.id === id); if (t) t.cleared = true; },
+  });
+  vm.runInContext(src, ctx);
+  const vial = vm.runInContext('mountContextVial()', ctx);
+
+  // Cold boot before React mounts schedules a fast 250ms retry timer (not 2s dead-wait)
+  assert.equal(subs.size, 0);
+  assert.ok(timers.some(t => !t.cleared && t.ms === 250), 'should schedule 250ms QueryCache retry');
+
+  // Once React mounts and retry fires, QueryCache attaches immediately
+  reactMounted = true;
+  for (const t of timers.filter(x => !x.cleared)) { t.cleared = true; t.fn(); }
+  assert.equal(subs.size, 1);
+
+  // Thread ID is resolved directly from data-above-composer-conversation-id without sidebar row
+  vial.update({ box: composer, usage: 30, streaming: false });
+  assert.equal(vial.currentThread(), tidA);
+  assert.ok(hostCalls.some(c => c.type === 'requestTelemetry' && c.threadId === tidA && c.force === false));
+
+  // Populate Thread A telemetry and verify chips render
+  vial.setTelemetry({
+    session: {
+      threadId: tidA, matchedExact: true, contextWindow: 100000,
+      lastUsage: { inputTokens: 20000, cachedInputTokens: 18000, outputTokens: 200, totalTokens: 20200 },
+      totalUsage: { inputTokens: 20000, cachedInputTokens: 18000, outputTokens: 200, totalTokens: 20200 },
+      cacheHitRate: 0.9, avgCacheRate: 0.9, latestTps: 42.5,
+    },
+  });
+  const bar = toolbarRow.children[0];
+  const [chipQuota, chipTps, chipCache] = bar.children;
+  assert.equal(chipQuota.children[1].textContent, '86%');
+  assert.equal(chipCache.children[1].textContent, '90.0%');
+  assert.equal(chipTps.children[0].textContent, '42.5');
+
+  // Transient zero-width layout frame must NOT hide quota/cache/tps chips
+  composer.clientWidth = 0;
+  vial.update({ box: composer, usage: 30, streaming: false });
+  assert.equal(chipQuota.hidden, false);
+  assert.equal(chipCache.hidden, false);
+  composer.clientWidth = 700;
+
+  // Switch Thread A -> Thread B -> Thread A: returning to A restores cache/tps in 0ms from in-memory map
+  aboveNode.setAttribute('data-above-composer-conversation-id', tidB);
+  vial.update({ box: composer, usage: 10, streaming: false });
+  assert.equal(chipCache.hidden, true);
+  aboveNode.setAttribute('data-above-composer-conversation-id', tidA);
+  const beforeBack = hostCalls.length;
+  vial.update({ box: composer, usage: 30, streaming: false });
+  assert.equal(chipCache.hidden, false, 'returning to Thread A restores cache immediately');
+  assert.equal(chipCache.children[1].textContent, '90.0%');
+  assert.ok(hostCalls.slice(beforeBack).some(c => c.type === 'requestTelemetry' && c.threadId === tidA && c.force === false));
+
+  // Simulate deepSleep destroy() -> wake update(): QueryCache reconnects immediately without 2s throttle and requests telemetry
+  vial.destroy();
+  assert.equal(subs.size, 0);
+  const beforeWake = hostCalls.length;
+  vial.update({ box: composer, usage: 30, streaming: false });
+  assert.equal(subs.size, 1, 'QueryCache must reconnect immediately on wake without 2s throttle');
+  assert.ok(hostCalls.slice(beforeWake).some(c => c.type === 'requestTelemetry' && c.threadId === tidA && c.force === false));
+  vial.destroy();
+});
+
+test('context-vial computes live TTFT and single-step TPS on first tokenUsage after turn/started and yields to official disk TTFT', () => {
+  const src = fs.readFileSync(new URL('../src/runtime/context-vial.js', import.meta.url), 'utf8');
+  const makeEl = (tag = 'div') => {
+    const attrs = new Map();
+    const handlers = new Map();
+    const el = {
+      tagName: tag.toUpperCase(), className: '', textContent: '', title: '', hidden: false, isConnected: true,
+      dataset: {}, children: [], parentElement: null, clientWidth: 700, offsetHeight: 280,
+      classList: { add() {}, remove() {}, contains: () => false },
+      style: { setProperty(k, v) { this[k] = String(v); }, removeProperty(k) { delete this[k]; } },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      getBoundingClientRect: () => ({ width: 700, height: 48, top: 700, right: 900 }),
+      append(...nodes) { for (const n of nodes) { if (n && typeof n === 'object') { n.parentElement = el; n.isConnected = true; el.children.push(n); } } },
+      replaceChildren(...nodes) { el.children = []; el.append(...nodes); },
+      insertBefore(n, ref) { n.parentElement = el; n.isConnected = true; const i = el.children.indexOf(ref); if (i >= 0) el.children.splice(i, 0, n); else el.children.push(n); },
+      remove() { el.isConnected = false; if (el.parentElement) { const i = el.parentElement.children.indexOf(el); if (i >= 0) el.parentElement.children.splice(i, 1); } },
+      addEventListener(ev, fn) { (handlers.get(ev) || handlers.set(ev, []).get(ev)).push(fn); },
+      removeEventListener() {},
+      dispatch(ev, payload) { for (const fn of handlers.get(ev) || []) fn(payload); },
+      attachShadow() { el.shadowRoot = makeEl('shadow'); return el.shadowRoot; },
+      querySelector() { return null; }, querySelectorAll() { return []; }, closest() { return null; }, matches() { return false; },
+    };
+    return el;
+  };
+
+  const tid = '019e2222-3333-7444-8555-666666666666';
+  const selectedRow = makeEl('div');
+  selectedRow.dataset.appActionSidebarThreadSelected = 'true';
+  selectedRow.dataset.appActionSidebarThreadId = tid;
+  selectedRow.matches = (sel) => sel.includes('data-app-action-sidebar-thread-selected');
+
+  const frame = makeEl('div');
+  frame.querySelector = (sel) => sel.includes('data-app-action-sidebar-thread-selected') ? selectedRow : null;
+  const page = makeEl('div');
+  const toolbarRow = makeEl('div');
+  const trailing = makeEl('div');
+  toolbarRow.append(trailing);
+  const composer = makeEl('div');
+  composer.closest = (sel) => sel.includes('frame') ? frame : sel.includes('active-page') ? page : null;
+  composer.querySelector = (sel) => sel === '[data-composer-trailing-controls]' ? trailing : null;
+
+  const body = makeEl('body');
+  const de = makeEl('html');
+  const listeners = new Map();
+  let fakeNow = 10_000;
+  const win = {
+    location: { origin: 'app://-', pathname: '/index.html', search: '', hash: '' },
+    innerWidth: 1280, innerHeight: 800,
+    addEventListener(t, fn) { (listeners.get(t) || listeners.set(t, []).get(t)).push(fn); },
+    removeEventListener() {},
+  };
+  const doc = {
+    hidden: false, body,
+    createElement: (tag) => makeEl(tag),
+    createElementNS: (_ns, tag) => makeEl(tag),
+    querySelector: (sel) => sel.includes('data-app-action-sidebar-thread-selected') ? selectedRow : null,
+  };
+  const hostCalls = [];
+  const ctx = vm.createContext({
+    win, doc, de, location: win.location, URLSearchParams,
+    config: { enabled: true, contextVial: true, accent: 'follow', darkPalette: 'obsidian', lightPreset: 'crystal' },
+    disposed: false,
+    editorSel: '.ProseMirror',
+    listen: (t, ev, fn) => { if (t === win) (listeners.get(ev) || listeners.set(ev, []).get(ev)).push(fn); },
+    setAttr: (el, k, v) => { if (v == null) el.removeAttribute(k); else el.setAttribute(k, v); },
+    text: (_zh, en) => en,
+    mode: () => 'dark', palette: () => 'obsidian', motion: () => 'smooth', perfActive: () => false,
+    sendHost: (p) => { hostCalls.push(p); return true; },
+    vialCore: {
+      mountPhysicalWaterVial: () => ({
+        step() {}, impulse() {}, spawnDroplet() {}, isSettled: () => true, destroy() {},
+        debugState: () => ({ fallingCount: 0, waveEnergy: 0 }),
+      }),
+    },
+    performance: { now: () => fakeNow },
+    CSS: { escape: (s) => s },
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    setTimeout, clearTimeout,
+  });
+  vm.runInContext(src, ctx);
+  const vial = vm.runInContext('mountContextVial()', ctx);
+  vial.update({ box: composer, usage: 20, streaming: true });
+
+  const emit = (data) => { for (const fn of listeners.get('message') || []) fn({ source: win, origin: 'app://-', data }); };
+  const bar = toolbarRow.children[0];
+  const [, chipTps, , chipCtx] = bar.children;
+
+  // 1. Fresh thread receives turn/started -> records turnStartedAt
+  emit({ type: 'mcp-notification', method: 'turn/started', params: { threadId: tid, turnId: 'turn-1' } });
+  assert.equal(chipTps.hidden, true);
+
+  // 2. First (and only) tokenUsage arrives 2.5s later with 125 output tokens -> 50.0 tok/s & 2.50s live TTFT immediately
+  fakeNow = 12_500;
+  emit({
+    type: 'mcp-notification',
+    method: 'thread/tokenUsage/updated',
+    params: {
+      threadId: tid,
+      turnId: 'turn-1',
+      tokenUsage: {
+        last: { inputTokens: 10000, cachedInputTokens: 8000, outputTokens: 125, totalTokens: 10125 },
+        total: { inputTokens: 10000, cachedInputTokens: 8000, outputTokens: 125, totalTokens: 10125 },
+      },
+    },
+  });
+  assert.equal(chipTps.hidden, false, 'single-step turn should display TPS on first tokenUsage');
+  assert.equal(chipTps.children[0].textContent, '50.0');
+
+  // Open popover and inspect KPI strip text for live TTFT (2.50s)
+  chipCtx.dispatch('click', { currentTarget: chipCtx, preventDefault() {}, stopPropagation() {} });
+  const collectText = (node, out = []) => {
+    if (!node) return out;
+    if (node.textContent) out.push(node.textContent);
+    for (const c of node.children || []) collectText(c, out);
+    if (node.shadowRoot) collectText(node.shadowRoot, out);
+    return out;
+  };
+  const popTextLive = collectText(body).join(' ');
+  assert.match(popTextLive, /50\.0/);
+  assert.match(popTextLive, /2\.50/);
+
+  // 2b. Fast burst (< 250ms) preserves previous TPS without flickering blank, then next >= 250ms computes true accumulated rate
+  fakeNow = 12_600;
+  emit({
+    type: 'mcp-notification',
+    method: 'thread/tokenUsage/updated',
+    params: {
+      threadId: tid,
+      turnId: 'turn-1',
+      tokenUsage: {
+        last: { inputTokens: 10000, cachedInputTokens: 8000, outputTokens: 135, totalTokens: 10135 },
+        total: { inputTokens: 10000, cachedInputTokens: 8000, outputTokens: 135, totalTokens: 10135 },
+      },
+    },
+  });
+  assert.equal(chipTps.hidden, false, 'fast <250ms burst must not blank out TPS');
+  assert.equal(chipTps.children[0].textContent, '50.0');
+  fakeNow = 13_500; // 1000ms after 12_500, delta = 205 - 125 = 80 tok -> 80.0 tok/s
+  emit({
+    type: 'mcp-notification',
+    method: 'thread/tokenUsage/updated',
+    params: {
+      threadId: tid,
+      turnId: 'turn-1',
+      tokenUsage: {
+        last: { inputTokens: 10000, cachedInputTokens: 8000, outputTokens: 205, totalTokens: 10205 },
+        total: { inputTokens: 10000, cachedInputTokens: 8000, outputTokens: 205, totalTokens: 10205 },
+      },
+    },
+  });
+  assert.equal(chipTps.children[0].textContent, '80.0');
+
+  // 3. Turn completes -> triggers lightweight requestTelemetry(false) immediately and official disk TTFT wins
+  const beforeFinish = hostCalls.length;
+  vial.update({ box: composer, usage: 22, streaming: false });
+  assert.ok(
+    hostCalls.slice(beforeFinish).some(c => c.type === 'requestTelemetry' && c.threadId === tid && c.force === false),
+    'finishing a turn must request fresh disk telemetry immediately'
+  );
+  vial.setTelemetry({
+    session: {
+      threadId: tid,
+      matchedExact: true,
+      contextWindow: 100000,
+      sampledAt: Date.now() + 2000,
+      lastUsage: { inputTokens: 10000, cachedInputTokens: 8000, outputTokens: 125, totalTokens: 10125 },
+      totalUsage: { inputTokens: 10000, cachedInputTokens: 8000, outputTokens: 125, totalTokens: 10125 },
+      cacheHitRate: 0.8,
+      avgCacheRate: 0.8,
+      latestTps: 50.0,
+      ttftSeconds: 1.42,
+    },
+  });
+  const popTextDisk = collectText(body).join(' ');
+  assert.match(popTextDisk, /1\.42/);
+
+  // 4. Host-prefixed background thread/compacted (local:<uuid>) evicts that thread from recentSessions
+  const otherTid = '019e3333-4444-7555-8666-777777777777';
+  selectedRow.dataset.appActionSidebarThreadId = otherTid;
+  vial.update({ box: composer, usage: 10, streaming: false });
+  emit({ type: 'mcp-notification', method: 'thread/compacted', params: { threadId: `local:${tid}` } });
+  selectedRow.dataset.appActionSidebarThreadId = tid;
+  vial.update({ box: composer, usage: 5, streaming: false });
+  assert.equal(bar.children[2].hidden, true, 'compacted thread must not resurrect pre-compaction cache from recentSessions');
+
+  vial.destroy();
+
+  // 5. Missing/pruned thread lookup throttles forced directory rescans within INDEX_TTL_MS
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-tel-miss-'));
+  try {
+    const sessDir = path.join(tmpHome, '.codex', 'sessions', '2026', '12', '18');
+    fs.mkdirSync(sessDir, { recursive: true });
+    const missingTid = '019e9999-8888-7777-8666-555555555555';
+    // Initial call scans once and caches miss
+    assert.equal(readCodexTelemetry({ homeDir: tmpHome, threadId: missingTid, force: false }).session, null);
+    // Drop a file for missingTid right away: without force=true, miss cache avoids hammering sessions/ readdir
+    fs.writeFileSync(
+      path.join(sessDir, `rollout-2026-12-18T00-00-00-${missingTid}.jsonl`),
+      JSON.stringify({ timestamp: '2026-12-18T00:00:01.000Z', type: 'event_msg', payload: { type: 'token_count', info: { model_context_window: 100000, last_token_usage: { input_tokens: 1000, cached_input_tokens: 500, output_tokens: 50, total_tokens: 1050 } } } }) + '\n',
+      'utf8'
+    );
+    assert.equal(readCodexTelemetry({ homeDir: tmpHome, threadId: missingTid, force: false }).session, null);
+    // Explicit force=true still discovers it immediately and clears the miss entry
+    const found = readCodexTelemetry({ homeDir: tmpHome, threadId: missingTid, force: true });
+    assert.equal(found.session?.matchedExact, true);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
 });

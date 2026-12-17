@@ -93,7 +93,7 @@ function mountLiquidGlass(pacer, deferring) {
     } catch { /* Keep frosted glass if SVG filters are unavailable. */ }
   }
   function apply(next) {
-    const on=config.enabled && !config.performanceMode && config.liquidGlass && config.glassStrength>0 && !reduced.matches;
+    const on=config.enabled && !perfActive() && config.liquidGlass && config.glassStrength>0 && !reduced.matches;
     setAttr(de,'data-codex-prism-glass',on?'1':null);
     if (!on || !next) return release();
     const power=config.glassStrength/100;

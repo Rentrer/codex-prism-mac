@@ -42,11 +42,21 @@ export const rigParts = [
   'optics/mascot/roster.js',
   'optics/rig.js',
 ];
+export const dockParts = [
+  'dock/controls.js',
+  'dock/appearance.js',
+  'dock/gallery.js',
+  'dock/motion.js',
+  'dock/bond.js',
+  'dock/mascot.js',
+  'dock/updates.js',
+  'dock-views.js',
+];
 const scripts = [
   'optics/spring.js', ...rippleParts, 'optics/conv-aura.js', 'optics/rim.js', 'optics/caret.js',
   'optics/bond.js', 'optics/winter.js', ...rigParts, 'optics/pet-world.js', 'optics/snow-scene.js', 'optics/vial-core.js',
   'optics/color.js', 'optics/glass.js', 'scenes.js', 'spectrum-loop.js', 'reading-frame.js', 'wallpaper-engine.js', 'smooth-caret.js', 'mascot-companion.js',
-  'battery-guard.js', 'scheduling.js', 'task-signals.js', 'task-feedback.js', 'context-vial.js', 'home-studio.js', 'composer-controls.js', 'conversation.js', 'native-theme.js', 'dock-views.js', 'prism-dock.js', 'runtime-entry.js',
+  'battery-guard.js', 'scheduling.js', 'task-signals.js', 'task-feedback.js', 'context-vial.js', 'home-studio.js', 'composer-controls.js', 'conversation.js', 'native-theme.js', ...dockParts, 'prism-dock.js', 'runtime-entry.js',
 ];
 const styles = ['theme-styles.css','composer-controls.css','context-vial.css','home-studio.css','task-feedback.css'];
 const dock = ['optics/dock-tokens.css', 'optics/dock-layout.css', 'dock.css'];

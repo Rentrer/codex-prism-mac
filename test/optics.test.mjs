@@ -11,7 +11,7 @@ import { SPECTRUM } from '../src/config/spectrum.mjs';
 import { activeMediaKey, selectWallpaperFile, transferWallpaper } from '../src/daemon/wallpaper-media.mjs';
 import { readCodexTelemetry, parseRolloutTail } from '../src/daemon/codex-telemetry.mjs';
 import { createHomeStatsReader, parseRolloutUsage } from '../src/daemon/codex-home-stats.mjs';
-import { rigParts, compileRuntimeBundle } from '../src/runtime/bundle-compiler.mjs';
+import { dockParts, rigParts, compileRuntimeBundle } from '../src/runtime/bundle-compiler.mjs';
 
 function runtimeParts(parts) {
   return parts.map(name => fs.readFileSync(new URL('../src/runtime/'+name, import.meta.url), 'utf8')).join('\n;\n');
@@ -1388,7 +1388,7 @@ test('scroll settle waits for two steady frames and reading clock ignores idle s
 
 test('18-entry interaction codex UI renders 4 pet cards, masks secret entry until discovered, and filters by pet', () => {
   const bondSrc = fs.readFileSync(new URL('../src/runtime/optics/bond.js', import.meta.url), 'utf8');
-  const viewsSrc = fs.readFileSync(new URL('../src/runtime/dock-views.js', import.meta.url), 'utf8');
+  const viewsSrc = runtimeParts(dockParts);
 
   const makeEl = (tag, cls, ...kids) => {
     const attrs = new Map();
@@ -1500,7 +1500,7 @@ test('mascot hop transition rules and compiled bundle include all four physics s
 test('scene changes only restore companions hidden by a preset, including after a reload', t => {
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'prism-preset-'));
   t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
-  const source=fs.readFileSync(new URL('../src/runtime/dock-views.js',import.meta.url),'utf8');
+  const source=runtimeParts(dockParts);
   const apply=id=>{
     const ctx=vm.createContext({config:readConfig(home),navigator:{platform:'MacIntel',userAgent:''}});
     vm.runInContext(source,ctx);
@@ -1527,7 +1527,7 @@ test('beta.5 dual-layer Prism/Aura bubbles, Live Optical Specimen, and Ultra/Foc
   assert.ok(css.includes('--cp-va-aura-fill'));
   assert.ok(css.includes('mask:linear-gradient(#000 0 0) content-box exclude'));
 
-  const viewsSrc = fs.readFileSync(new URL('../src/runtime/dock-views.js', import.meta.url), 'utf8');
+  const viewsSrc = runtimeParts(dockParts);
   const makeEl = (tag) => {
     const attrs = new Map();
     const node = {

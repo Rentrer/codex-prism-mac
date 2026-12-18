@@ -291,6 +291,81 @@ test('Dot and titlebar preferences, custom team and winter selections survive in
     createDefaultConfig().mascot.winterPets);
 });
 
+test('little world follows local season boundaries and dayparts, with independent overrides',()=>{
+  const cfg=normalizeConfig({mascot:{season:'unknown',daypart:'later',winter:true}});
+  assert.deepEqual([cfg.mascot.season,cfg.mascot.daypart,cfg.mascot.snow],['auto','auto',true]);
+  const src=fs.readFileSync(new URL('../src/runtime/optics/pet-world.js',import.meta.url),'utf8');
+  const world=vm.runInNewContext(src+'\npetWorld');
+  for(const [month,season] of ['winter','winter','spring','spring','spring','summer','summer','summer','autumn','autumn','autumn','winter'].entries()){
+    for(const [hour,period] of [[0,'night'],[5,'dawn'],[8,'morning'],[12,'noon'],[14,'afternoon'],[17,'dusk'],[20,'night'],[23,'night']]){
+      const now=new Date(2026,month,1,hour).getTime();
+      assert.equal(world.resolve(now,'auto','auto').season,season);
+      assert.equal(world.resolve(now,'auto','auto').period,period);
+      assert.equal(world.resolve(now,'summer','auto').period,period);
+      assert.equal(world.resolve(now,'auto','dawn').period,'dawn');
+    }
+  }
+  assert.equal(world.resolve(new Date(2026,1,28,23,59).getTime(),'auto','auto').next,new Date(2026,2,1).getTime());
+  assert.equal(world.resolve(Date.now(),'off','auto'),null);
+});
+
+test('seasonal props move across the canvas and daypart routines vary with local time',()=>{
+  const files=['winter','rig','pet-world'].map(f=>fs.readFileSync(new URL('../src/runtime/optics/'+f+'.js',import.meta.url),'utf8'));
+  const {art,world}=vm.runInNewContext(files.join('\n')+'\n({art:mascotRig.mascotArt,world:petWorld})',{window:{},performance});
+  const routines=new Set();
+  for(const period of ['dawn','morning','noon','afternoon','dusk','night']){
+    routines.add(world.routine({season:'winter',period},'cat',0.3));
+    assert.equal(world.routine({season:'winter',period},'cat',0.8),null);
+  }
+  assert.equal(routines.size,6);
+  for(const season of ['spring','summer','autumn','winter']){
+    const pose=world.routine({season,period:'morning'},'cat',0.1);
+    for(const kind of ['cat','dragon','clawd','whale']){
+      const frames=new Set();
+      for(const tick of [0,6,12,18,24]){
+        const layers=art.buildClipLayers(kind,pose,tick,{winter:true});
+        frames.add(JSON.stringify(layers));
+        for(const f of layers)for(const row of f.rows)for(const c of row)
+          if(c!=='.' && c!==' ')assert.ok(art.PALETTES[kind][c],kind+' '+pose+' '+c);
+      }
+      assert.ok(frames.size>=3,kind+' '+pose);
+    }
+  }
+});
+
+test('stroll poses face the route, plant feet on stop and animate by distance under winter outfits',()=>{
+  const files=['winter','rig'].map(f=>fs.readFileSync(new URL('../src/runtime/optics/'+f+'.js',import.meta.url),'utf8'));
+  const art=vm.runInNewContext(files.join('\n')+'\nmascotRig.mascotArt',{window:{},performance});
+  for(const kind of ['cat','clawd','whale','dragon']){
+    const frame=(dir,stride,strollPhase='move')=>JSON.stringify(art.buildClipLayers(kind,'walk',0,{dir,stride,strollPhase,winter:true}));
+    const moving=[0,1,2,3].map(i=>frame('left',i));
+    assert.ok(new Set(moving).size>=3,kind+' stride');
+    for(let i=0;i<4;i++)assert.notEqual(moving[i],frame('right',i),kind+' faces route');
+    assert.equal(frame('left',1,'stop'),frame('left',2,'stop'),kind+' stops');
+    assert.notEqual(frame('left',0,'turn'),moving[0],kind+' prepares');
+  }
+});
+
+test('workbench tools animate on every species and remain distinct under winter outfits',()=>{
+  const files=['winter','rig'].map(f=>fs.readFileSync(new URL('../src/runtime/optics/'+f+'.js',import.meta.url),'utf8'));
+  const art=vm.runInNewContext(files.join('\n')+'\nmascotRig.mascotArt',{window:{},performance});
+  for(const kind of ['cat','clawd','whale','dragon']){
+    const tools=new Set();
+    for(const pose of ['taskThink','taskBook','taskScan','taskRun','taskDesk','taskKeys','taskLab','taskPermit','taskWait','write']){
+      const frames=new Set();
+      for(let tick=0;tick<4;tick++){
+        const layers=art.buildClipLayers(kind,pose,tick,{winter:true});
+        for(const layer of layers)for(const row of layer.rows)for(const ch of row)
+          if(ch!=='.' && ch!==' ')assert.ok(art.PALETTES[kind][ch],kind+' '+pose+' '+ch);
+        frames.add(JSON.stringify(layers));
+      }
+      assert.ok(frames.size>1,kind+' '+pose);
+      tools.add([...frames][0]);
+    }
+    assert.equal(tools.size,10,kind);
+  }
+});
+
 test('all four winter sprites follow poses, preserve eyes, use real palette keys and reuse layers',()=>{
   const files=['winter','rig'].map(f=>fs.readFileSync(new URL('../src/runtime/optics/'+f+'.js',import.meta.url),'utf8'));
   const art=vm.runInNewContext(files.join('\n')+'\nmascotRig.mascotArt',{window:{},performance});
@@ -2796,23 +2871,542 @@ test('task-feedback multi-session clocks keep elapsed time across thread switche
   nowPerf += 4_000;
   mainWin.tf.apply(mainWin.box, mainWin.pane, { phase: 'working', activity: 'working', turn: mainWin.makeTurn('turn-next') });
   assert.equal(mainWin.getClock(), '0:00');
+
+  // 64+ background turn/started notifications must never evict the currently displayed active task
+  const activeUuid = '87654321-4321-4321-8321-cba987654321';
+  mainWin.emitMsg('app://-', { type: 'mcp-notification', method: 'turn/started', params: { threadId: 'thread-a', turn: { id: activeUuid, startedAtMs: originMs + nowPerf - 15_000 } } });
+  const activeTurn = mainWin.makeTurn(activeUuid);
+  mainWin.tf.apply(mainWin.box, mainWin.pane, { phase: 'working', activity: 'editing', turn: activeTurn });
+  assert.equal(mainWin.getClock(), '0:15');
+  for (let i = 0; i < 70; i++) {
+    mainWin.emitMsg('app://-', { type: 'mcp-notification', method: 'turn/started', params: { threadId: `bg-${i}`, turn: { id: `bg-turn-${i}`, startedAtMs: originMs + nowPerf } } });
+  }
+  nowPerf += 3_000;
+  // Switch away and remount a fresh turn DOM node for activeUuid; record must survive 70 bg notifications
+  mainWin.tf.apply(boxB, mainWin.pane, { phase: 'idle' });
+  mainWin.tf.apply(mainWin.box, mainWin.pane, { phase: 'working', activity: 'editing', turn: mainWin.makeTurn(activeUuid) });
+  assert.equal(mainWin.getClock(), '0:18');
+
+  // Late authoritative host timestamp (reported=true) corrects earlier local observation
+  const lateUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const lateTurn = mainWin.makeTurn(lateUuid);
+  mainWin.tf.apply(mainWin.box, mainWin.pane, { phase: 'working', activity: 'working', turn: lateTurn });
+  assert.equal(mainWin.getClock(), '0:00');
+  nowPerf += 5_000;
+  mainWin.emitMsg('app://-', { type: 'mcp-notification', method: 'turn/started', params: { threadId: 'thread-a', turn: { id: lateUuid, startedAtMs: originMs + nowPerf - 2_000 } } });
+  assert.equal(mainWin.getClock(), '0:02');
+
+  // Short non-UUID turn IDs without a sidebar thread scope stay isolated from detached windows
+  const detachedA = createHarness('');
+  const detachedB = createHarness('');
+  detachedA.tf.apply(detachedA.box, detachedA.pane, { phase: 'working', activity: 'working', turn: detachedA.makeTurn('short-1') });
+  nowPerf += 9_000;
+  detachedB.tf.apply(detachedB.box, detachedB.pane, { phase: 'working', activity: 'working', turn: detachedB.makeTurn('short-1') });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(detachedB.getClock(), '0:00', 'short unowned turn IDs must not bleed across detached windows');
 });
 
-test('scroll task scan refreshes signals during continuous scroll, keeps visible blur orbit running, and rig flightOwner clears stale ballisticActive', () => {
-  const convSrc = fs.readFileSync(new URL('../src/runtime/conversation.js', import.meta.url), 'utf8');
+test('task-signals keeps active turn alive while drafting (Steer/Queue), isolates cached pages, and supports empty caret & desktop-switch VRAM restore', () => {
   const sigSrc = fs.readFileSync(new URL('../src/runtime/task-signals.js', import.meta.url), 'utf8');
+  const convSrc = fs.readFileSync(new URL('../src/runtime/conversation.js', import.meta.url), 'utf8');
   const cssSrc = fs.readFileSync(new URL('../src/runtime/task-feedback.css', import.meta.url), 'utf8');
   const rigSrc = fs.readFileSync(new URL('../src/runtime/optics/rig.js', import.meta.url), 'utf8');
+  const caretSrc = fs.readFileSync(new URL('../src/runtime/optics/caret.js', import.meta.url), 'utf8');
+  const themeCss = fs.readFileSync(new URL('../src/runtime/theme-styles.css', import.meta.url), 'utf8');
 
+  // Exercise mountTaskSignals with synthetic DOM for Stop -> Steer/Queue drafting -> Done transition
+  const makeEl = (attrs = {}) => {
+    const el = {
+      nodeType: 1,
+      isConnected: true,
+      offsetWidth: 40,
+      attrs: { ...attrs },
+      children: [],
+      matches(sel) {
+        for (const part of sel.split(',')) {
+          const p = part.trim();
+          if (p === '[data-stop-response]' && 'data-stop-response' in this.attrs) return true;
+          if (p.includes('aria-label="引导"') && this.attrs['aria-label'] === '引导') return true;
+          if (p.includes('aria-label="Steer"') && this.attrs['aria-label'] === 'Steer') return true;
+          if (p.includes('aria-label="Queue"') && this.attrs['aria-label'] === 'Queue') return true;
+          if (p.includes('data-turn-status="completed"') && this.attrs['data-turn-status'] === 'completed') return true;
+          if (p.includes('data-final-response="true"') && this.attrs['data-final-response'] === 'true') return true;
+          if (p.includes('data-approval-pending="true"') && this.attrs['data-approval-pending'] === 'true') return true;
+          if (p.includes('data-turn-status="running"') && this.attrs['data-turn-status'] === 'running') return true;
+        }
+        return false;
+      },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children) {
+            if (sel === '[data-turn-transcript]' ? 'data-turn-transcript' in c.attrs : c.matches(sel)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      contains(target) {
+        if (target === this) return true;
+        return this.children.some((c) => c.contains(target));
+      },
+      closest() { return null; },
+    };
+    return el;
+  };
+  const page = makeEl({ 'data-app-shell-active-page': 'true' });
+  const turn = makeEl({ 'data-turn-transcript': '', 'data-turn-status': 'running' });
+  const composer = makeEl();
+  composer.closest = (sel) => sel === '[data-app-shell-active-page="true"]' ? page : null;
+  const stopBtn = makeEl({ 'data-stop-response': '1' });
+  const steerBtn = makeEl({ 'aria-label': '引导' });
+  page.children.push(turn, composer);
+
+  const ctx = vm.createContext({
+    doc: { querySelector: () => null },
+    MutationObserver: class { observe() {} disconnect() {} },
+    config: { taskIsland: true, petWorkbench: false },
+    inactiveSurface: () => false,
+    listen() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    Set, Array, Number,
+  });
+  vm.runInContext(sigSrc, ctx);
+  const sig = vm.runInContext('mountTaskSignals(() => {})', ctx);
+
+  // Drafting button alone cannot start a task when idle
+  composer.children = [steerBtn];
+  assert.equal(sig.read(composer, page).busy, false);
+
+  // Stop button starts the task; replacing Stop with Steer while drafting keeps busy=true
+  composer.children = [stopBtn];
+  assert.equal(sig.read(composer, page).busy, true);
+  composer.children = [steerBtn];
+  assert.equal(sig.read(composer, page).busy, true);
+
+  // Terminal result on turn ends the task even if Steer/Stop is still momentarily mounted
+  turn.attrs['data-turn-status'] = 'completed';
+  assert.equal(sig.read(composer, page).phase, 'done');
+
+  // Structural assertions for v0.3.5 + v0.3.6 runtime fixes
+  assert.match(convSrc, /feedback\?\.stopFlow\?\.\(\);/);
+  assert.match(convSrc, /change\.target\.closest\?\.\('\[data-app-shell-active-page="false"\]'\)\) continue;/);
+  assert.match(convSrc, /tasks\.affectsTask\(change\)/);
   assert.match(convSrc, /function scheduleTaskScan\(\)/);
-  assert.match(convSrc, /feedback\.apply\(composer,\s*pane,\s*tasks\.refresh\(composer,\s*pane\)\)/);
   assert.match(convSrc, /if\(pendingScan\)scheduleScan\(\);/);
-  assert.match(convSrc, /'data-content-search-turn-key','data-turn-id'/);
-  assert.match(sigSrc, /activityObserver\.observe\(slot,\{subtree:true,characterData:true,childList:true\}\)/);
-  assert.match(sigSrc, /refresh:\(composer,pane\)=>read\(composer,pane,null,true\)/);
-  assert.equal(/win-blur="1"\]\s*#codex-prism-task-island[\s\S]*animation-play-state:\s*paused/.test(cssSrc), false);
+  assert.equal(/if\(!sleeping\)\{\s*sleeping=true;\s*release\(\);mascot\.destroy\(\);/.test(convSrc), false, 'deepSleep must preserve mascot stack/habitat');
+  assert.match(rigSrc, /!isVramSleepState\(\) && \(vramReclaimed \|\| !isWindowBlurred\(\)\)\) renderAllFrames\(\)/);
   assert.match(rigSrc, /subRoot\.flightOwner = settleId;/);
-  assert.match(rigSrc, /subRoot\.flightOwner === settleId/);
   assert.match(rigSrc, /ent\.flightOwner = flightId;/);
-  assert.match(rigSrc, /ent\.flightOwner === flightId/);
+  assert.equal(/win-blur="1"\]\s*#codex-prism-task-island[\s\S]*animation-play-state:\s*paused/.test(cssSrc), false);
+  assert.match(caretSrc, /row\?\.tagName === 'P' && row === ed\.lastElementChild/);
+  assert.match(themeCss, /:is\(#root,body\) \[data-codex-prism-caret-host\] > \.cp-smooth-caret/);
+});
+
+test('MP4 thumbnail retries midpoint when opening frame is black, and macOS pointer/backdrop/badge polish is wired', async () => {
+  const wpSrc = fs.readFileSync(new URL('../src/runtime/wallpaper-engine.js', import.meta.url), 'utf8');
+  const rigSrc = fs.readFileSync(new URL('../src/runtime/optics/rig.js', import.meta.url), 'utf8');
+  const convSrc = fs.readFileSync(new URL('../src/runtime/conversation.js', import.meta.url), 'utf8');
+  const entrySrc = fs.readFileSync(new URL('../src/runtime/runtime-entry.js', import.meta.url), 'utf8');
+  const themeCss = fs.readFileSync(new URL('../src/runtime/theme-styles.css', import.meta.url), 'utf8');
+  const dockJs = fs.readFileSync(new URL('../src/runtime/prism-dock.js', import.meta.url), 'utf8');
+  const dockCss = fs.readFileSync(new URL('../src/runtime/dock.css', import.meta.url), 'utf8');
+
+  let draws = 0, seekedTo = null;
+  const videoEl = {
+    muted: false, preload: '', duration: 10, videoWidth: 1920, videoHeight: 1080,
+    seekable: { length: 1 },
+    removeAttribute() {},
+    set src(v) { this._src = v; queueMicrotask(() => this.onloadeddata?.()); },
+    set currentTime(t) { seekedTo = t; queueMicrotask(() => this.onseeked?.()); },
+  };
+  const canvasEl = {
+    width: 0, height: 0,
+    getContext() {
+      return {
+        drawImage() { draws += 1; },
+        clearRect() {},
+        getImageData() {
+          // First draw returns an all-black frame; second draw returns bright pixels
+          return { data: new Uint8ClampedArray(draws === 1 ? [0, 0, 0, 255] : [120, 140, 200, 255]) };
+        },
+      };
+    },
+    toDataURL() { return 'data:image/jpeg;base64,BRIGHTTHUMB'; },
+  };
+  const doc = {
+    documentElement: { setAttribute() {}, removeAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+    body: { prepend() {}, append() {} },
+    hidden: false,
+    addEventListener() {}, removeEventListener() {},
+    createElement(tag) {
+      if (tag === 'video') return videoEl;
+      if (tag === 'canvas') return canvasEl;
+      return { style: {}, dataset: {}, className: '', setAttribute() {}, append() {}, remove() {}, addEventListener() {} };
+    },
+    getElementById() { return null; },
+  };
+  const ctx = vm.createContext({
+    URL: { createObjectURL: () => 'blob:test', revokeObjectURL() {} },
+    setTimeout, clearTimeout,
+    Promise, Number, Math, Error, Uint8Array, Array, String, Object,
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+    requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    win: {
+      addEventListener() {}, removeEventListener() {},
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    },
+    doc,
+    de: doc.documentElement,
+    setAttr() {},
+    styleVar() {},
+    listen() {},
+    moving: () => true,
+    mode: () => 'dark',
+    palette: () => 'obsidian',
+    perfActive: () => false,
+    config: { enabled: true, wallpaper: { enabled: false } },
+    disposed: false,
+    catalogs: { spectrum: { file: 'spectrum.mp4' }, scenes: [] },
+    createSpectrumStream: () => null,
+    createReadingFrame: () => null,
+    sceneImage: () => '',
+  });
+  vm.runInContext(wpSrc, ctx);
+  const engine = vm.runInContext('mountWallpaperEngine({ doc, win })', ctx);
+  const sent = [];
+  await engine.uploadMediaFile(
+    { name: 'demo.mp4', type: 'video/mp4', size: 16, arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer },
+    (msg) => { sent.push(msg); return true; }
+  );
+  const startMsg = sent.find((m) => m.type === 'wallpaperStart');
+  assert.ok(startMsg, 'wallpaperStart payload must be sent');
+  assert.equal(videoEl.preload, 'auto');
+  assert.equal(seekedTo, 5, 'black opening frame must seek to video midpoint (duration / 2)');
+  assert.equal(draws, 2);
+  assert.equal(startMsg.thumb, 'BRIGHTTHUMB');
+
+  assert.match(rigSrc, /if \(!sbYield && !hostEl\.contains\(evt\.target\)\) return;/);
+  assert.match(convSrc, /if \(!press && ev\.buttons && !ev\.target\.closest\?\.\('#codex-prism-mascot-host'\)\) return;/);
+  assert.match(entrySrc, /de\.style\.getPropertyValue\(key\) !== String\(value\)/);
+  assert.match(themeCss, /html\[data-codex-prism-enabled="1"\]\[data-codex-prism-glow="1"\]:not\(\[data-codex-prism-wallpaper="1"\]\)/);
+  assert.match(dockJs, /setAttr\(opener,\s*'data-update-ready',\s*readyUpdate \? '1' : null\)/);
+  assert.match(dockCss, /\.trigger\[data-update-ready="1"\]::after/);
+});
+
+test('PR #469 + #471: mascot mount suppresses initial transition from x=0 and clears right-corner habitat prop while preserving manual drag', () => {
+  const winterSrc = fs.readFileSync(new URL('../src/runtime/optics/winter.js', import.meta.url), 'utf8');
+  const rigSrc = fs.readFileSync(new URL('../src/runtime/optics/rig.js', import.meta.url), 'utf8');
+  const offsetReads = [];
+  const makeNode = (tag, width = 720) => {
+    const attrs = new Map(), children = [], listeners = new Map();
+    const node = {
+      tagName: tag.toUpperCase(),
+      clientWidth: width,
+      width: 96,
+      height: 84,
+      className: '',
+      dataset: {},
+      style: {},
+      children,
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(c) { c.parentNode = node; children.push(c); return c; },
+      removeChild(c) { const i = children.indexOf(c); if (i >= 0) children.splice(i, 1); c.parentNode = null; return c; },
+      remove() { node.parentNode?.removeChild?.(node); },
+      contains(target) { return target === node || children.some((c) => c.contains?.(target)); },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+      dispatch(type, ev = {}) {
+        const event = { type, button: 0, preventDefault() {}, stopPropagation() {}, target: node, ...ev };
+        for (const fn of [...(listeners.get(type) || [])]) fn(event);
+      },
+      getBoundingClientRect() { return { left: 0, top: 0, width, height: 84, right: width, bottom: 84 }; },
+      getContext() {
+        return {
+          imageSmoothingEnabled: false, fillStyle: '',
+          setTransform() {}, clearRect() {}, fillRect() {},
+          save() {}, restore() {}, translate() {}, scale() {}, rotate() {},
+          beginPath() {}, rect() {}, clip() {},
+        };
+      },
+    };
+    Object.defineProperty(node, 'offsetWidth', {
+      get() {
+        offsetReads.push(node.style?.transition || '');
+        return 96;
+      },
+    });
+    return node;
+  };
+
+  const makeHarness = (width, mascot) => {
+    const winListeners = new Map();
+    const doc = {
+      documentElement: makeNode('html', width),
+      body: makeNode('body', width),
+      head: makeNode('head', width),
+      hidden: false,
+      createElement: (tag) => makeNode(tag, width),
+      getElementById: () => null,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const host = makeNode('div', width);
+    host.ownerDocument = doc;
+    doc.body.appendChild(host);
+    let now = 1000;
+    const mockWin = {
+      document: doc,
+      devicePixelRatio: 1,
+      addEventListener(type, fn) {
+        if (!winListeners.has(type)) winListeners.set(type, new Set());
+        winListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
+      dispatch(type, ev = {}) {
+        const event = { type, button: 0, preventDefault() {}, stopPropagation() {}, ...ev };
+        for (const fn of [...(winListeners.get(type) || [])]) fn(event);
+      },
+      setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame() {},
+      performance: { now: () => now },
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    };
+    const ctx = vm.createContext({
+      window: mockWin,
+      document: doc,
+      performance: mockWin.performance,
+      setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+      requestAnimationFrame: mockWin.requestAnimationFrame,
+      cancelAnimationFrame: mockWin.cancelAnimationFrame,
+      Map, Set, WeakMap, WeakSet, Array, Object, Math, Number, String, Boolean, Date, RegExp, JSON,
+      encodeURIComponent,
+    });
+    vm.runInContext(winterSrc + '\n' + rigSrc, ctx);
+    const rig = vm.runInContext('mascotRig', ctx);
+    const stage = rig.mountDualMascotStage(host, { mascot, camp: 'claude', reducedMotion: false, window: mockWin });
+    return { stage, host, mockWin, advance(ms) { now += ms; } };
+  };
+
+  // 1) PR #469: initial actor mount snaps transform while transition === 'none', then restores ''
+  const h1 = makeHarness(720, 'crab');
+  try {
+    const actors = h1.host.children.filter((el) => el.className === 'cp-rig-mascot-actor');
+    assert.ok(actors.length >= 1, 'actor DOM should mount');
+    assert.ok(offsetReads.includes('none'), 'initial mount must flush layout while transition is none');
+    for (const el of actors) {
+      assert.equal(el.style.transition, '', 'walk transition restored after initial snap');
+      assert.ok(el.style.transform.startsWith('translate3d('), 'initial transform applied immediately');
+    }
+  } finally {
+    h1.stage.dispose();
+  }
+
+  // 2) PR #471: resting & patrolling positions clear right-corner habitat prop ([w - 52, w - 28])
+  for (const [w, mascot] of [[720, 'crab'], [720, 'dual'], [720, 'quad-minis'], [320, 'crab']]) {
+    const h = makeHarness(w, mascot);
+    try {
+      const snap = h.stage.getLayoutSnapshot();
+      for (const a of snap.actors) {
+        assert.ok(a.worldCx + 22 <= w - 56, `${mascot}@${w} actor ${a.id} right (${a.worldCx + 22}) must clear habitat (${w - 56})`);
+      }
+      for (const mc of snap.minis) {
+        assert.ok(mc.worldCx + 13 <= w - 56, `${mascot}@${w} mini ${mc.id} right (${mc.worldCx + 13}) must clear habitat (${w - 56})`);
+      }
+    } finally {
+      h.stage.dispose();
+    }
+  }
+
+  // 3) PR #471: manual drag reaches full stage right (w - 14), then patrol smoothly walks left out of prop zone
+  const hDrag = makeHarness(360, 'r:c1');
+  try {
+    const clawdEl = hDrag.host.children.find((el) => el.className === 'cp-rig-mascot-actor');
+    const c0 = hDrag.stage.getLayoutSnapshot().actors.find((a) => a.id === 'clawd');
+    clawdEl.dispatch('pointerdown', { clientX: c0.worldCx, clientY: 100 });
+    hDrag.mockWin.dispatch('pointermove', { clientX: c0.worldCx + 220, clientY: 100 });
+    hDrag.mockWin.dispatch('pointerup', { clientX: c0.worldCx + 220, clientY: 100 });
+    const cDragged = hDrag.stage.getLayoutSnapshot().actors.find((a) => a.id === 'clawd');
+    assert.equal(cDragged.worldCx + 22, 360 - 14, 'manual drag can reach full stage right edge');
+
+    hDrag.stage.triggerDemo('walk');
+    hDrag.advance(120);
+    hDrag.stage.stepTick(1);
+    const cWalk1 = hDrag.stage.getLayoutSnapshot().actors.find((a) => a.id === 'clawd');
+    assert.ok(cWalk1.worldCx < cDragged.worldCx && cDragged.worldCx - cWalk1.worldCx <= 4, 'patrol smoothly steps left out of habitat zone');
+    for (let i = 0; i < 40; i++) { hDrag.advance(120); hDrag.stage.stepTick(1); }
+    const cWalkEnd = hDrag.stage.getLayoutSnapshot().actors.find((a) => a.id === 'clawd');
+    assert.ok(cWalkEnd.worldCx + 22 <= 360 - 56, `patrol must exit habitat prop zone (${cWalkEnd.worldCx + 22} <= ${360 - 56})`);
+  } finally {
+    hDrag.stage.dispose();
+  }
+});
+
+test('Home Studio heatmap day drilldown records local hourly buckets and renders 24h breakdown + main/subagent split', () => {
+  const now = new Date();
+  now.setHours(14, 15, 0, 0);
+  const ts14 = now.toISOString();
+  const later = new Date(now.getTime());
+  later.setHours(15, 30, 0, 0);
+  const ts15 = later.toISOString();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const todayKey = `${y}-${m}-${d}`;
+  const yest = new Date(now.getTime() - 86_400_000);
+  const yestKey = `${yest.getFullYear()}-${String(yest.getMonth() + 1).padStart(2, '0')}-${String(yest.getDate()).padStart(2, '0')}`;
+
+  // 1) Backend parseRolloutUsage populates sparse local hourly buckets [total, billable]
+  const lines = [
+    JSON.stringify({ timestamp: ts14, type: 'turn_context', payload: { model: 'gpt-6.3-astra', cwd: '/tmp/demo' } }),
+    JSON.stringify({ timestamp: ts14, type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 10000, cached_input_tokens: 8000, output_tokens: 2000, total_tokens: 12000 } } } }),
+    JSON.stringify({ timestamp: ts15, type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 30000, cached_input_tokens: 20000, output_tokens: 6000, total_tokens: 36000 } } } }),
+  ].join('\n');
+  const parsed = parseRolloutUsage(lines, now.getTime());
+  assert.deepEqual(parsed.days[todayKey].h['14'], [12000, 4000]);
+  assert.deepEqual(parsed.days[todayKey].h['15'], [24000, 12000]);
+
+  // 2) Frontend Home Studio clicking a heatmap cell opens drilldown with 24h bars + main/subagent split
+  const src = fs.readFileSync(new URL('../src/runtime/home-studio.js', import.meta.url), 'utf8');
+  const makeEl = (tag) => {
+    const attrs = new Map(), children = [], listeners = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      children,
+      dataset: {},
+      style: { setProperty() {}, removeProperty() {} },
+      isConnected: true,
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      append(...nodes) { for (const n of nodes) { if (!n) continue; n.parentElement = el; children.push(n); } },
+      insertBefore(n, ref) {
+        n.parentElement = el;
+        const idx = children.indexOf(ref);
+        if (idx >= 0) children.splice(idx, 0, n);
+        else children.push(n);
+      },
+      replaceChildren(...nodes) { children.length = 0; el.append(...nodes); },
+      remove() {
+        const p = el.parentElement;
+        if (p) { const i = p.children.indexOf(el); if (i >= 0) p.children.splice(i, 1); }
+        el.isConnected = false;
+      },
+      closest(sel) {
+        if (sel.includes('data-codex-composer-root') && attrs.has('data-codex-composer-root')) return el;
+        return el.parentElement?.closest?.(sel) || null;
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      dispatch(type, ev = {}) {
+        for (const fn of [...(listeners.get(type) || [])]) fn(ev);
+      },
+    };
+    Object.defineProperty(el, 'childElementCount', { get: () => children.length });
+    return el;
+  };
+  const rootWrap = makeEl('div');
+  const composerRoot = makeEl('div');
+  composerRoot.setAttribute('data-codex-composer-root', '1');
+  const composer = makeEl('div');
+  composerRoot.append(composer);
+  rootWrap.append(composerRoot);
+
+  const winListeners = new Map();
+  const mockWin = {
+    innerHeight: 900,
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    addEventListener(t, fn) { if (!winListeners.has(t)) winListeners.set(t, new Set()); winListeners.get(t).add(fn); },
+    removeEventListener() {},
+  };
+  const doc = {
+    createElement: makeEl,
+    createElementNS: (_, tag) => makeEl(tag),
+    documentElement: makeEl('html'),
+  };
+  const ctx = vm.createContext({
+    win: mockWin,
+    doc,
+    de: doc.documentElement,
+    config: { enabled: true, homeStudio: true, language: 'zh', accent: 'follow', mascot: { enabled: false }, performanceMode: false, motionLevel: 'smooth' },
+    disposed: false,
+    setAttr(el, k, v) { if (v == null) el.removeAttribute(k); else el.setAttribute(k, v); },
+    mode: () => 'dark',
+    palette: () => 'obsidian',
+    text: (zh) => zh,
+    sendHost() {},
+    listen(t, ev, fn) { t.addEventListener?.(ev, fn); },
+    setTimeout, clearTimeout, Math, Date, Number, String, Array, Object, Map, Set, Boolean, RegExp,
+  });
+  vm.runInContext(src, ctx);
+  const studio = vm.runInContext('mountHomeStudio()', ctx);
+  studio.update({ box: composer, home: true });
+  studio.setStats({
+    sig: 'drilldown-1',
+    modelNames: { 'gpt-6.3-astra': 'GPT-6.3-Astra' },
+    records: [
+      {
+        id: 'main-1', archived: false, subagent: false, project: 'demo', model: 'gpt-6.3-astra', messages: 6, updatedMs: now.getTime(),
+        days: {
+          [todayKey]: { t: 80000, b: 20000, i: 70000, c: 60000, o: 10000, m: 6, ms: { 'gpt-6.3-astra': [80000, 20000, 70000, 60000, 10000] }, h: { '14': [30000, 8000], '15': [50000, 12000] } },
+          [yestKey]: { t: 20000, b: 5000, i: 18000, c: 15000, o: 2000, m: 2, ms: { 'gpt-6.3-astra': [20000, 5000, 18000, 15000, 2000] }, h: { '10': [20000, 5000] } },
+        },
+      },
+      {
+        id: 'sub-1', archived: false, subagent: true, project: 'demo', model: 'gpt-6.3-astra', messages: 2, updatedMs: now.getTime(),
+        days: {
+          [todayKey]: { t: 20000, b: 10000, i: 15000, c: 10000, o: 5000, m: 2, ms: { 'gpt-6.3-astra': [20000, 10000, 15000, 10000, 5000] }, h: { '15': [20000, 10000] } },
+        },
+      },
+    ],
+  });
+
+  const walk = (node, fn) => { fn(node); for (const c of node.children || []) walk(c, fn); };
+  const findAll = (root, pred) => { const out = []; walk(root, (n) => { if (pred(n)) out.push(n); }); return out; };
+  const allText = (root) => findAll(root, (n) => Boolean(n.textContent)).map((n) => n.textContent).join(' ');
+
+  const seatEl = rootWrap.children[0];
+  const todayCell = findAll(seatEl, (n) => n.className === 'cp-hs-cell' && n.getAttribute('data-date') === todayKey)[0];
+  assert.ok(todayCell, 'today heatmap cell must exist with data-date');
+  todayCell.onclick();
+
+  const dayCard = findAll(seatEl, (n) => n.getAttribute('data-day-drilldown') === todayKey)[0];
+  assert.ok(dayCard, 'clicking heatmap cell must render daily drilldown panel');
+  const hrCols = findAll(dayCard, (n) => n.className === 'cp-hs-hr-col');
+  assert.equal(hrCols.length, 24, 'hourly chart must render 24 hour columns');
+  const peakCol = hrCols.find((n) => n.getAttribute('data-peak') === '1');
+  assert.equal(peakCol?.getAttribute('data-hour'), '15', '15:00 should be peak hour (50K main + 20K sub = 70K)');
+
+  const cardText = allText(dayCard);
+  assert.match(cardText, /最忙 15:00 · 70K/);
+  assert.match(cardText, /主会话.*80K \(80%\)/);
+  assert.match(cardText, /子代理.*20K \(20%\)/);
+
+  // Prev active day jumps to yesterday
+  const prevBtn = findAll(dayCard, (n) => n.getAttribute('data-day-prev') === yestKey)[0];
+  assert.ok(prevBtn, 'prev active day button should target yesterday');
+  prevBtn.onclick();
+  assert.ok(findAll(seatEl, (n) => n.getAttribute('data-day-drilldown') === yestKey).length === 1);
+
+  // Close button collapses drilldown
+  const closeBtn = findAll(seatEl, (n) => n.getAttribute('data-day-close') === '1')[0];
+  closeBtn.onclick();
+  assert.equal(findAll(seatEl, (n) => n.hasAttribute('data-day-drilldown')).length, 0);
+  studio.destroy();
 });

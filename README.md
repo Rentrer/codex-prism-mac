@@ -91,6 +91,14 @@ Open **⌥⇧P → Look → Home layout**. **Studio** shows the dashboard. **Cen
 
 Click the context percentage beside the composer. The current thread’s reported capacity takes priority over model estimates. The card shows configured capacity and the automatic compaction threshold separately. A tick marks an explicit threshold within the usable window. After compaction the percentage reads “—” until fresh usage arrives, then the water level settles at the new reading. Prism never triggers compaction automatically.
 
+In **Look → Context warning**, choose Off, 75%, 80% (default), 85% or 90%. Warnings use the smaller of the usable window and the known auto-compact limit. With a 100,000-token window and an 80,000-token limit, the default warning appears at 64,000 tokens while the vial reads 64%.
+
+The card labels first-token latency as reported by Codex or estimated from output events. Speed and latency trends appear once each metric has two readings, covering up to eight completed turns with speed data. Hover for values. **Copy** includes numeric usage and performance details without paths, conversation IDs or message content.
+
+Studio filters usage by main sessions or subagents and offers 182-day and 365-day heatmaps. It reads logs incrementally in chunks and rebuilds summaries after truncation or cache corruption. Usage derived solely from database totals is marked as estimated by last update date.
+
+Under **Motion → Performance preset**, choose Light, Balanced or Full. **Restore previous** restores the motion and power settings from before the first switch. **Glow by reasoning effort** is off by default. When enabled, it colors the starting sweep by effort and keeps the completion sweep green.
+
 A background worker checks system, user and trusted project TOML settings and the selected profile on subsequent polls. Only the two numeric limits reach the UI. Matching host configuration responses take priority. Managed settings and launch overrides can differ from local files. Prism follows the SQLite rollout index on continuation. If the tail has no usage, recovery checks up to 32 MiB across eight sessions and respects the exclusive fork position.
 
 ## Runtime
@@ -107,6 +115,7 @@ A background worker checks system, user and trusted project TOML settings and th
 
 - Enable **Look → Wallpaper colors** and choose a wallpaper in **Gallery**. The caret, composer rim, message bubbles and dock use its colors. Manual accents take priority. Turning sampling back on selects Theme. The theme supplies the accent when the wallpaper is off.
 - **Look → Liquid glass** adjusts optical refraction along the composer edge. Pointer highlights respect reduced motion. Reduced transparency disables the glass layer.
+- **Pets → Little world** adds a pixel cottage above the composer. It follows northern seasons and local time, changing at 05:00, 08:00, 12:00, 14:00, 17:00 and 20:00. Pin either setting or turn the scene off. Seasonal idle actions include catching petals, chasing bubbles, catching leaves and playing with snowflakes. Outfits, snowfall and desk ornaments remain independent.
 - **Pets → Task reactions** previews typing, cheering and a worried pose without sending a message. Smooth and Ultra react to the current turn. Only confirmed final responses trigger a celebration. Stopping gets a nod, recognized errors get a worried pose and unknown outcomes return to idle.
 - The smooth caret follows the editor font size. A 14px font uses a roughly 14px by 1.5px caret even beside attachments or tall placeholders.
 
@@ -120,15 +129,15 @@ Color sampling uses a local 40 × 28 thumbnail or one decoded video frame. The r
 
 ## Task feedback and rendering
 
-Open **`⌥ + ⇧ + P` → Motion**. Each of the seven switches below starts on and saves independently. The Coding, Tests and Approval buttons preview the effects locally without running a command, sending a message or approving a request.
+Open **`⌥ + ⇧ + P` → Motion**. Each of the seven switches below starts on and saves independently. The nine task feedback buttons preview the effects locally without running a command, sending a message or approving a request.
 
 | Task feedback | Behavior |
 | --- | --- |
 | Task glow | A single sweep traces the composer on start. A confirmed final response brings a return sweep. Stopping or encountering an error skips it. |
 | Task island | A compact status above the conversation shows activity and elapsed time from first observation. File counts and test results appear only when the current UI explicitly reports them. It dismisses automatically. |
-| Pet workbench | The active companion gets a pixel terminal, safety goggles for tests and a sign for pending approval. Enable a pet first. Task reactions remain a separate choice. |
+| Pet workbench | The leader reacts to thinking, searching, reading, editing, running commands, testing, approval and reply generation. Teammates help with research and notes. Enable a pet first. Task reactions remain a separate choice. |
 
-Prism uses current-turn status markers, short activity labels and accessibility labels. Missing details fall back to a general working state. Choose Smooth or Ultra for animation. Reduced motion keeps status feedback static.
+Prism uses current-turn status markers, short activity and accessibility labels, and host turn-start and usage events. Missing details fall back to a general working state. Choose Smooth or Ultra for animation. Reduced motion keeps status feedback static.
 
 | Rendering | Behavior |
 | --- | --- |
@@ -176,7 +185,20 @@ Download or clone the repository, then double-click **[`Codex-Prism-Manager.comm
 
 > The `.command` launcher automatically locates Node.js across `PATH`, Homebrew (Apple Silicon & Intel), Volta, nvm, fnm, asdf, and mise.
 
-### Option B — Terminal CLI
+### Option B — One-Copy Prompt for AI Agents (Codex / Claude Code / Cursor)
+
+Paste the following prompt into any local coding agent on your Mac to install and verify automatically:
+
+```text
+Please install and verify https://github.com/Rentrer/codex-prism-mac on my macOS machine:
+1. Check my local Node.js version (requires >= 22); if missing, explain how to install it first.
+2. Clone the repository into a permanent local directory (never /tmp) and run:
+   node bin/codex-prism.mjs install --launch --restart
+3. Run `npm run doctor` and `npm run status` and report the verification summary.
+4. Keep the official Codex/ChatGPT app bundle and app.asar completely untouched.
+```
+
+### Option C — Terminal CLI
 
 ```bash
 git clone https://github.com/Rentrer/codex-prism-mac.git

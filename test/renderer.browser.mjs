@@ -46,12 +46,13 @@ const html = `<!doctype html><html data-theme="dark" lang="zh-CN"><style>
     </div></div></div>
   </div></main></div></div></html>`;
 
-async function fixture(t, settings={}) {
+async function fixture(t, settings={}, fixedRandom) {
   const page = await browser.newPage({viewport:{width:1920,height:1032}});
   const errors = [];
   page.on('pageerror', err => errors.push(err.message));
   t.after(async () => { await page.close(); assert.deepEqual(errors,[]); });
   await page.setContent(html);
+  if(fixedRandom!==undefined)await page.evaluate(n=>{ Math.random=()=>n; },fixedRandom);
   const { script } = compileRuntimeBundle({ motionLevel:'ultra', mascot:{enabled:false}, ...settings });
   await page.evaluate(source => {
     window.__codexPrismHostCall = () => {};
@@ -898,11 +899,174 @@ async function taskStart(page) {
     button.setAttribute('aria-label','停止');document.querySelector('[data-composer-surface-variant]').append(button);
   });
 }
+test('little world changes by local time, supports pinned scenes and releases with the stage',async t=>{
+  const page=await fixture(t,{...workSettings,mascot:{...workSettings.mascot,habitat:'lamp',winter:true,snow:false}});
+  page.setDefaultTimeout(3000);
+  const world=page.locator('canvas.cp-pet-world');
+  await world.waitFor();
+  const time=async (month,hour)=>page.evaluate(([m,h])=>{
+    Date.now=()=>new Date(2026,m-1,1,h).getTime();
+    window.dispatchEvent(new Event('focus'));
+  },[month,hour]);
+  const frame=()=>world.evaluate(el=>el.toDataURL());
+  const seasons=new Set();
+  for(const [m,season] of [[3,'spring'],[6,'summer'],[9,'autumn'],[12,'winter']]){
+    await time(m,8);
+    assert.equal(await world.getAttribute('data-season'),season);
+    seasons.add(await frame());
+  }
+  assert.equal(seasons.size,4);
+  const hours=new Set();
+  for(const h of [5,8,12,14,17,20]){
+    await time(12,h);
+    hours.add(await frame());
+  }
+  assert.equal(hours.size,6);
+  assert.equal(await world.evaluate(el=>getComputedStyle(el).pointerEvents),'none');
+  await page.keyboard.press('Alt+Shift+p');
+  await page.locator('[data-tab=mascot]').click();
+  await page.locator('[data-season-choice=spring]').click();
+  await page.locator('[data-period-choice=dusk]').click();
+  await page.waitForSelector('.cp-pet-world[data-period=dusk]');
+  await time(7,12);
+  assert.equal(await world.getAttribute('data-season'),'spring');
+  assert.equal(await world.getAttribute('data-period'),'dusk');
+  assert.equal(await page.locator('[data-habitat-mode=lamp]').count(),1);
+  assert.equal(await page.locator('.cp-snow-scene').count(),0);
+  await page.locator('[data-season-choice=off]').click();
+  await world.waitFor({state:'detached'});
+  await page.locator('[data-season-choice=auto]').click();
+  await world.waitFor();
+  assert.equal(await world.count(),1);
+  await page.evaluate(()=>window.__codexPrismDispose());
+  assert.equal(await world.count(),0);
+});
+
+test('pet crew changes tools across live stages even with the task island hidden',async t=>{
+  const page=await fixture(t,{...workSettings,taskIsland:false,mascot:{...workSettings.mascot,group:'quad',winter:true}});
+  await taskStart(page);
+  const pose=async (kind,action)=>page.waitForSelector(
+    `[data-mascot-id="${kind}"][data-work-pose="${action}"]`,{state:'attached',timeout:2600});
+  await pose('dragon','taskDesk');
+  await pose('cat','taskScan');
+  await pose('clawd','taskKeys');
+  await pose('whale','taskBook');
+  const change=caption=>page.locator('[data-activity-text-slot]').evaluate((n,s)=>n.textContent=s,caption);
+  for(const [caption,action] of [['正在搜索','taskScan'],['Reading file','taskBook'],['Running command','taskRun'],
+      ['正在测试','taskLab'],['等待确认','taskPermit'],['Working','taskKeys']]){
+    await change(caption);
+    await pose('dragon',action);
+  }
+  const signal=(method,total)=>page.evaluate(({method,total})=>window.dispatchEvent(new MessageEvent('message',{
+    origin:window.location.origin,source:window,data:{type:'mcp-notification',method,params:{
+      threadId:'pet-fixture',turnId:'one',tokenUsage:{total:{outputTokens:total}}}}
+  })),{method,total});
+  await signal('turn/started',0);
+  await pose('dragon','taskThink');
+  await signal('thread/tokenUsage/updated',0);
+  await signal('thread/tokenUsage/updated',8);
+  await pose('dragon','write');
+  await change('正在测试');
+  await pose('dragon','taskLab');
+  await hostPatch(page,{petWorkbench:false});
+  await page.waitForSelector('[data-work-pose]',{state:'detached',timeout:1500});
+});
+
+async function islandLayout(island) {
+  return island.evaluate(async chip=>{
+    await Promise.all(chip.getAnimations({subtree:true})
+      .filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})));
+    const row=chip.querySelector('.cp-ti-row');
+    const clipped=[...chip.querySelectorAll('.cp-status-title,.cp-status-clock,.cp-status-meta>span,.cp-ti-stat-lbl,.cp-ti-stat-val,.cp-ti-model')]
+      .filter(n=>n.closest('.cp-ti-row') || chip.hasAttribute('data-expanded'))
+      .filter(n=>n.getClientRects().length && (n.scrollWidth>n.clientWidth+1 ||
+        n.getBoundingClientRect().right>chip.getBoundingClientRect().right+1))
+      .map(n=>n.textContent);
+    return {width:chip.offsetWidth,overflow:row.scrollWidth-row.clientWidth,clipped};
+  });
+}
+
+test('island layout grows when live progress arrives and recovers after narrowing the pane',async t=>{
+  const page=await fixture(t,{language:'zh-CN'});
+  await taskStart(page);
+  const island=page.locator('#codex-prism-task-island');
+  const initial=await islandLayout(island);
+  assert.deepEqual(initial.clipped,[]);
+  await page.locator('article').evaluate(n=>{n.dataset.changedFileCount='12';n.dataset.testStatus='running';});
+  await page.waitForSelector('#codex-prism-task-island[data-phase=testing]');
+  await page.evaluate(()=>window.__codexPrismTelemetry({session:{turns:12,turnSteps:45,totalSteps:72}}));
+  await page.waitForSelector('.cp-status-steps');
+  const full=await islandLayout(island);
+  assert.ok(full.width>initial.width,JSON.stringify({initial,full}));
+  assert.deepEqual(full.clipped,[]);
+  assert.equal(full.overflow,0);
+  await page.setViewportSize({width:540,height:640});
+  await page.waitForSelector('#codex-prism-task-island[data-compact]');
+  const narrow=await islandLayout(island);
+  assert.deepEqual(narrow.clipped,[]);
+  assert.ok(narrow.width<=540-268-24);
+  await page.setViewportSize({width:1280,height:720});
+  await page.waitForSelector('#codex-prism-task-island:not([data-compact])');
+  assert.deepEqual(await islandLayout(island),full);
+  await page.evaluate(()=>window.__codexPrismTelemetry({session:{
+    turns:12,turnSteps:45,totalSteps:72,activeTaskStartedAt:Date.now()-37800000
+  }}));
+  assert.match(await island.locator('.cp-status-clock').innerText(),/^10:/);
+  const long=await islandLayout(island);
+  assert.ok(long.width>full.width);
+  assert.deepEqual(long.clipped,[]);
+  await island.hover();
+  await page.waitForSelector('#codex-prism-task-island[data-expanded]');
+  const expanded=await islandLayout(island);
+  assert.ok(expanded.width>=348 && expanded.width>=long.width);
+  await page.setViewportSize({width:488,height:640});
+  await page.waitForSelector('#codex-prism-task-island[data-compact]');
+  assert.ok(await island.evaluate(n=>n.offsetWidth<=parseFloat(n.style.maxWidth)),
+    'the expanded island must respect the new pane width even during animation');
+  await island.hover();
+  await page.waitForSelector('#codex-prism-task-island[data-expanded]');
+  const small=await islandLayout(island);
+  assert.ok(small.width<=488-268-24);
+  assert.deepEqual(small.clipped,[],JSON.stringify(small));
+});
+
+test('island layout keeps the clock, status and expanded details legible with long metrics',async t=>{
+  const page=await fixture(t,{language:'en'});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await taskStart(page);
+  const island=page.locator('#codex-prism-task-island');
+  await island.waitFor();
+  await page.locator('article').evaluate(n=>{
+    n.dataset.changedFileCount='12345';n.dataset.testStatus='failed';n.dataset.approvalPending='true';
+  });
+  await page.waitForSelector('#codex-prism-task-island[data-phase=approval]');
+  await page.evaluate(()=>window.__codexPrismTelemetry({session:{
+    turns:12345,turnSteps:12345,totalSteps:23456,activeTaskStartedAt:Date.now()-37800000
+  }}));
+  await island.hover();
+  await page.waitForSelector('#codex-prism-task-island[data-expanded]');
+  const open=await islandLayout(island);
+  assert.deepEqual(open.clipped,[],JSON.stringify(open));
+  assert.equal(open.overflow,0);
+  assert.match(await island.locator('.cp-ti-stat-val').last().innerText(),/12345.*Failed.*12345\/23456/);
+  await page.mouse.move(0,0);
+  await page.waitForSelector('#codex-prism-task-island:not([data-expanded])');
+  const closed=await islandLayout(island);
+  assert.deepEqual(closed.clipped,[]);
+  assert.equal(closed.overflow,0);
+  assert.ok(await island.locator('.cp-fail').evaluate(n=>{
+    const metric=n.getBoundingClientRect(),line=n.parentElement.getBoundingClientRect();
+    return metric.width>0 && metric.bottom<=line.bottom && metric.right<=line.right;
+  }),'test failure should stay on the visible line ahead of secondary counts');
+});
+
 test('the island, a single perimeter sweep and workbench use live evidence and separate switches',async t=>{
-  const page=await fixture(t,workSettings);
+  const page=await fixture(t,{...workSettings,effortGlow:true});
+  await page.evaluate(()=>document.querySelector('[data-composer-surface-variant]').dataset.selectedReasoningEffort='high');
   await taskStart(page);
   const island=page.locator('#codex-prism-task-island'),pet=page.locator('#codex-prism-mascot-host');
   await page.waitForSelector('.cp-task-flow',{state:'attached',timeout:2200});
+  assert.equal(await page.locator('.cp-task-flow').getAttribute('data-effort'),'high');
   await page.waitForSelector('[data-workbench="editing"]',{state:'attached',timeout:2200});
   assert.equal(await island.getAttribute('data-phase'),'editing');
   assert.equal(await island.evaluate(n=>getComputedStyle(n).pointerEvents),'auto');
@@ -959,9 +1123,18 @@ test('the dock persists each motion switch and previews stay local',async t=>{
   });
   await page.keyboard.press('Alt+Shift+p');
   await page.locator('[data-tab=motion]').click({timeout:2400});
+  const presets=page.locator('[data-performance-presets] button');
+  await presets.first().click({timeout:2000});
+  const patch=()=>page.evaluate(()=>window.requests.filter(m=>m.type==='patchConfig').at(-1).patch);
+  const original=(await patch()).performanceRestore;
+  assert.equal(original.motionLevel,workSettings.motionLevel);
+  await presets.last().click();
+  assert.deepEqual((await patch()).performanceRestore,original);
+  await page.locator('[data-performance-restore]').click();
+  assert.deepEqual(await patch(),{...original,performanceRestore:null});
   const controls=page.locator('[data-setting]');
   assert.deepEqual((await controls.evaluateAll(list=>list.map(b=>b.dataset.setting))).sort(),
-    ['adaptiveFps','highRefresh','longChat','deepSleep','taskFlow','taskIsland','petWorkbench','blurSaver','inputPriority','onDemand','smartVideo','freezeOnScroll','batterySaver'].sort());
+    ['adaptiveFps','highRefresh','longChat','deepSleep','taskFlow','effortGlow','taskIsland','petWorkbench','blurSaver','inputPriority','onDemand','smartVideo','freezeOnScroll','batterySaver'].sort());
   for(const key of await controls.evaluateAll(list=>list.map(b=>b.dataset.setting))){
     const control=page.locator('[data-setting="'+key+'"]');
     const before=await control.getAttribute('aria-checked')==='true';
@@ -988,10 +1161,20 @@ test('hidden windows release renderers, restore once and respect the opt-out',as
   const list=['.cp-horizon','.cp-glass-light','#codex-prism-lens-defs','#codex-prism-mascot-host'];
   const count=()=>page.evaluate(keys=>keys.map(k=>document.querySelectorAll(k).length),list);
   await taskStart(page);await page.waitForSelector('#codex-prism-task-island',{timeout:2000});
+  const actor=await page.locator('[data-mascot-id=dragon]').elementHandle();
+  const position=await actor.evaluate(el=>el.style.transform);
+  const widths=()=>page.locator('.cp-pet-world,.cp-rig-mascot-canvas').evaluateAll(nodes=>nodes.map(n=>n.width));
+  const awake=await widths();
+  assert.equal(awake.length,2);
+  assert.ok(awake.every(w=>w>0));
   for(let i=0;i<2;i++){
-    await hidden(true);assert.deepEqual(await count(),[0,0,0,0]);
+    await hidden(true);assert.deepEqual(await count(),[0,0,0,1]);
+    assert.deepEqual(await widths(),[0,0]);
     assert.equal(await page.locator('.cp-prism-rim-cv,.cp-task-flow,#codex-prism-task-island').count(),0);
     await hidden(false);assert.deepEqual(await count(),[1,1,1,1]);
+    assert.deepEqual(await widths(),awake);
+    assert.ok(await actor.evaluate(el=>el.isConnected));
+    assert.equal(await actor.evaluate(el=>el.style.transform),position);
     assert.equal(await page.locator('#codex-prism-task-island').count(),1);
     assert.equal(await page.locator('.cp-task-flow').count(),0);
   }
@@ -1263,6 +1446,9 @@ test('on demand holds idle pet frames without removing the scene, wakes for work
   await rest();
   assert.equal(await page.locator('.cp-horizon').count(),1);
   await page.mouse.move(400,275);
+  assert.equal(await stage.getAttribute('data-cp-resting'),'');
+  const box=await stage.locator('[data-mascot-id]').boundingBox();
+  await page.mouse.move(box.x+box.width/2,box.y+box.height-18);
   assert.equal(await stage.getAttribute('data-cp-resting'),null);
   await rest();
   await page.locator('[data-composer-surface-variant]').evaluate(b=>b.insertAdjacentHTML('beforeend','<button data-stop-response>Stop</button>'));
@@ -1399,20 +1585,160 @@ test('30 fps imports stay on the original presentation surface',async t=>{
   assert.deepEqual(await page.locator('video').evaluate(v=>[v.style.opacity,v.paused,v.currentTime>4]),['',false,true]);
 });
 
-test('on demand keeps the scheduled sleeping pose without recurring idle draws',async t=>{
-  const page=await fixture(t,{onDemand:false,smartVideo:false});
+const petXs=page=>page.evaluate(()=>[...document.querySelectorAll('[data-mascot-id]')]
+  .map(el=>new DOMMatrix(el.style.transform).m41));
+async function strollFixture(t,extra={},width) {
+  const page=await fixture(t,{onDemand:false,smartVideo:false},0.5);
+  if(width)await page.addStyleTag({content:'#codex-prism-mascot-host { width:'+width+'px }'});
   await page.clock.install({time:new Date('2026-06-18T11:15:00')});
-  await hostPatch(page,{smartVideo:false,mascot:{enabled:true,species:'dragon',group:'solo',sleepOnIdle:true}});
-  const pose=()=>page.evaluate(()=>document.querySelector('[data-mascot-id] canvas').toDataURL());
-  await page.clock.fastForward(5500);
-  await page.clock.runFor(1800);
-  const idle=await pose();
-  await page.clock.fastForward(46500);
-  await page.clock.runFor(2500);
-  assert.ok((await pose())!==idle,'the pet should still enter its sleeping pose');
-  await page.mouse.move(300,280);
-  assert.equal(await page.locator('#codex-prism-mascot-host').getAttribute('data-cp-resting'),null);
+  await hostPatch(page,{smartVideo:false,petWorkbench:false,...extra});
+  await page.clock.pauseAt(new Date('2026-06-18T11:15:01'));
+  return page;
+}
+test('idle stroll moves one pet at a time and leaves it in place between walks',async t=>{
+  const page=await strollFixture(t,{mascot:{...workSettings.mascot,group:'quad',sleepOnIdle:false}});
+  const home=await petXs(page);
+  assert.equal(home.length,4);
+  const slots=home.toSorted((a,b)=>a-b);
+  assert.ok(slots.slice(1).every((x,i)=>x-slots[i]>=72 && x-slots[i]<=96),slots.join(','));
+  await page.clock.runFor(4500);
+  assert.deepEqual(await petXs(page),home);
+  await page.clock.runFor(6500);
+  const after=await petXs(page);
+  const distances=after.map((x,i)=>Math.abs(x-home[i])).filter(Boolean);
+  assert.equal(distances.length,1);
+  assert.ok(distances[0]>=24 && distances[0]<=96);
+  const ordered=after.toSorted((a,b)=>a-b);
+  assert.ok(ordered.slice(1).every((x,i)=>x-ordered[i]>=50));
+  assert.ok(await page.locator('#codex-prism-mascot-host[data-cp-resting]').count());
+  await page.clock.runFor(9500);
+  assert.deepEqual(await petXs(page),after);
+  await page.clock.runFor(12000);
+  assert.notDeepEqual(await petXs(page),after);
 });
+
+test('idle stroll ignores distant mouse movement, eases into a linear glide and yields on approach',async t=>{
+  const page=await strollFixture(t);
+  const home=await petXs(page);
+  for(let i=0;i<8;i++){
+    await page.mouse.move(300+i,280);
+    await page.clock.runFor(1000);
+  }
+  const walking=await petXs(page);
+  assert.notDeepEqual(walking,home);
+  const pet=page.locator('[data-mascot-id][data-cp-strolling]');
+  assert.deepEqual(await pet.evaluate(el=>[getComputedStyle(el).transitionTimingFunction,getComputedStyle(el).transitionDuration]),['linear','0.1s']);
+  await page.mouse.move(320,280);
+  await page.clock.runFor(400);
+  const mid=await petXs(page);
+  assert.notDeepEqual(mid,walking);
+  await pet.dispatchEvent('pointermove',{bubbles:true});
+  await page.clock.runFor(1000);
+  assert.deepEqual(await petXs(page),mid);
+  assert.equal(await pet.count(),0);
+});
+
+test('idle stroll turns, accelerates, brakes and settles without reversing',async t=>{
+  const page=await strollFixture(t);
+  const x=async()=>(await petXs(page))[0];
+  const start=await x();
+  const walker=page.locator('[data-cp-strolling]');
+  await page.clock.runFor(6000);
+  for(let i=0;i<20 && !await walker.count();i++)await page.clock.runFor(100);
+  assert.equal(await walker.count(),1);
+  assert.equal(await x(),start);
+  const steps=[];
+  let previous=start;
+  for(let i=0;i<45 && await walker.count();i++){
+    await page.clock.runFor(100);
+    const current=await x();
+    if(previous!==current)steps.push(previous-current);
+    previous=current;
+  }
+  assert.equal(await walker.count(),0);
+  assert.ok(steps.length>10 && steps.every(dx=>dx>0 && dx<3.7));
+  assert.ok(steps[0]<steps[1] && steps[1]<steps[2]);
+  assert.ok(steps.at(-1)<steps.at(-2) && steps.at(-2)<steps.at(-3));
+  assert.equal(start-previous,60);
+});
+
+test('idle stroll yields to typing and tasks even with task reactions and workbench off',async t=>{
+  const page=await strollFixture(t);
+  const home=await petXs(page);
+  await page.clock.runFor(8500);
+  const walking=await petXs(page);
+  assert.notDeepEqual(walking,home);
+  await page.locator('.ProseMirror').dispatchEvent('beforeinput',{data:'a'});
+  await page.clock.runFor(2500);
+  assert.deepEqual(await petXs(page),walking);
+  await taskStart(page);
+  await page.clock.runFor(15500);
+  assert.deepEqual(await petXs(page),walking);
+});
+
+test('idle stroll works without on-demand rendering and stops on scroll and blur',async t=>{
+  const page=await strollFixture(t,{onDemand:false,adaptiveFps:false});
+  const home=await petXs(page);
+  await page.clock.runFor(8500);
+  const walking=await petXs(page);
+  assert.notDeepEqual(walking,home);
+  await page.locator('[data-app-shell-main-surface]').dispatchEvent('wheel',{deltaY:120});
+  await page.clock.runFor(1400);
+  assert.deepEqual(await petXs(page),walking);
+  await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+  await page.clock.runFor(14000);
+  assert.deepEqual(await petXs(page),walking);
+});
+
+test('idle stroll respects motion and power settings',async t=>{
+  for(const settings of [{performanceMode:true},{motionLevel:'reduced'}]){
+    const page=await strollFixture(t,settings);
+    const home=await petXs(page);
+    await page.clock.runFor(16000);
+    assert.deepEqual(await petXs(page),home);
+  }
+});
+
+test('idle stroll skips a narrow lane occupied by the little world',async t=>{
+  const page=await strollFixture(t,{mascot:{...workSettings.mascot,season:'spring'}},160);
+  const home=await petXs(page);
+  assert.ok(home[0]<40);
+  assert.equal(await page.locator('.cp-pet-world').count(),1);
+  await page.clock.runFor(14000);
+  assert.deepEqual(await petXs(page),home);
+});
+
+test('idle stroll does not wake the mini crabs in on-demand mode',async t=>{
+  const page=await strollFixture(t,{mascot:{...workSettings.mascot,minis:true}});
+  const minis=()=>page.locator('[data-mini-crab]').evaluateAll(nodes=>nodes.map(n=>n.style.transform));
+  await page.clock.runFor(7000);
+  const before=await minis(), home=await petXs(page);
+  assert.ok(before.length);
+  await page.clock.runFor(4500);
+  assert.notDeepEqual(await petXs(page),home);
+  assert.deepEqual(await minis(),before);
+});
+
+for(const [hour,delay] of [['11',90000],['01',45000]]){
+  test('on demand keeps the scheduled sleeping pose after '+delay/1000+' seconds without recurring idle draws',async t=>{
+    const page=await fixture(t,{onDemand:false,smartVideo:false},0.5);
+    await page.clock.install({time:new Date('2026-06-18T'+hour+':15:00')});
+    await hostPatch(page,{smartVideo:false,mascot:{enabled:true,species:'dragon',group:'solo',sleepOnIdle:true}});
+    const pose=()=>page.evaluate(()=>document.querySelector('[data-mascot-id] canvas').toDataURL());
+    await page.clock.runFor(delay-1000);
+    const before=await pose();
+    await page.clock.runFor(4000);
+    const asleep=await pose();
+    assert.ok(asleep!==before,'the pet should change pose at the sleep deadline');
+    assert.equal(await page.locator('[data-cp-strolling]').count(),0);
+    const position=await petXs(page);
+    await page.clock.runFor(20000);
+    assert.deepEqual(await petXs(page),position);
+    assert.ok(await pose()===asleep);
+    await page.keyboard.press('Shift');
+    assert.equal(await page.locator('#codex-prism-mascot-host').getAttribute('data-cp-resting'),null);
+  });
+}
 
 test('temporary menu masking preserves the visible editor, optics, live task and pet on open and close',async t=>{
   const page=await fixture(t,workSettings);
@@ -1975,17 +2301,37 @@ test('context card uses the session window and waits for fresh tokens after comp
   assert.equal(await page.locator('.pvl-blk[data-blk=quota]').isVisible(),false);
   assert.ok(await page.locator('.pv-ft').evaluate(n=>n.clientHeight>=12));
   assert.equal(await page.locator('.pv-th').evaluate(el=>el.style.left),'80%');
+  const points=[{latestTps:21,ttftSeconds:3},{latestTps:38,ttftSeconds:4.63,ttftSource:'reported'}];
+  await update({lastUsage:{totalTokens:64000},...points[1],recentTurns:points});
+  assert.equal(await chip.getAttribute('data-warn'),'1');
+  assert.equal(await chip.textContent(),'64%');
+  assert.match(await page.locator('[data-kpi=ttft] .pvl-kl').textContent(),/实测/);
+  assert.equal(await page.locator('.pvl-trend i').count(),4);
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:t=>window.copied=t}}));
+  await page.locator('.pv-copy').click();
+  assert.match(await page.evaluate(()=>window.copied),/64,000.*100,000/);
+  assert.doesNotMatch(await page.evaluate(()=>window.copied),/12345678/);
+  await hostPatch(page,{contextWarning:0,language:'zh-CN'});
+  assert.equal(await chip.getAttribute('data-warn'),'0');
+  await update({lastUsage:{totalTokens:64000},...points[0],ttftSource:'estimated'});
+  assert.match(await page.locator('[data-kpi=ttft] .pvl-kl').textContent(),/估算/);
+  assert.equal(await page.locator('.pvl-trend i').count(),0);
   assert.ok(await page.locator('.pv-tick').isVisible());
   await page.evaluate(threadId=>window.dispatchEvent(new MessageEvent('message',{
     origin:window.location.origin,source:window,data:{type:'mcp-response',requestMethod:'config/read',threadId,
       result:{config:{model_context_window:120000,model_auto_compact_token_limit:70000}}}
   })),threadId);
   assert.match(await page.locator('.pv-limits').textContent(),/70,000/);
+  await hostPatch(page,{contextWarning:90,language:'zh-CN'});
+  await update({lastUsage:{totalTokens:64000},...points[1],recentTurns:points});
+  assert.equal(await chip.getAttribute('data-warn'),'1');
+  assert.equal(await page.locator('.pvl-trend i').count(),4);
   await page.evaluate(threadId=>window.dispatchEvent(new MessageEvent('message',{
     origin:window.location.origin,source:window,data:{type:'mcp-notification',method:'thread/compacted',params:{threadId}}
   })),threadId);
   assert.equal(await speed.textContent(),'—');
   assert.equal(await ttft.textContent(),'—');
+  assert.equal(await page.locator('.pvl-trend i').count(),0);
   await update({compacted:true});
   assert.equal(await speed.textContent(),'—');
   assert.equal(await ttft.textContent(),'—');
@@ -2017,6 +2363,93 @@ test('wallpaper clips only the active transcript, leaving the right workspace an
   assert.equal(await clip('#transcript'),'none');
 });
 
+test('home pets and snow follow the upper project rail and leave its controls clear',async t=>{
+  const page=await homeAndDot(t);
+  page.setDefaultTimeout(3500);
+  const home=page.locator('[data-composer-placement=home]');
+  const rail=home.locator('.mock-rail');
+  const draft=home.locator('.ProseMirror');
+  await draft.fill('draft');
+  await rail.evaluate(el=>{
+    el.parentElement.dataset.codexComposerRoot='';
+    el.removeAttribute('data-composer-utility-rail');
+    el.dataset.composerRail='';
+    el.dataset.composerRailPlacement='above';
+    // Desktop tucks the last 20px of the rail behind the editor.
+    el.style.cssText='position:relative;height:60px;margin-bottom:-20px';
+  });
+  const mascot={enabled:true,group:'quad',season:'winter',snow:true,habitat:'lamp'};
+  await hostPatch(page,{homeLayout:'native',mascot});
+  await home.locator('.cp-pet-world').waitFor();
+  const checkWidth=async target=>{
+    const bounds=await home.evaluate((root,selector)=>{
+      const {left,right}=root.querySelector(selector).getBoundingClientRect();
+      return [...root.querySelectorAll('.cp-dual-stage,.cp-snow-scene')].map(el=>{
+        const r=el.getBoundingClientRect();
+        return [r.left-left,r.right-right,el instanceof HTMLCanvasElement ? el.width-el.clientWidth : 0];
+      });
+    },target);
+    assert.ok(bounds.length && bounds.flat().every(delta=>Math.abs(delta)<1),JSON.stringify(bounds));
+  };
+  const geometry=()=>home.evaluate(root=>{
+    const rect=sel=>root.querySelector(sel)?.getBoundingClientRect();
+    const top=rect('.mock-rail').top;
+    return {
+      clearance:[...root.querySelectorAll('.cp-pet-world,.cp-rig-mascot-actor,.cp-rig-habitat-prop')]
+        .map(el=>top-el.getBoundingClientRect().bottom),
+      snow:top-(rect('.cp-snow-scene').top+132),
+      editor:rect('[data-composer-surface-variant]').top-rect('.cp-snow-scene').top,
+    };
+  });
+  const checkAbove=async()=>{
+    await page.waitForSelector('.cp-dual-stage[data-cp-hop]',{state:'detached'});
+    const {clearance,snow}=await geometry();
+    assert.equal(clearance.length,6);
+    assert.ok(clearance.every(n=>n>=0 && n<=18),JSON.stringify(clearance));
+    assert.ok(snow>=0 && snow<=14,String(snow));
+    await checkWidth('.mock-rail');
+  };
+  await checkAbove();
+  // Width alone can change, and the two insets need not be equal.
+  await rail.evaluate(el=>{el.style.marginInline='27px 10px';});
+  await page.waitForFunction(()=>document.querySelector('.cp-snow-scene').width===document.querySelector('.mock-rail').offsetWidth);
+  await checkWidth('.mock-rail');
+  await home.locator('#device').click();
+  await home.locator('#project').click();
+  await home.evaluate(el=>el.style.marginTop='0');
+  await hostPatch(page,{homeLayout:'studio',mascot});
+  await checkAbove();
+  assert.ok(await page.evaluate(()=>document.querySelector('#codex-prism-home-studio-seat').getBoundingClientRect().bottom
+    <=document.querySelector('.cp-dual-stage').getBoundingClientRect().top));
+  await hostPatch(page,{homeLayout:'centered',mascot});
+  await page.setViewportSize({width:830,height:700});
+  await rail.evaluate(el=>{el.style.height='78px';});
+  await page.waitForFunction(()=>document.querySelector('.cp-dual-stage').getBoundingClientRect().bottom
+    <=document.querySelector('.mock-rail').getBoundingClientRect().top);
+  await checkAbove();
+  await rail.evaluate(el=>{
+    el.dataset.composerRailPlacement='below';
+    el.parentElement.append(el);
+  });
+  await page.waitForSelector('.cp-snow-scene[data-cp-above-rail]',{state:'detached'});
+  assert.equal((await geometry()).editor,132);
+  await checkWidth('[data-composer-surface-variant]');
+  await rail.evaluate(el=>{
+    el.dataset.composerRailPlacement='responsive';
+    el.setAttribute('data-composer-utility-rail','');
+    el.removeAttribute('data-composer-rail');
+    el.parentElement.prepend(el);
+  });
+  await hostPatch(page,{homeLayout:'native',mascot:{...mascot,enabled:false}});
+  assert.ok((await geometry()).snow>=0);
+  await checkWidth('.mock-rail');
+  await rail.evaluate(el=>el.style.display='none');
+  await page.waitForSelector('.cp-snow-scene[data-cp-above-rail]',{state:'detached'});
+  assert.equal((await geometry()).editor,132);
+  await checkWidth('[data-composer-surface-variant]');
+  assert.equal(await draft.textContent(),'draft');
+});
+
 test('home layouts switch between Studio, centered and native without touching drafts',async t=>{
   const page=await homeAndDot(t);
   const home=page.locator('[data-composer-placement=home]');
@@ -2032,4 +2465,25 @@ test('home layouts switch between Studio, centered and native without touching d
   await change('studio');
   await page.locator('#codex-prism-home-studio-seat').waitFor({state:'attached',timeout:3000});
   assert.equal(await draft.textContent(),'draft');
+});
+
+test('home usage scope filters projects and supports a full year',async t=>{
+  const page=await homeAndDot(t);
+  page.setDefaultTimeout(3000);
+  await page.locator('.cp-hs-heat').waitFor({state:'attached'});
+  await page.evaluate(()=>window.__codexPrismHomeStats({sig:'scope',records:[
+    {project:'main',days:{'2026-01-01':{t:200}}},
+    {project:'agent',subagent:true,estimated:true,days:{'2026-01-02':{t:123}}}
+  ]}));
+  assert.equal(await page.locator('.cp-hs-cell').count(),182);
+  await page.locator('[data-heat-days="365"]').click();
+  assert.equal(await page.locator('.cp-hs-cell').count(),365);
+  const scope=page.locator('[data-agent-scope]');
+  await scope.selectOption('subagent');
+  assert.equal(await page.locator('[data-stat=tokens] .cp-hs-stat-val').textContent(),'123');
+  assert.equal(await page.locator('[data-stat=sessions] .cp-hs-stat-val').textContent(),'1');
+  assert.match(await page.locator('.cp-hs-local-note').first().textContent(),/估算/);
+  await scope.selectOption('main');
+  assert.equal(await page.locator('[data-stat=tokens] .cp-hs-stat-val').textContent(),'200');
+  assert.equal(await page.locator('option[value=agent]').count(),0);
 });

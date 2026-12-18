@@ -729,9 +729,21 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
     };
     const windows = [parseWin(rl.primary, '5h'), parseWin(rl.secondary, text('周', 'Wk'))].filter(Boolean);
     if (!windows.length) return null;
+    const weeklyWin = windows.find((w) => w.isWeekly) || null;
+    const shortWin = windows.find((w) => !w.isWeekly) || null;
+    const weeklyDepleted = Boolean(weeklyWin && Math.round(weeklyWin.rem) <= 0);
+    const shortDepleted = Boolean(!weeklyDepleted && shortWin && Math.round(shortWin.rem) <= 0);
     const minRem = Math.min(...windows.map((w) => w.rem));
-    const pace = minRem <= 15 ? 'low' : minRem <= 35 ? 'tight' : 'ok';
-    const paceLabel = pace === 'low' ? text('额度偏低', 'Low Quota') : pace === 'tight' ? text('余量偏紧', 'Running Low') : text('充裕', 'Healthy');
+    const pace = weeklyDepleted || shortDepleted || minRem <= 15 ? 'low' : minRem <= 35 ? 'tight' : 'ok';
+    const paceLabel = weeklyDepleted
+      ? text('周额已耗尽', 'Weekly Depleted')
+      : shortDepleted
+        ? text('5h 冷却中', '5h Cooldown')
+        : pace === 'low'
+          ? text('额度偏低', 'Low Quota')
+          : pace === 'tight'
+            ? text('余量偏紧', 'Running Low')
+            : text('充裕', 'Healthy');
     return {
       planType: rl.planType || '',
       credits: rl.credits || null,

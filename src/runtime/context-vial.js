@@ -826,7 +826,7 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
   let chipTps = null, chipTpsVal = null;
   let chipCache = null, chipCacheVal = null;
   let chipCtx = null, chipCtxRing = null, chipCtxBar = null, chipCtxVal = null;
-  let barResizeObserver = null, barWidthTier = 3;
+  let barResizeObserver = null, barWidthTier = 3, barInlineCompact = false;
 
   // Runtime state
   let vial = null, rafId = 0, frameTimer = 0, lastFrameAt = 0, lastPointerAt = 0;
@@ -983,7 +983,7 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
     return null;
   }
 
-  function extractCurrentThreadId() {
+  function extractCurrentThreadId(target = composerEl) {
     try {
       const uuidRe = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
       if (location.search) {
@@ -994,9 +994,9 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
       }
       const fromPath = (location.pathname + ' ' + location.hash).match(uuidRe)?.[1];
       if (fromPath) return fromPath.toLowerCase();
-      const activeScope = composerEl?.closest?.('[data-app-shell-active-page="true"]');
+      const activeScope = target?.closest?.('[data-app-shell-active-page="true"]');
       const attrNode =
-        composerEl?.closest?.('[data-thread-id],[data-conversation-id],[data-above-composer-conversation-id]') ||
+        target?.closest?.('[data-thread-id],[data-conversation-id],[data-above-composer-conversation-id]') ||
         activeScope?.querySelector?.('[data-above-composer-conversation-id],[data-thread-id],[data-conversation-id]') ||
         doc.querySelector('[data-app-shell-active-page="true"] [data-above-composer-conversation-id], [data-app-shell-active-page="true"] [data-thread-id]');
       const fromAttr = (
@@ -1006,9 +1006,10 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
         ''
       ).match(uuidRe)?.[1];
       if (fromAttr) return fromAttr.toLowerCase();
-      const selRow = (composerEl?.closest?.('[data-app-shell-frame]') || doc).querySelector(STREAM_SELECTED_SEL);
+      const selRow = (target?.closest?.('[data-app-shell-frame]') || doc).querySelector(STREAM_SELECTED_SEL);
       const fromRow = (selRow?.dataset?.appActionSidebarThreadId || '').match(uuidRe)?.[1];
       if (fromRow) return fromRow.toLowerCase();
+      if (target !== composerEl) return '';
       const fromStream = (streamSample?.threadId || '').match(uuidRe)?.[1];
       if (fromStream) return fromStream.toLowerCase();
     } catch {}
@@ -1775,7 +1776,9 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
     if (!composerEl) return;
     const w = composerEl.clientWidth || composerEl.getBoundingClientRect().width || 0;
     if (w <= 0) return;
-    const next = w >= 620 ? 3 : w >= 500 ? 2 : w >= 400 ? 1 : 0;
+    const next = barInlineCompact
+      ? (w >= 680 ? 3 : w >= 560 ? 2 : w >= 440 ? 1 : 0)
+      : (w >= 620 ? 3 : w >= 500 ? 2 : w >= 400 ? 1 : 0);
     if (next !== barWidthTier) {
       barWidthTier = next;
       renderInlineBar();
@@ -1793,6 +1796,42 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
     return false;
   }
 
+  function resolveInlineBarTarget(box) {
+    const trailing = box?.querySelector?.('[data-composer-trailing-controls]');
+    const row = trailing?.parentElement;
+    if (!row || !trailing) return null;
+    const readDisplay = (el) => {
+      try { return typeof win.getComputedStyle === 'function' ? (win.getComputedStyle(el)?.display || '') : ''; }
+      catch { return ''; }
+    };
+    const isSingleLine = box.getAttribute?.('data-composer-layout') === 'single-line';
+    const rowDisplay = readDisplay(row);
+    const isGridRow = isSingleLine || rowDisplay === 'grid' || rowDisplay === 'inline-grid';
+    if (!isGridRow) {
+      return { parent: row, before: trailing, inlineCompact: false };
+    }
+    // In Codex's single-line grid footer (e.g. when a Question/Approval card is open above the
+    // thread composer), `row` is a 3-column CSS Grid (`+ | input | trailing`). Inserting a sibling
+    // before `trailing` steals column 3 and wraps the native buttons onto a broken second row.
+    const trDisplay = readDisplay(trailing);
+    if (trDisplay === 'flex' || trDisplay === 'inline-flex') {
+      return { parent: trailing, before: trailing.firstChild || null, inlineCompact: true };
+    }
+    const preferred = trailing.querySelector?.('[class*="FooterActions-"]');
+    if (preferred) {
+      return { parent: preferred, before: preferred.firstChild || null, inlineCompact: true };
+    }
+    if (typeof trailing.querySelectorAll === 'function') {
+      for (const el of trailing.querySelectorAll('div')) {
+        const d = readDisplay(el);
+        if (d === 'flex' || d === 'inline-flex') {
+          return { parent: el, before: el.firstChild || null, inlineCompact: true };
+        }
+      }
+    }
+    return null;
+  }
+
   function ensureInlineBar() {
     const active = Boolean(config.enabled && config.contextVial && composerEl?.isConnected && !isNonThreadComposer(composerEl));
     setAttr(de, 'data-codex-prism-vial', active ? '1' : null);
@@ -1801,18 +1840,19 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
       unmountInlineBar();
       return;
     }
-    const trailing = composerEl.querySelector('[data-composer-trailing-controls]');
-    const row = trailing?.parentElement;
-    if (!row || !trailing) {
+    const target = resolveInlineBarTarget(composerEl);
+    if (!target) {
       unmountInlineBar();
       return;
     }
-    if (barEl?.isConnected && barEl.parentElement === row) {
+    barInlineCompact = Boolean(target.inlineCompact);
+    if (barEl?.isConnected && barEl.parentElement === target.parent) {
       if (barHostEl !== composerEl) {
         barHostEl?.removeAttribute('data-cp-vial-bar-host');
         barHostEl = composerEl;
         setAttr(barHostEl, 'data-cp-vial-bar-host', '1');
       }
+      updateBarTier();
       return;
     }
     unmountInlineBar();
@@ -1868,7 +1908,7 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
     chipCtx = makeChip('ctx', [chipCtxRing, chipCtxBar, chipCtxVal]);
 
     barEl.append(chipQuota, chipTps, chipCache, chipCtx);
-    row.insertBefore(barEl, trailing);
+    target.parent.insertBefore(barEl, target.before);
 
     barHostEl = composerEl;
     setAttr(barHostEl, 'data-cp-vial-bar-host', '1');
@@ -1889,8 +1929,9 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
       if (el) el.dataset.active = open && activeChipRole === role ? '1' : '0';
     }
 
-    // Match Obsidian Prism capsule-skin: surface whichever quota window is tighter (5h vs weekly)
-    const useWeekly = Boolean(s.secondary && (!s.primary || s.secondary.rem < s.primary.rem));
+    // Match Obsidian Prism capsule-skin: surface whichever quota window is tighter,
+    // and always prioritize weekly when weekly is exhausted (0% blocks all turns).
+    const useWeekly = Boolean(s.secondary && (!s.primary || Math.round(s.secondary.rem) <= 0 || s.secondary.rem < s.primary.rem));
     const leadQuota = useWeekly ? s.secondary : s.primary;
     const showQuota = Boolean(leadQuota) && barWidthTier >= 1;
     chipQuota.hidden = !showQuota;
@@ -2686,10 +2727,22 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
     const hideQuota = !windows.length && !s.totalSessionTokens && !s.turns && !s.totalSteps;
     if (blkMap.quota) blkMap.quota.hidden = hideQuota;
     if (!hideQuota) {
+      const weeklyWin = windows.find(([k, w]) => w.windowMinutes >= 9000 || (k === 'secondary' && !(w.windowMinutes > 0 && w.windowMinutes < 9000)))?.[1] || null;
+      const shortWin = windows.find(([, w]) => w !== weeklyWin)?.[1] || null;
+      const weeklyDepleted = Boolean(weeklyWin && Math.round(weeklyWin.rem) <= 0);
+      const shortDepleted = Boolean(!weeklyDepleted && shortWin && Math.round(shortWin.rem) <= 0);
       const minRem = windows.length ? Math.min(...windows.map(([, w]) => w.rem)) : 100;
-      const pace = minRem <= 15 ? 'low' : minRem <= 35 ? 'tight' : 'ok';
+      const pace = weeklyDepleted || shortDepleted || minRem <= 15 ? 'low' : minRem <= 35 ? 'tight' : 'ok';
       paceEl.dataset.pace = pace;
-      paceEl.textContent = pace === 'low' ? text('额度偏低', 'Low Quota') : pace === 'tight' ? text('余量偏紧', 'Running Low') : text('充裕', 'Healthy');
+      paceEl.textContent = weeklyDepleted
+        ? text('周额已耗尽', 'Weekly Depleted')
+        : shortDepleted
+          ? text('5h 冷却中', '5h Cooldown')
+          : pace === 'low'
+            ? text('额度偏低', 'Low Quota')
+            : pace === 'tight'
+              ? text('余量偏紧', 'Running Low')
+              : text('充裕', 'Healthy');
       planTag.textContent = s.planType || '';
 
       quotaRows.replaceChildren();

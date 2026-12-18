@@ -45,7 +45,7 @@ function mountConversation() {
   const pacer=createFramePacer();
   const aura=convAuraCore.createConvAuraState();
   const glass = mountLiquidGlass(pacer,()=>typing || scrolled);
-  const feedback=mountTaskFeedback(()=>vial.currentThread(),()=>away);
+  const feedback=mountTaskFeedback(target=>vial.currentThread(target),()=>away);
   const historyWindow=mountHistoryWindow(()=>{
     if(!rim || sleeping || disposed)return;
     rimDirty=true;
@@ -571,6 +571,10 @@ function mountConversation() {
         continue;
       }
       if (change.type === 'attributes') {
+        if (change.attributeName === 'data-composer-layout' || change.attributeName === 'data-composer-rows') {
+          scheduleScan();
+          continue;
+        }
         if(change.attributeName==='data-app-shell-active-page'){
           endScroll();
           historyWindow.dirty();
@@ -610,7 +614,7 @@ function mountConversation() {
     }
   });
   const observe=()=>observer.observe(host, {childList:true,subtree:true,attributes:true,
-    attributeFilter:['data-app-shell-active-page','data-rail-home-surface','aria-label','data-composer-placement','data-composer-rail-placement','data-stop-response','data-turn-status',
+    attributeFilter:['data-app-shell-active-page','data-rail-home-surface','aria-label','data-composer-placement','data-composer-layout','data-composer-rows','data-composer-rail-placement','data-stop-response','data-turn-status',
       'data-final-response','data-turn-error','data-response-error','data-tool-kind','data-test-status','data-changed-file-count',
       'data-approval-pending','data-approval-request','data-approval-prompt','data-content-search-turn-key','data-turn-id']});
   observe();

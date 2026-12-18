@@ -308,3 +308,61 @@ test('recent timing history caps at eight completed turns and stops at compressi
   assert.deepEqual(telemetry.parseRolloutTail(jsonl(...rows)).recentTurns.map(t=>t.latestTps),[12,13,14,15,16,17,18,19]);
   assert.equal(telemetry.parseRolloutTail(jsonl(...rows,marker,...rows.slice(-3))).recentTurns.length,1);
 });
+
+test('normal and oversized compaction records preserve the event time without decoding replacement history',t=>{
+  const {write,read}=fixture(t);
+  const timestamp='2026-12-15T12:10:00Z';
+  const parse=JSON.parse;
+  let decoded=0;
+  t.mock.method(JSON,'parse',(raw,...args)=>{
+    if(typeof raw==='string' && raw.includes('PRIVATE_REPLACEMENT'))decoded++;
+    return parse(raw,...args);
+  });
+  for(const size of [20,1800000]){
+    const id=randomUUID();
+    const file=write(id,usage(91000),{timestamp,...marker,payload:{replacement_history:['PRIVATE_REPLACEMENT'+'x'.repeat(size)]}});
+    assert.equal(read(id)?.compactedAt,Date.parse(timestamp));
+    if(size===20){
+      fs.appendFileSync(file,jsonl({timestamp:'2026-12-15T12:10:01Z',...usage(6000,4)}));
+      const after=read(id);
+      assert.equal(after.compactedAt,Date.parse(timestamp));
+      assert.equal(after.lastUsage.totalTokens,6000);
+    }
+  }
+  assert.equal(decoded,0);
+});
+
+test('compaction envelope ignores replacement history and field order in forks',t=>{
+  const {write,read}=fixture(t);
+  const parse=JSON.parse;
+  let decoded=0;
+  t.mock.method(JSON,'parse',(raw,...args)=>{
+    if(typeof raw==='string' && raw.includes('PRIVATE_REPLACEMENT')) decoded++;
+    return parse(raw,...args);
+  });
+  for(const size of [20,1800000]){
+    const payload={replacement_history:[{ordinal:10,type:'compacted',text:'PRIVATE_REPLACEMENT"}]'+'x'.repeat(size)}]};
+    for(const boundary of [{type:'compacted',payload,ordinal:3},{payload,ordinal:3,type:'compacted'}]){
+      const parent=randomUUID(),before=randomUUID(),after=randomUUID();
+      write(parent,usage(91000),boundary);
+      write(before,meta(parent,3));write(after,meta(parent,4));
+      assert.equal(read(before)?.lastUsage.totalTokens,91000);
+      assert.equal(read(after)?.compacted,true);
+    }
+  }
+  assert.equal(decoded,0);
+  const parent=randomUUID(),child=randomUUID();
+  write(parent,usage(91000),{type:'compacted',payload:{}});
+  write(child,meta(parent,4));
+  assert.equal(read(child)?.lastUsage??null,null);
+});
+
+test('deep recovery merges the compaction time with a fresh count in the fast tail',t=>{
+  const {write,read}=fixture(t),id=randomUUID();
+  const timestamp='2026-12-15T12:10:00Z';
+  write(id,{timestamp,...marker,payload:{replacement_history:['x'.repeat(1800000)]}},
+    {timestamp:'2026-12-15T12:10:01Z',...usage(13000,4)});
+  const session=read(id);
+  assert.equal(session.lastUsage.totalTokens,13000);
+  assert.equal(session.compactedAt,Date.parse(timestamp));
+});

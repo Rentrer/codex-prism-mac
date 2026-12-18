@@ -5,6 +5,8 @@
 function mountHomeStudio(onLayoutChange) {
   const EXPAND_KEY = 'codex-prism:hs-expanded-v1';
   const ARCHIVE_KEY = 'codex-prism:hs-archived-v1';
+  const SCOPE_KEY = 'codex-prism:hs-agent-v1';
+  const HEAT_KEY = 'codex-prism:hs-heat-v1';
   const METRIC_KEY = 'codex-prism:hs-metric-v1';
   const CACHE_KEY = 'codex-prism:hs-cache-v1';
   const LIVE_RL_KEY = 'codex-prism:live-rl-v1';
@@ -96,18 +98,20 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
 
   let seat = null, panelEl = null, bodyEl = null, heatTip = null, hostScrollEl = null, layoutEl = null, fitPaneEl = null, fitRo = null;
   let anchorComposer = null, isHomeNow = false, requested = false, refreshing = false;
+  let petsAboveRail = false;
   let retryTimer = 0, heatTipRaf = 0, fitRaf = 0;
   let shownHeatCell = null, pendingHeatCell = null, pendingHeatGrid = null;
   let statsSnap = null, liveRateLimits = null;
   let activeTab = 'overview'; // 'overview' | 'models' | 'quotas'
   let activeRange = 'all'; // 'all' | '30d' | '7d'
-  let activeProject = 'all';
+  let activeProject = 'all', agentScope = 'all', heatDays = 182, refreshTimeout = 0;
   let includeArchived = true;
   let metricMode = 'all'; // 'all' | 'billable'
   let isExpanded = false;
   let focusedModel = '';
   let modelsFocusCtl = null;
   let modelsExpanded = false;
+  let selectedDay = '';
   let bookPick = Math.random();
   let lastRenderKey = '';
   let animSeq = 0, animTimer = 0, animCleanTimer = 0, animRaf = 0;
@@ -128,6 +132,9 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
   } catch {}
 
   try {
+    const scope = win.localStorage?.getItem(SCOPE_KEY);
+    if (scope === 'main' || scope === 'subagent') agentScope = scope;
+    if (win.localStorage?.getItem(HEAT_KEY) === '365') heatDays = 365;
     if (win.localStorage?.getItem(EXPAND_KEY) === '1') isExpanded = true;
     if (win.localStorage?.getItem(ARCHIVE_KEY) === 'active') includeArchived = false;
     if (win.localStorage?.getItem(METRIC_KEY) === 'billable') metricMode = 'billable';
@@ -196,10 +203,10 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
     }
 
     if (nonSeatH <= 0) nonSeatH = 260;
-    const baseSeatMargins = config.mascot?.enabled ? 46 : 16;
+    const baseSeatMargins = petsAboveRail ? 88 : config.mascot?.enabled ? 46 : 16;
     const rawAvail = Math.floor(paneH - nonSeatH - baseSeatMargins - 8);
     const compact = rawAvail < 380;
-    const seatMargins = compact && config.mascot?.enabled ? 32 : baseSeatMargins;
+    const seatMargins = compact && config.mascot?.enabled && !petsAboveRail ? 32 : baseSeatMargins;
     const availH = Math.max(132, Math.floor(paneH - nonSeatH - seatMargins - 8));
 
     setAttr(seat, 'data-compact', compact ? '1' : null);
@@ -268,6 +275,21 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
     if (parts.length !== 3) return String(key || '');
     const m = Number(parts[1]), d = Number(parts[2]);
     return text(`${m}月${d}日`, `${m}/${d}`);
+  }
+
+  function fmtFullDay(key) {
+    const parts = String(key || '').split('-');
+    if (parts.length !== 3) return String(key || '');
+    const y = Number(parts[0]), m = Number(parts[1]), d = Number(parts[2]);
+    const dt = new Date(y, m - 1, d);
+    const dow = dt.getDay();
+    const wkZh = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][dow] || '';
+    const wkEn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dow] || '';
+    return text(`${m}月${d}日 ${wkZh}`, `${key} · ${wkEn}`);
+  }
+
+  function fmtHour(h) {
+    return String(h).padStart(2, '0') + ':00';
   }
 
   function displayModelName(slug) {
@@ -386,7 +408,9 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
   }
 
   function aggregate() {
-    const records = Array.isArray(statsSnap?.records) ? statsSnap.records : [];
+    const allRecords = Array.isArray(statsSnap?.records) ? statsSnap.records : [];
+    const records = agentScope === 'all' ? allRecords : allRecords.filter(r=>Boolean(r.subagent) === (agentScope === 'subagent'));
+    let estimated = false;
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const rangeDays = activeRange === '7d' ? 7 : activeRange === '30d' ? 30 : 0;
@@ -400,7 +424,7 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
     const projTotals = new Map();
     let hasArchivedAny = false;
     for (const rec of records) {
-      if (rec.archived && !rec.subagent) hasArchivedAny = true;
+      if (rec.archived) hasArchivedAny = true;
       if (!includeArchived && rec.archived) continue;
       if (!rec.project) continue;
       let pt = 0;
@@ -414,20 +438,19 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .map(([name, tokens]) => ({ name, tokens }));
 
-    if (activeProject !== 'all' && projects.length && !projects.some((p) => p.name === activeProject)) {
+    if (activeProject !== 'all' && !projects.some((p) => p.name === activeProject)) {
       activeProject = 'all';
     }
 
     let sessions = 0, activeSessions = 0, archivedSessions = 0, subagentSessions = 0;
     let messages = 0, totalTokens = 0, subagentTokens = 0;
     let totalInput = 0, totalCached = 0;
-    const allDayMap = new Map(); // Heatmap always spans 181d across current project/archive scope
+    const allDayMap = new Map();
     const rangeDaySet = new Set();
     const modelDayMap = new Map(); // dayKey -> { modelName: tokens }
     const modelMap = new Map(); // modelId -> { id, tokens, input, cached, output, subagentTokens, sessions }
 
     for (const rec of records) {
-      if (rec.archived) hasArchivedAny = true;
       if (!includeArchived && rec.archived) continue;
       if (activeProject !== 'all' && rec.project !== activeProject) continue;
 
@@ -487,15 +510,17 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
           mo.cached += mCached;
           mo.output += mOut;
           if (rec.subagent) mo.subagentTokens += mt;
-          else if (!seenModels.has(mId)) { seenModels.add(mId); mo.sessions += 1; }
+          if ((!rec.subagent || agentScope === 'subagent') && !seenModels.has(mId)) { seenModels.add(mId); mo.sessions += 1; }
         }
       }
 
       if (!touched) continue;
+      if (rec.estimated) estimated = true;
       if (rec.subagent) {
         subagentSessions += 1;
         subagentTokens += recTok;
-      } else {
+      }
+      if (!rec.subagent || agentScope === 'subagent') {
         sessions += 1;
         if (rec.archived) archivedSessions += 1;
         else activeSessions += 1;
@@ -514,10 +539,9 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
       .sort((a, b) => b.tokens - a.tokens || a.id.localeCompare(b.id));
     const favoriteModel = models[0]?.id || '';
 
-    // Exact 181-day Sunday-aligned grid & linear peak-ratio 5-level mapping from obsidian-prism usage-core.js
+    // Count calendar days in local time, including DST transitions.
     const startDay = new Date(today);
-    startDay.setDate(startDay.getDate() - 181);
-    startDay.setDate(startDay.getDate() - startDay.getDay());
+    startDay.setDate(startDay.getDate() - heatDays + 1);
     const cells = [];
     let peak = 0;
     for (const cur = new Date(startDay); cur <= today; cur.setDate(cur.getDate() + 1)) {
@@ -535,6 +559,82 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
     }
     for (const c of cells) {
       if (c.tokens > 0 && peak > 0) c.level = Math.max(1, Math.min(5, Math.ceil((c.tokens / peak) * 5)));
+    }
+
+    // Selected-day drilldown (hourly 00-23 distribution + main/subagent split + day models)
+    let dayDetail = null;
+    const selIdx = selectedDay ? cells.findIndex((c) => c.date === selectedDay) : -1;
+    if (selectedDay && selIdx < 0) selectedDay = '';
+    if (selectedDay && selIdx >= 0) {
+      const hours = Array.from({ length: 24 }, (_, hour) => ({ hour, main: 0, subagent: 0, total: 0 }));
+      const dayModels = new Map();
+      let dTotal = 0, dMain = 0, dSub = 0, dMainSess = 0, dSubSess = 0;
+      let dMessages = 0, dInput = 0, dCached = 0, dHasHourly = false, dEstimated = false;
+      for (const rec of records) {
+        if (!includeArchived && rec.archived) continue;
+        if (activeProject !== 'all' && rec.project !== activeProject) continue;
+        const d = rec.days?.[selectedDay];
+        if (!d) continue;
+        const tok = metricMode === 'billable' ? (d.b || 0) : (d.t || 0);
+        const rawTok = d.t || 0;
+        const msg = d.m || 0;
+        if (tok <= 0 && rawTok <= 0 && msg <= 0) continue;
+        if (rec.estimated) dEstimated = true;
+        dTotal += tok;
+        dMessages += msg;
+        dInput += d.i || 0;
+        dCached += d.c || 0;
+        if (rec.subagent) {
+          dSub += tok;
+          if (tok > 0 || msg > 0) dSubSess += 1;
+        } else {
+          dMain += tok;
+          if (tok > 0 || msg > 0) dMainSess += 1;
+        }
+        for (const [hk, pair] of Object.entries(d.h || {})) {
+          const hi = Number(hk);
+          if (!Number.isInteger(hi) || hi < 0 || hi > 23 || !Array.isArray(pair)) continue;
+          const ht = metricMode === 'billable' ? (pair[1] || 0) : (pair[0] || 0);
+          if (ht <= 0) continue;
+          dHasHourly = true;
+          hours[hi].total += ht;
+          if (rec.subagent) hours[hi].subagent += ht;
+          else hours[hi].main += ht;
+        }
+        for (const [mId, tuple] of Object.entries(d.ms || {})) {
+          const mt = metricMode === 'billable' ? (tuple[1] || 0) : (tuple[0] || 0);
+          if (mt > 0) dayModels.set(mId, (dayModels.get(mId) || 0) + mt);
+        }
+      }
+      let peakHour = -1, maxHourTokens = 0;
+      for (const h of hours) {
+        if (h.total > maxHourTokens) { maxHourTokens = h.total; peakHour = h.hour; }
+      }
+      let prevDate = '', nextDate = '';
+      for (let i = selIdx - 1; i >= 0; i--) {
+        if (cells[i].tokens > 0) { prevDate = cells[i].date; break; }
+      }
+      for (let i = selIdx + 1; i < cells.length; i++) {
+        if (cells[i].tokens > 0) { nextDate = cells[i].date; break; }
+      }
+      dayDetail = {
+        date: selectedDay,
+        totalTokens: dTotal,
+        mainTokens: dMain,
+        subagentTokens: dSub,
+        mainSessions: dMainSess,
+        subagentSessions: dSubSess,
+        messages: dMessages,
+        cachePct: dInput > 0 ? (dCached / dInput) * 100 : null,
+        hasHourly: dHasHourly,
+        estimated: dEstimated,
+        hours,
+        peakHour,
+        maxHourTokens,
+        models: [...dayModels.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 3),
+        prevDate,
+        nextDate,
+      };
     }
 
     // Daily columns for Models chart (exact obsidian-prism semantics: days with data >= cutoff, up to 30d or 7d)
@@ -563,6 +663,8 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
     }
 
     return {
+      heatOffset: startDay.getDay(),
+      estimated,
       hasData: Boolean(statsSnap),
       hasArchivedAny,
       projects,
@@ -580,6 +682,7 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
       favoriteModel,
       models,
       cells,
+      dayDetail,
       modelDays,
       funText,
     };
@@ -643,6 +746,11 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
     requested = true;
     if (force) {
       refreshing = true;
+      clearTimeout(refreshTimeout);
+      refreshTimeout = setTimeout(()=>{
+        refreshing = false;
+        if (!disposed && isHomeNow) render(true);
+      },15000);
       render(true);
     }
     sendHost({ type: 'requestHomeStats', force });
@@ -977,7 +1085,7 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
         : text('暂无模型用量数据。', 'No model usage data yet.');
       wrap.append(
         mk('div', 'cp-hs-empty', emptyMsg),
-        mk('div', 'cp-hs-local-note', text('仅统计本机已保存会话（不含云端）', 'Counts saved local sessions only (excludes cloud)'))
+        mk('div', 'cp-hs-local-note', localNote(data))
       );
       modelsFocusCtl = null;
       return wrap;
@@ -1204,9 +1312,160 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
     updateFocusUi(activeFocus);
     wrap.append(
       listEl,
-      mk('div', 'cp-hs-local-note', text('仅统计本机已保存会话（不含云端）', 'Counts saved local sessions only (excludes cloud)'))
+      mk('div', 'cp-hs-local-note', localNote(data))
     );
     return wrap;
+  }
+
+  function localNote(data) {
+    return text('仅统计本机已保存会话（不含云端）', 'Counts saved local sessions only (excludes cloud)') +
+      (data.estimated ? text(' · 部分用量按最后更新日估算',' · Some usage estimated by last update date') : '');
+  }
+
+  function renderDayDrilldown(detail) {
+    const card = mk('div', 'cp-hs-day', null, { 'data-day-drilldown': detail.date, role: 'region', 'aria-label': fmtFullDay(detail.date) });
+
+    // Header row: date + summary badges + prev/next/close controls
+    const head = mk('div', 'cp-hs-day-head');
+    const titleWrap = mk('div', 'cp-hs-day-title-wrap');
+    titleWrap.append(mk('span', 'cp-hs-day-date', fmtFullDay(detail.date)));
+    const metaParts = [`${fmtCompact(detail.totalTokens)} tok`];
+    const totalSess = detail.mainSessions + detail.subagentSessions;
+    if (totalSess > 0) metaParts.push(text(`${totalSess} 会话`, `${totalSess} sess`));
+    if (detail.cachePct != null) metaParts.push(text(`缓存 ${detail.cachePct.toFixed(1)}%`, `Cache ${detail.cachePct.toFixed(1)}%`));
+    titleWrap.append(mk('span', 'cp-hs-day-meta', metaParts.join(' · ')));
+
+    const nav = mk('div', 'cp-hs-day-nav');
+    const mkNav = (label, tip, targetDate, extraAttr) => {
+      const btn = mk('button', 'cp-hs-day-btn', label, { type: 'button', title: tip, 'aria-label': tip, ...extraAttr });
+      if (!targetDate && !extraAttr?.['data-day-close']) btn.disabled = true;
+      btn.onclick = () => {
+        selectedDay = extraAttr?.['data-day-close'] ? '' : targetDate;
+        render(true);
+      };
+      return btn;
+    };
+    nav.append(
+      mkNav('‹', text('上一活跃日', 'Previous active day'), detail.prevDate, { 'data-day-prev': detail.prevDate || '' }),
+      mkNav('›', text('下一活跃日', 'Next active day'), detail.nextDate, { 'data-day-next': detail.nextDate || '' }),
+      mkNav('×', text('收起当日详情', 'Close day details'), '', { 'data-day-close': '1' })
+    );
+    head.append(titleWrap, nav);
+    card.append(head);
+
+    // 24-hour distribution chart
+    const hrSection = mk('div', 'cp-hs-day-hours');
+    const hrHead = mk('div', 'cp-hs-day-subhead');
+    hrHead.append(mk('span', 'cp-hs-day-sublbl', text('当日小时分布', 'Hourly breakdown')));
+    const defaultReadout = detail.hasHourly && detail.peakHour >= 0
+      ? text(`最忙 ${fmtHour(detail.peakHour)} · ${fmtCompact(detail.maxHourTokens)}`, `Peak ${fmtHour(detail.peakHour)} · ${fmtCompact(detail.maxHourTokens)}`)
+      : '';
+    const hrReadout = mk('span', 'cp-hs-day-readout', defaultReadout);
+    hrHead.append(hrReadout);
+    hrSection.append(hrHead);
+
+    if (detail.hasHourly && detail.maxHourTokens > 0) {
+      const bars = mk('div', 'cp-hs-hr-bars', null, { 'data-hourly-chart': '1' });
+      for (const h of detail.hours) {
+        const pct = h.total > 0 ? Math.max(4, Math.round((h.total / detail.maxHourTokens) * 1000) / 10) : 0;
+        const mainShare = h.total > 0 ? (h.main / h.total) * 100 : 0;
+        const subShare = h.total > 0 ? (h.subagent / h.total) * 100 : 0;
+        const spanLbl = `${fmtHour(h.hour)}–${fmtHour((h.hour + 1) % 24)}`;
+        const tipParts = [`${spanLbl} · ${fmtCompact(h.total)} tok`];
+        if (h.total > 0 && (h.main > 0 || h.subagent > 0)) {
+          tipParts.push(text(`主 ${fmtCompact(h.main)} · 子 ${fmtCompact(h.subagent)}`, `Main ${fmtCompact(h.main)} · Sub ${fmtCompact(h.subagent)}`));
+        }
+        const tipText = tipParts.join(' · ');
+        const col = mk('div', 'cp-hs-hr-col', null, {
+          'data-hour': String(h.hour),
+          ...(h.hour === detail.peakHour ? { 'data-peak': '1' } : null),
+          ...(h.total === 0 ? { 'data-empty': '1' } : null),
+          'data-tip': tipText,
+          title: tipText,
+        });
+        if (pct > 0) {
+          const stack = mk('div', 'cp-hs-hr-stack');
+          stack.style.height = `${pct}%`;
+          if (subShare > 0) {
+            const subSeg = mk('i', 'cp-hs-hr-sub');
+            subSeg.style.height = `${subShare.toFixed(1)}%`;
+            stack.append(subSeg);
+          }
+          if (mainShare > 0) {
+            const mainSeg = mk('i', 'cp-hs-hr-main');
+            mainSeg.style.height = `${mainShare.toFixed(1)}%`;
+            stack.append(mainSeg);
+          }
+          col.append(stack);
+        }
+        bars.append(col);
+      }
+      bars.addEventListener?.('mouseover', (ev) => {
+        const col = ev.target?.closest?.('.cp-hs-hr-col');
+        const t = col?.getAttribute?.('data-tip');
+        if (t) hrReadout.textContent = t;
+      });
+      bars.addEventListener?.('mouseleave', () => {
+        hrReadout.textContent = defaultReadout;
+      });
+      const axis = mk('div', 'cp-hs-hr-axis');
+      for (const lbl of ['00', '06', '12', '18', '23']) axis.append(mk('span', '', lbl));
+      hrSection.append(bars, axis);
+    } else {
+      const emptyMsg = detail.totalTokens > 0
+        ? text('该日仅含估算总量，暂无逐小时记录', 'Estimated daily total only (no hourly timestamps)')
+        : text('该日暂无本地 Token 记录', 'No local token usage recorded on this day');
+      hrSection.append(mk('div', 'cp-hs-day-nohr', emptyMsg));
+    }
+    card.append(hrSection);
+
+    // Main vs Subagent split bar
+    const split = mk('div', 'cp-hs-day-split', null, { 'data-day-split': '1' });
+    const denom = detail.mainTokens + detail.subagentTokens;
+    const mainPct = denom > 0 ? Math.round((detail.mainTokens / denom) * 1000) / 10 : 0;
+    const subPct = denom > 0 ? Math.max(0, Math.round((100 - mainPct) * 10) / 10) : 0;
+    const legend = mk('div', 'cp-hs-split-legend');
+    const mkItem = (kind, lbl, tok, pct, sess) => {
+      const it = mk('span', 'cp-hs-split-item', null, { 'data-kind': kind });
+      it.append(
+        mk('i', 'cp-hs-split-dot', null, { 'aria-hidden': 'true' }),
+        mk('span', 'cp-hs-split-lbl', lbl),
+        mk('span', 'cp-hs-split-val', `${fmtCompact(tok)}${denom > 0 ? ` (${pct.toFixed(pct % 1 ? 1 : 0)}%)` : ''}`),
+        ...(sess > 0 ? [mk('span', 'cp-hs-split-sess', text(`· ${sess} 会话`, `· ${sess}`))] : [])
+      );
+      return it;
+    };
+    legend.append(
+      mkItem('main', text('主会话', 'Main'), detail.mainTokens, mainPct, detail.mainSessions),
+      mkItem('sub', text('子代理', 'Subagent'), detail.subagentTokens, subPct, detail.subagentSessions)
+    );
+    const bar = mk('div', 'cp-hs-day-split-bar');
+    if (denom > 0) {
+      if (detail.mainTokens > 0) {
+        const mSeg = mk('i', 'cp-hs-split-main');
+        mSeg.style.width = `${mainPct}%`;
+        bar.append(mSeg);
+      }
+      if (detail.subagentTokens > 0) {
+        const sSeg = mk('i', 'cp-hs-split-sub');
+        sSeg.style.width = `${subPct}%`;
+        bar.append(sSeg);
+      }
+    }
+    split.append(legend, bar);
+    card.append(split);
+
+    if (detail.models.length) {
+      const mRow = mk('div', 'cp-hs-day-models');
+      for (const [mId, tok] of detail.models) {
+        const chip = mk('span', 'cp-hs-day-model');
+        chip.append(mk('span', 'cp-hs-day-model-name', displayModelName(mId)), mk('span', 'cp-hs-day-model-tok', fmtCompact(tok)));
+        mRow.append(chip);
+      }
+      card.append(mRow);
+    }
+
+    return card;
   }
 
   function renderOverviewMain(data) {
@@ -1228,7 +1487,7 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
     const favName = displayModelName(data.favoriteModel);
 
     const kpis = [
-      ['sessions', text('会话数', 'Sessions'), fmtInt(data.sessions), archSub, `${data.sessions}${data.subagentSessions > 0 ? ` + ${data.subagentSessions} ${text('子代理', 'subagents')}` : ''}`],
+      ['sessions', text('会话数', 'Sessions'), fmtInt(data.sessions), archSub, `${data.sessions}${agentScope === 'all' && data.subagentSessions > 0 ? ` + ${data.subagentSessions} ${text('子代理', 'subagents')}` : ''}`],
       ['messages', text('消息数', 'Messages'), fmtInt(data.messages), '', String(data.messages)],
       ['tokens', metricMode === 'billable' ? text('计费 Token', 'Billable tokens') : text('Token 总量', 'Total tokens'), fmtCompact(data.totalTokens), tokSub, `${fmtInt(data.totalTokens)} ${text('Token', 'tokens')}`],
       ['days', text('活跃天数', 'Active days'), fmtInt(data.activeDays), '', String(data.activeDays)],
@@ -1250,19 +1509,45 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
     }
     frag.push(stats);
 
-    // Contribution Heatmap (181d Sunday-aligned, linear peak-ratio 5 levels)
+    const span = mk('div','cp-hs-pills cp-hs-span',null,{role:'group','aria-label':text('热力图范围','Heatmap range')});
+    for (const [n,title] of [[182,text('半年','6 months')],[365,text('全年','1 year')]]) {
+      const b = mk('button','cp-hs-pill',title,{type:'button','data-heat-days':String(n),
+        'aria-pressed':String(heatDays===n),...(heatDays===n ? {'data-active':''} : {})});
+      b.onclick=()=>{
+        heatDays=n;
+        try { win.localStorage?.setItem(HEAT_KEY,String(n)); } catch {}
+        render(true);
+      };
+      span.append(b);
+    }
+    frag.push(span);
     const heat = mk('div', 'cp-hs-heat', null, { ...skA, 'data-local-only': '1' });
     const heatFrag = isFn(doc.createDocumentFragment) ? doc.createDocumentFragment() : heat;
+    heat.setAttribute('data-span', String(heatDays));
+    for (let i=0;i<data.heatOffset;i++) heatFrag.append(mk('span','',null,{'aria-hidden':'true'}));
     for (const c of data.cells) {
       const tipParts = [`${fmtShortDay(c.date)} — ${fmtCompact(c.tokens)} ${text('Token', 'tokens')}`];
       if (c.sessions > 0) tipParts.push(text(`${c.sessions} 会话`, `${c.sessions} sess`));
       if (c.cachePct != null) tipParts.push(text(`缓存 ${c.cachePct.toFixed(1)}%`, `Cache ${c.cachePct.toFixed(1)}%`));
       const tip = skeleton ? '' : tipParts.join(' · ');
-      heatFrag.append(mk('span', 'cp-hs-cell', null, skeleton ? { 'data-level': c.level } : {
+      const isSel = !skeleton && selectedDay === c.date;
+      const cellEl = mk('span', 'cp-hs-cell', null, skeleton ? { 'data-level': c.level } : {
         'data-level': c.level,
+        'data-date': c.date,
         'data-tip': tip,
         'aria-label': tip,
-      }));
+        role: 'button',
+        tabindex: '0',
+        'aria-pressed': String(isSel),
+        ...(isSel ? { 'data-selected': '1' } : null),
+      });
+      if (!skeleton) {
+        cellEl.onclick = () => {
+          selectedDay = selectedDay === c.date ? '' : c.date;
+          render(true);
+        };
+      }
+      heatFrag.append(cellEl);
     }
     if (heatFrag !== heat) heat.append(heatFrag);
     heatTip = mk('span', 'cp-hs-tip', '', { 'aria-hidden': 'true' });
@@ -1271,11 +1556,25 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
       const cell = ev.target?.closest?.('.cp-hs-cell');
       if (cell) showHeatTip(cell, heat);
     });
+    heat.addEventListener?.('keydown', (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      const cell = ev.target?.closest?.('.cp-hs-cell[data-date]');
+      if (!cell) return;
+      ev.preventDefault?.();
+      const dk = cell.getAttribute('data-date') || '';
+      if (!dk) return;
+      selectedDay = selectedDay === dk ? '' : dk;
+      render(true);
+    });
     heat.addEventListener?.('mouseleave', hideHeatTip);
     frag.push(heat);
 
+    if (!skeleton && data.dayDetail) {
+      frag.push(renderDayDrilldown(data.dayDetail));
+    }
+
     if (data.funText) frag.push(mk('span', 'cp-hs-fun', data.funText));
-    frag.push(mk('div', 'cp-hs-local-note', text('仅统计本机已保存会话（不含云端）', 'Counts saved local sessions only (excludes cloud)')));
+    frag.push(mk('div', 'cp-hs-local-note', localNote(data)));
     return frag;
   }
 
@@ -1307,6 +1606,7 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
 
     syncExpandedAttrs();
     setAttr(seat, 'data-mascot-clear', config.mascot?.enabled ? '1' : null);
+    setAttr(seat, 'data-pets-above-rail', petsAboveRail ? '1' : null);
     if (layoutEl !== homeLayout) {
       layoutEl?.removeAttribute?.('data-cp-hs-layout');
       layoutEl = homeLayout;
@@ -1333,7 +1633,7 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
     const q = resolveQuotaData();
     const key = [
       config.language, de.lang, mode(), palette(), config.accent,
-      activeTab, activeRange, activeProject, +includeArchived, metricMode, +isExpanded,
+      activeTab, activeRange, activeProject, agentScope, heatDays, selectedDay, +includeArchived, metricMode, +isExpanded,
       +modelsExpanded, +refreshing, statsSnap?.sig || '',
       q ? `${q.pace}:${q.windows.map((w) => Math.round(w.rem)).join(',')}` : '',
     ].join('|');
@@ -1384,6 +1684,18 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
         };
         headRight.append(sel);
       }
+
+      const scope = mk('select','cp-hs-select',null,{'data-agent-scope':'1','aria-label':text('会话类型','Session type')});
+      for (const [value,label] of [['all',text('全部会话','All sessions')],['main',text('主会话','Main')],['subagent',text('子代理','Subagents')]]) {
+        scope.append(mk('option','',label,{value}));
+      }
+      scope.value=agentScope;
+      scope.onchange=()=>{
+        agentScope=scope.value;
+        try { win.localStorage?.setItem(SCOPE_KEY,agentScope); } catch {}
+        render(true);
+      };
+      headRight.append(scope);
 
       if (data.hasData && (data.hasArchivedAny || !includeArchived)) {
         const archBtn = mk('button', 'cp-hs-tg', null, {
@@ -1489,6 +1801,8 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
   }
 
   function unmount() {
+    clearTimeout(refreshTimeout);
+    refreshing = false;
     clearTimeout(retryTimer);
     retryTimer = 0;
     if (fitRaf && isFn(win.cancelAnimationFrame)) {
@@ -1514,13 +1828,18 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
 
   listen(win, 'resize', scheduleViewportFit);
   listen(win, 'keydown', (ev) => {
-    if (ev.key === 'Escape' && focusedModel && activeTab === 'models' && seat?.isConnected) {
+    if (ev.key !== 'Escape' || !seat?.isConnected) return;
+    if (focusedModel && activeTab === 'models') {
       focusedModel = '';
       modelsFocusCtl?.setFocus?.('');
+    } else if (selectedDay && activeTab === 'overview') {
+      selectedDay = '';
+      render(true);
     }
   });
 
-  function update({ box, home }) {
+  function update({ box, home, aboveRail }) {
+    petsAboveRail = Boolean(aboveRail && config.mascot?.enabled);
     const enteringHome = Boolean(home) && !isHomeNow;
     anchorComposer = box || null;
     isHomeNow = Boolean(home);
@@ -1536,6 +1855,7 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
   }
 
   function setStats(payload) {
+    clearTimeout(refreshTimeout);
     refreshing = false;
     clearTimeout(retryTimer);
     retryTimer = 0;

@@ -111,8 +111,27 @@ html[data-codex-prism-perf-mode="performance"] #codex-prism-task-island {
 
 /* The row sizes the pill independently of the previous frame and entrance scale. */
 .cp-ti-row {
+  appearance:none;background:none;border:0;color:inherit;font-family:inherit;font-size:inherit;font-weight:inherit;line-height:inherit;cursor:pointer;
   display:flex;align-items:center;gap:8px;height:32px;padding:0 12px 0 9px;
   white-space:nowrap;box-sizing:border-box;
+}
+
+.cp-ti-row:focus-visible { outline:2px solid var(--signal);outline-offset:-3px;border-radius:16px; }
+.cp-ti-pin { display:none;color:var(--ti-muted); }
+#codex-prism-task-island[data-expanded] .cp-ti-pin { display:flex; }
+#codex-prism-task-island[data-pinned] .cp-ti-pin { color:var(--signal); }
+#codex-prism-task-island [hidden],.cp-ti-mark:empty,.cp-ti-row .cp-fail:empty,
+.cp-status-meta > :empty { display:none!important; }
+.cp-ti-check { display:flex; }
+.cp-ti-mark { display:grid;place-items:center;width:16px;height:16px;border-radius:50%; }
+#codex-prism-task-island[data-phase="approval"] .cp-ti-mark {
+  background:color-mix(in srgb,var(--signal) 16%,transparent);
+}
+#codex-prism-task-island[data-phase="approval"][data-morph] .cp-ti-mark {
+  animation:cp-ti-attention 2.2s ease-in-out infinite;
+}
+@keyframes cp-ti-attention {
+  50% { box-shadow:0 0 8px color-mix(in srgb,var(--signal) 55%,transparent); }
 }
 
 .cp-status-title {
@@ -162,11 +181,34 @@ html[data-codex-prism-perf-mode="performance"] #codex-prism-task-island {
   min-width:0;flex-wrap:wrap;align-content:flex-start;height:16px;line-height:16px;overflow:hidden;
   color:color-mix(in srgb,var(--cp-ink) 76%,transparent);
 }
+/* Start the first line with a zero-width item. Even the first real metric
+   can then wrap out of view when it cannot fit as a whole. */
+.cp-status-meta::before { content:"";flex:none;width:0;height:16px;margin-right:-7px; }
 .cp-status-meta > span { flex:none; }
-.cp-status-meta > .cp-fail { order:-1; }
-#codex-prism-task-island:not([data-compact]) .cp-status-title { flex:none; }
-.cp-status-meta:empty,
-#codex-prism-task-island[data-compact] .cp-status-meta { display:none; }
+.cp-ti-row .cp-fail { flex:none;font-size:11px; }
+#codex-prism-task-island:not([data-tiny]) .cp-status-title { flex:none; }
+.cp-status-meta:not(:has(> :not(:empty))) { display:none; }
+#codex-prism-task-island[data-compact] {
+  & .cp-ti-row { gap:5px;padding-inline:7px; }
+  & .cp-status-files, & .cp-pass { display:none; }
+  & .cp-status-meta:has(.cp-status-steps:empty):has(.cp-status-tps:empty) { display:none; }
+  & .cp-status-steps:not(:empty) ~ .cp-status-tps { display:none; }
+  & .cp-status-steps[data-fraction] { font-size:0; }
+  & .cp-status-steps[data-fraction]::before { content:attr(data-fraction);font-size:11px; }
+  & .cp-status-clock { padding-left:5px; }
+}
+#codex-prism-task-island[data-tiny] {
+  & .cp-ti-row { gap:3px;padding-inline:5px; }
+  & .cp-status-clock { padding-left:3px;font-size:11px; }
+  & .cp-status-title { font-size:11px; }
+  & .cp-status-meta, & .cp-ti-pin { display:none; }
+  & .cp-fail:not(:empty) { font-size:0; }
+  & .cp-fail:not(:empty)::before { content:"×";font-size:14px;font-weight:700; }
+}
+#codex-prism-task-island[data-tiny][data-pinned] .cp-ti-pin {
+  display:flex;position:absolute;top:1px;right:11px;pointer-events:none;
+  & svg { width:8px;height:8px; }
+}
 .cp-status-tps { font-family:"SF Mono",Menlo,Consolas,ui-monospace,monospace;font-size:11px; }
 .cp-pass { color:light-dark(#136434,#90e2b4); }
 .cp-fail { color:light-dark(#a33530,#ff958a); }
@@ -193,8 +235,12 @@ html[data-codex-prism-perf-mode="performance"] #codex-prism-task-island {
 }
 
 .cp-ti-detail-inner {
-  overflow:hidden;min-height:0;
+  overflow:auto;min-height:0;overscroll-behavior:contain;scrollbar-width:thin;
 }
+.cp-ti-plan { display:flex;align-items:center;gap:10px;padding:1px 11px 5px;color:var(--signal);font-size:11px; }
+.cp-ti-progress { flex:1;height:4px;border-radius:4px;overflow:hidden;background:var(--cp-line); }
+.cp-ti-fill { height:100%;background:var(--signal);border-radius:inherit;transform-origin:left; }
+#codex-prism-task-island[data-morph] .cp-ti-fill { transition:transform 220ms ease; }
 
 .cp-ti-stats {
   display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;
@@ -207,12 +253,23 @@ html[data-codex-prism-perf-mode="performance"] #codex-prism-task-island {
 }
 
 .cp-ti-stat-lbl {
+  display:flex;align-items:center;justify-content:space-between;gap:3px;
   font-size:10px;line-height:13px;color:var(--ti-muted);overflow-wrap:anywhere;
 }
+.cp-ti-stat-lbl svg { width:46px;min-width:0;height:13px;fill:none;stroke:var(--signal);stroke-width:1.6;stroke-linejoin:round; }
+.cp-ti-stat-lbl svg:not(:has(path[d])) { display:none; }
 
-@container (width < 250px) {
+@container (width < 320px) {
+  .cp-ti-stat-lbl svg { width:40%; }
+  .cp-ti-stats { gap:4px;padding:4px 7px; }
+  .cp-ti-stat { padding:3px 4px;gap:1px; }
+  .cp-ti-stat .cp-ti-stat-val { font-size:10.5px;line-height:13px; }
+  .cp-ti-plan { padding-bottom:2px; }
+}
+@container (width < 256px) {
   .cp-ti-stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .cp-ti-stat:last-child { grid-column:1/-1; }
+  .cp-ti-stat { padding:2px 4px; }
+  .cp-ti-foot { padding:1px 8px 5px; }
 }
 
 .cp-ti-stat-val {
@@ -222,9 +279,11 @@ html[data-codex-prism-perf-mode="performance"] #codex-prism-task-island {
 }
 
 .cp-ti-foot {
-  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  display:flex;align-items:center;justify-content:space-between;gap:2px 8px;flex-wrap:wrap;
   padding:2px 10px 9px;
 }
+.cp-ti-background { font-size:11px;color:var(--signal); }
+.cp-ti-background:empty { display:none; }
 
 .cp-ti-model {
   font-size:11px;color:var(--ti-muted);min-width:0;overflow-wrap:anywhere;
@@ -247,6 +306,7 @@ html:has([role="dialog"][aria-modal="true"]:not([hidden])) #codex-prism-task-isl
 
 @media (prefers-reduced-motion:reduce) {
   #codex-prism-task-island,
+  #codex-prism-task-island .cp-ti-mark,
   #codex-prism-task-island .cp-status-orbit::before,
   #codex-prism-task-island .cp-status-orbit > i,
   #codex-prism-task-island .cp-ti-detail {

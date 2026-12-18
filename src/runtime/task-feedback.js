@@ -7,7 +7,20 @@
 // A monotonic clock with a common epoch for the main and detached windows.
 const taskNow = () => (Number.isFinite(performance.timeOrigin) ? performance.timeOrigin : 0) + performance.now();
 
-function mountTaskClocks(isActive, onChange) {
+// Sidebar rows and notifications can carry either an unqualified ID or host:ID.
+function taskIdentity(raw, host) {
+  if (typeof raw !== 'string') return null;
+  const parts = /^(?:([\w.-]{1,100}):)?([\w-]{1,100})$/.exec(raw);
+  if (!parts || (host && parts[1] && host !== parts[1])) return null;
+  const owner = host || parts[1] || 'local';
+  if (typeof owner !== 'string' || !/^[\w.-]{1,100}$/.test(owner)) return null;
+  const id = parts[2].toLowerCase();
+  return { id, scope: owner + ':' + id };
+}
+
+const taskTurnKey = turn => turn?.closest?.('[data-content-search-turn-key]')?.dataset?.contentSearchTurnKey || turn?.dataset?.turnId;
+
+function mountTaskClocks(isActive, onChange, onCountChange) {
   const records = new Map();
   let nodes, channel;
   const instId = typeof instance === 'string' && instance ? instance : 'local';
@@ -136,28 +149,60 @@ function mountTaskClocks(isActive, onChange) {
     if (fromHost) record.confirmed = true;
     return record;
   }
+  // A thread can have only one running turn. A newer start or a terminal
+  // thread status also retires a background turn whose completion was missed.
+  function retire(scope, exceptId) {
+    for (const item of records.values()) {
+      if (!item.running || item.scope !== scope || item.id === exceptId) continue;
+      item.running = false;
+      if (!isActive(item)) records.delete(item.key);
+    }
+  }
   listen(win, 'message', (event) => {
     const msg = event?.data;
-    if (msg?.type !== 'mcp-notification' || (msg.method !== 'turn/started' && msg.method !== 'turn/completed') || !enabled() ||
+    if (msg?.type !== 'mcp-notification' || !['turn/started','turn/completed','thread/status/changed'].includes(msg.method) || !enabled() ||
        event.source !== win || event.origin !== win.location?.origin) return;
     const { threadId, turnId, turn } = msg.params || {};
     const id = turnId || turn?.id;
-    if (!valid(id) || !valid(threadId)) return;
-    const scope = getThread(msg.hostId, threadId);
+    const thread = taskIdentity(threadId, msg.hostId);
+    if (!thread) return;
+    const { scope } = thread;
+    if (msg.method === 'thread/status/changed') {
+      if (['idle','systemError','notLoaded'].includes(msg.params.status?.type)) {
+        retire(scope);
+        onCountChange();
+      }
+      return;
+    }
+    if (!valid(id)) return;
     if (msg.method === 'turn/completed') {
       const record = records.get(scope + '/' + id);
       // Keep the visible clock until the host renders its final state.
-      if (record && !isActive(record)) records.delete(record.key);
+      if (record) {
+        record.running = false;
+        if (!isActive(record)) records.delete(record.key);
+        onCountChange();
+      }
       return;
     }
     const raw = turn?.startedAtMs ?? turn?.startedAt;
     const at = Number.isFinite(raw) && raw < 1e11 ? raw * 1000 : raw;
     const reported = plausible(at);
-    remember(scope, id, reported ? Math.min(at, taskNow()) : taskNow(), { fromHost: true, reported });
+    retire(scope, id);
+    remember(scope, id, reported ? Math.min(at, taskNow()) : taskNow(), { fromHost: true, reported }).running = true;
+    onCountChange();
   });
+  function otherTasks(scope) {
+    if (!scope) return 0;
+    const others = new Set();
+    for (const item of records.values()) {
+      if (item.running && item.scope !== scope && plausible(item.at)) others.add(item.scope);
+    }
+    return others.size;
+  }
   function resolve(box, turn, previous) {
     if (!enabled()) return previous || { at: taskNow() };
-    const id = turn?.closest?.('[data-content-search-turn-key]')?.dataset?.contentSearchTurnKey || turn?.dataset?.turnId;
+    const id = taskTurnKey(turn);
     nodes ??= new WeakMap();
     const saved = turn ? nodes.get(turn) : null;
     if (saved && saved.id === id && isUUID(id) && records.get(saved.key) === saved) return saved;
@@ -207,33 +252,85 @@ function mountTaskClocks(isActive, onChange) {
     channel?.close?.(); channel = null;
     records.clear(); nodes = null;
   }
-  return { resolve, adjust, finish, clear };
+  const peek = (scope, id) => records.get(scope + '/' + id);
+  return { resolve, adjust, finish, clear, otherTasks, getSelectedScope, peek };
 }
 
 function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
   const LONG_TASK_MS = 20_000;
-  let box, pane, bar, chip, label, clock, meta, glyph, beam, flowAnim, enter, expiry, clockTimer;
-  let detTokEl, detCacheEl, detFilesEl, detModelEl, scrollBtnEl;
-  let live = { phase: 'idle' }, demo, started = 0, stamp = '', lastPhase = 'idle', placed = false;
+  let box, pane, bar, chip, ui, beam, flowAnim, enter, expiry, clockTimer;
+  let clock, pinned = false, fading = false;
+  const animateIsland = () => moving() && !doc.hidden && !config.performanceMode;
+  let live = { phase: 'idle' }, demo, started = null, stamp = '', lastPhase = 'idle', placed = false;
   let intent = -Infinity, timing = null;
   let telemetryTaskStartAt = 0;
-  let telemetryProgress = { turns: 0, turnSteps: 0, totalSteps: 0 };
+  let telemetryProgress = { calls: null, context: null };
+  function resetTelemetry() {
+    telemetryTaskStartAt = 0;
+    telemetryProgress = { calls: null, context: null };
+  }
   let hovered = false, expanded = false, hoverTimer = 0, leaveTimer = 0;
   let pendingReturn = null, returnHoldTimer = 0, returnPulse = false;
+  let finalDuration = null;
+
+  // A host-reported start can predate the local monotonic clock's origin.
+  const elapsedSince = at => Number.isFinite(at) ? Math.max(0, taskNow() - at) : 0;
+  const finishedElapsed = () => demo ? elapsedSince(started) : finalDuration ?? 0;
+  const terminal = phase => phase === 'done' || phase === 'error' || phase === 'stopped';
 
   function setStart(at) {
     if (started === at) return;
     started = at;
-    if (clock) tick(true);
+    if (clock) tick();
   }
   const isActive = (record) => record === timing && live.phase === 'working';
   const clocks = mountTaskClocks(isActive, (record) => {
     if (!demo && isActive(record)) setStart(record.at);
+  }, () => {
+    if (chip && !doc.hidden && !demo && live.phase === 'working') updateIsland(live);
   });
 
   // Passive live token stream state (numeric counts only, zero text)
-  let stream = null;
+  let stream = null, suspended = null;
   const resetStream = () => { stream = null; };
+  function activeScope(target = box) {
+    const selected = clocks.getSelectedScope(target);
+    const active = currentThread(target);
+    if (!active) return selected || timing?.scope;
+    const id = active.toLowerCase();
+    if (id.includes(':')) return active;
+    return selected?.endsWith(':' + id) ? selected : timing?.scope?.endsWith(':' + id) ? timing.scope : '';
+  }
+  function matchesThread(thread, target = box) {
+    const scope = activeScope(target);
+    if (scope) return scope === thread.scope;
+    const active = currentThread(target);
+    if (active) return active.toLowerCase() === thread.id;
+    // A missing sidebar is not a switch. Keep counting other starts in clocks.
+    return !stream || stream.finished || stream.thread.scope === thread.scope;
+  }
+  function newStream(thread, turnKey, stage) {
+    return { thread, turnKey, stage, sawStart: stage === 'thinking', plan: null, tps: 0, cachePct: null, context: null,
+      baseOut: null, lastOut: 0, lastSampleOut: 0, lastReason: 0, lastSampleAt: performance.now(),
+      turnOut: null, samples: [] };
+  }
+
+  function planCounts(plan) {
+    // Only count status enums. Do not inspect step text or explanation.
+    if (!Array.isArray(plan) || !plan.length) return null;
+    let done = 0;
+    for (const item of plan) {
+      const status = item?.status;
+      if (status === 'completed') done++;
+      else if (status !== 'pending' && status !== 'inProgress' && status !== 'in_progress') return null;
+    }
+    return { done, total: plan.length };
+  }
+
+  function contextPercent(used, limit) {
+    return Number.isSafeInteger(used) && used >= 0 && Number.isSafeInteger(limit) && limit > 0
+      ? Math.min(100, Math.round(100 * used / limit)) : null;
+  }
 
   function fmtTok(n) {
     const v = Number(n) || 0;
@@ -296,7 +393,7 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
 
   function syncClockFromLive(force = false, turnNode = null) {
     if (demo) return;
-    let hostSec = readHostElapsedSec(turnNode);
+    let hostSec = stream?.previousTurn ? -1 : readHostElapsedSec(turnNode);
     if (hostSec < 0 && telemetryTaskStartAt > 0) {
       const diff = Math.floor((Date.now() - telemetryTaskStartAt) / 1000);
       if (diff >= 0 && diff < 86400) hostSec = diff;
@@ -304,7 +401,7 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
     if (hostSec < 0) return;
     const now = taskNow();
     const candidateAt = now - hostSec * 1000;
-    const localSec = started > 0 ? Math.max(0, Math.floor((now - started) / 1000)) : -1;
+    const localSec = Number.isFinite(started) ? Math.max(0, Math.floor((now - started) / 1000)) : -1;
     if (force || localSec < 0 || Math.abs(hostSec - localSec) >= 2) {
       started = candidateAt;
       if (timing) clocks.adjust(timing, candidateAt);
@@ -316,7 +413,8 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
     const effortBtn = target.querySelector('[data-selected-reasoning-effort],[data-composer-navigation-target="reasoning"]');
     const effort = effortBtn?.getAttribute?.('data-selected-reasoning-effort') ||
       effortBtn?.querySelector?.('[data-reasoning-effort]')?.textContent?.trim() || '';
-    let model = target.querySelector('[data-model-selection-label],[data-selected-model]')?.textContent?.trim() || '';
+    const label = target.querySelector('[data-model-selection-label],[data-selected-model]');
+    let model = label?.getAttribute?.('data-selected-model') || label?.textContent?.trim() || '';
     if (!model && effortBtn?.parentElement) {
       const sib = [...effortBtn.parentElement.querySelectorAll('button')].find(
         (b) => b !== effortBtn && b.textContent?.trim() && /gpt|codex|o[134]|astra|sol|terra|luna/i.test(b.textContent)
@@ -324,6 +422,29 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
       if (sib) model = sib.textContent.trim();
     }
     return model ? (effort ? `${model} · ${effort}` : model) : '';
+  }
+
+  const modelControls = '[data-model-selection-label],[data-selected-model],[data-selected-reasoning-effort],[data-composer-navigation-target="reasoning"],[data-reasoning-effort]';
+  function refreshModel() {
+    if (ui && !doc.hidden) write(ui.model, text('模型：', 'Model: ') + (readModelLabel(box) || 'Codex'));
+  }
+  // Only watch the open drawer's composer. Ignore typing and unrelated UI changes.
+  const modelObserver = typeof MutationObserver === 'undefined' ? null : new MutationObserver(changes => {
+    for (const change of changes) {
+      const parent = change.target.nodeType === 1 ? change.target : change.target.parentElement;
+      if (change.type === 'attributes' || parent?.closest(modelControls) ||
+          [...change.addedNodes, ...change.removedNodes].some(n=>n.matches?.(modelControls) || n.querySelector?.(modelControls))) {
+        refreshModel();
+        break;
+      }
+    }
+  });
+  function watchModel() {
+    modelObserver?.disconnect();
+    if (!expanded || !box) return;
+    refreshModel();
+    modelObserver?.observe(box, {subtree:true,childList:true,characterData:true,
+      attributeFilter:['data-selected-model','data-selected-reasoning-effort','data-model-selection-label','data-reasoning-effort']});
   }
 
   function refreshStreamStage(previous) {
@@ -335,31 +456,87 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
     }
   }
 
+  function finishSuspended(phase) {
+    if (!suspended.working) return;
+    suspended.durationMs ??= elapsedSince(suspended.at);
+    if (phase === 'done' || phase === 'error') {
+      pendingReturn = { state: {phase}, durationMs: suspended.durationMs, shown:false };
+    }
+    suspended.working = false;
+    if (stream && stream.turnKey === suspended.key) stream.finished = true;
+    const record = suspended.scope && suspended.key && clocks.peek(suspended.scope, suspended.key);
+    if (record) clocks.finish(record);
+  }
+
   function onStreamMessage(event) {
     const msg = event?.data;
-    if (msg?.type !== 'mcp-notification' || (msg.method !== 'thread/tokenUsage/updated' && msg.method !== 'turn/started')) return;
+    if (msg?.type !== 'mcp-notification' ||
+        !['thread/tokenUsage/updated', 'turn/started', 'turn/plan/updated', 'turn/completed'].includes(msg.method)) return;
     if (event.source !== win || event.origin !== win.location?.origin || disposed || !config.enabled) return;
+    if (doc.hidden && (!suspended || !config.taskIsland)) return;
     if (!config.taskIsland && !(config.petWorkbench && config.mascot.enabled)) return;
     const previous = resolveKind(live);
     const { threadId, turnId, turn, tokenUsage } = msg.params || {};
-    const key = turnId || turn?.id || '';
-    if (typeof threadId !== 'string' || !/^[\w-]{1,100}$/.test(threadId)) return;
-    const active = currentThread();
-    if (active && !threadId.toLowerCase().includes(active)) return;
-    const now = performance.now();
-
+    const key = turnId || turn?.id;
+    const thread = taskIdentity(threadId, msg.hostId);
+    if (!thread || typeof key !== 'string' || !/^[\w-]{1,100}$/.test(key)) return;
+    if (suspended) {
+      // No sidebar, transcript or composer queries during sleep.
+      const owner = suspended.scope ? thread.scope === suspended.scope
+        : suspended.id ? thread.id === suspended.id : key === suspended.key;
+      if (!owner || (msg.method !== 'turn/started' && suspended.key && key !== suspended.key)) return;
+      if (msg.method === 'turn/completed') {
+        const phase = turn?.status === 'completed' ? 'done' : turn?.status === 'failed' ? 'error' : null;
+        if (suspended.key === key && (phase || turn?.status === 'interrupted')) finishSuspended(phase);
+        return;
+      }
+    } else if (msg.method === 'turn/completed' || !matchesThread(thread)) return;
+    const sameThread = stream?.thread.scope === thread.scope;
+    const sameTurn = sameThread && stream.turnKey === key;
     if (msg.method === 'turn/started') {
-      stream = {
-        threadId, turnKey: key, stage: 'thinking', tps: 0, cachePct: null,
-        baseOut: null, baseReason: null, baseTotal: null,
-        lastOut: 0, lastReason: 0, lastTotal: 0,
-        turnOut: 0, turnReason: 0, turnTotal: 0,
-        lastSampleAt: now, lastSampleOut: 0,
-      };
+      if (sameTurn) return;
+      if (suspended) {
+        suspended.scope = thread.scope;
+        suspended.key = key;
+        suspended.at = taskNow();
+        suspended.working = true;
+        suspended.durationMs = null;
+        pendingReturn = null;
+      } else if (!sameThread && !activeScope() && !currentThread() && timing?.id && timing.id !== key) return;
+      const previousTurn = !suspended && timing?.id !== key ? timing?.id : null;
+      const nextTurn = !!stream || !!previousTurn;
+      const baseline = sameThread && stream.baseOut !== null ? stream : null;
+      stream = newStream(thread, key, 'thinking');
+      if (nextTurn) {
+        stream.previousTurn = previousTurn;
+        stream.previousStart = telemetryTaskStartAt;
+        resetTelemetry();
+        if (!suspended && live.phase === 'working' && timing?.id !== key) {
+          // The notification can lead the transcript by several layout passes.
+          if (timing?.scope === thread.scope && !timing.running) clocks.finish(timing, live.turn);
+          timing = clocks.peek(thread.scope, key) || { id:key, scope:thread.scope, at:taskNow() };
+          if (!demo) setStart(timing.at);
+        }
+      }
+      if (baseline) {
+        stream.baseOut = stream.lastOut = stream.lastSampleOut = baseline.lastOut;
+        stream.lastReason = baseline.lastReason;
+      }
       refreshStreamStage(previous);
       return;
     }
-
+    // Late events must never replace the current turn. A mounted transcript can
+    // also identify the turn when Prism was loaded after its start notification.
+    if (!sameTurn && timing?.id && timing.id !== key) return;
+    if (!sameTurn && stream) return;
+    if (msg.method === 'turn/plan/updated') {
+      if (!config.taskIsland || demo || (!sameTurn && (suspended?.key || timing?.id) !== key)) return;
+      stream ??= newStream(thread, key, 'working');
+      stream.plan = planCounts(msg.params.plan);
+      refreshStreamStage(previous);
+      return;
+    }
+    const now = performance.now();
     const tot = tokenUsage?.total || tokenUsage?.total_token_usage;
     const last = tokenUsage?.last || tokenUsage?.last_token_usage;
     const pick = (o, a, b) => {
@@ -369,54 +546,52 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
     const tOut = pick(tot, 'outputTokens', 'output_tokens');
     const tReason = pick(tot, 'reasoningOutputTokens', 'reasoning_output_tokens') ?? 0;
     const tIn = pick(tot, 'inputTokens', 'input_tokens');
-    const tTotal = pick(tot, 'totalTokens', 'total_tokens') ?? (tIn != null && tOut != null ? tIn + tOut : null);
-    if (tOut == null && tTotal == null) return;
+    if (tOut == null) return;
 
     const lIn = pick(last, 'inputTokens', 'input_tokens') ?? tIn;
     const lCached = pick(last, 'cachedInputTokens', 'cached_input_tokens') ?? pick(tot, 'cachedInputTokens', 'cached_input_tokens') ?? 0;
     const cachePct = lIn > 0 ? Math.min(100, Math.max(0, (lCached / lIn) * 100)) : null;
 
-    if (!stream || stream.threadId !== threadId || (key && stream.turnKey && stream.turnKey !== key)) {
-      stream = {
-        threadId, turnKey: key, stage: 'working', tps: 0, cachePct,
-        baseOut: tOut ?? 0, baseReason: tReason, baseTotal: tTotal ?? 0,
-        lastOut: tOut ?? 0, lastReason: tReason, lastTotal: tTotal ?? 0,
-        turnOut: 0, turnReason: 0, turnTotal: 0,
-        lastSampleAt: now, lastSampleOut: tOut ?? 0,
-      };
-    }
-
+    stream ??= newStream(thread, key, 'working');
+    const limit = tokenUsage.modelContextWindow ?? tokenUsage.model_context_window;
+    const context = contextPercent(pick(last, 'totalTokens', 'total_tokens'), limit);
+    if (context != null) stream.context = context;
     if (stream.baseOut === null) {
-      stream.baseOut = tOut ?? 0;
-      stream.baseReason = tReason;
-      stream.baseTotal = tTotal ?? 0;
-      stream.lastOut = stream.baseOut;
-      stream.lastReason = stream.baseReason;
-      stream.lastTotal = stream.baseTotal;
-      stream.lastSampleOut = stream.baseOut;
-      stream.lastSampleAt = now;
+      // Only credit the latest response when we saw this turn start.
+      // A late attachment cannot attribute previous usage to this turn.
+      const recent = stream.sawStart ? pick(last, 'outputTokens', 'output_tokens') : null;
+      const first = recent > 0 && recent <= tOut ? recent : 0;
+      const reasoning = pick(last, 'reasoningOutputTokens', 'reasoning_output_tokens') ?? 0;
+      stream.baseOut = stream.lastOut = stream.lastSampleOut = tOut - first;
+      stream.lastReason = tReason - Math.min(first, reasoning, tReason);
+      if (!first) stream.lastSampleAt = now;
     }
-
-    const dOut = Math.max(0, (tOut ?? 0) - stream.lastOut);
+    const dOut = Math.max(0, tOut - stream.lastOut);
     const dReason = Math.max(0, tReason - stream.lastReason);
-    if (dReason > 0 && dOut === 0) stream.stage = 'thinking';
+    if (dReason > 0 && dReason >= dOut) stream.stage = 'thinking';
     else if (dOut > 0) stream.stage = 'generating';
 
     const dt = now - stream.lastSampleAt;
-    const sampleD = Math.max(0, (tOut ?? 0) - stream.lastSampleOut);
-    if (dt >= 180 && sampleD > 0) {
+    const sampleD = Math.max(0, tOut - stream.lastSampleOut);
+    if (!suspended && live.activity !== 'approval' && dt >= 180 && sampleD > 0) {
       const inst = (sampleD / dt) * 1000;
-      stream.tps = stream.tps > 0 ? stream.tps * 0.55 + inst * 0.45 : inst;
       stream.lastSampleAt = now;
-      stream.lastSampleOut = tOut ?? 0;
+      stream.lastSampleOut = tOut;
+      // Batched IPC can produce implausible rates. Keep its output count.
+      if (inst <= 600) {
+        stream.rateAt = now;
+        const motion = animateIsland() && config.taskIsland;
+        stream.tps = stream.tps > 0 ? stream.tps * .55 + inst * .45 : inst;
+        if (motion) {
+          stream.samples.push(stream.tps);
+          if (stream.samples.length > 16) stream.samples.shift();
+        }
+      }
     }
 
-    stream.lastOut = Math.max(stream.lastOut, tOut ?? 0);
+    stream.lastOut = Math.max(stream.lastOut, tOut);
     stream.lastReason = Math.max(stream.lastReason, tReason);
-    stream.lastTotal = Math.max(stream.lastTotal, tTotal ?? 0);
-    stream.turnOut = Math.max(0, stream.lastOut - stream.baseOut);
-    stream.turnReason = Math.max(0, stream.lastReason - stream.baseReason);
-    stream.turnTotal = Math.max(stream.turnOut + stream.turnReason, stream.lastTotal - stream.baseTotal);
+    stream.turnOut = stream.lastOut - stream.baseOut;
     if (cachePct != null) stream.cachePct = cachePct;
 
     refreshStreamStage(previous);
@@ -426,6 +601,11 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
 
   const size = new ResizeObserver(position);
   listen(doc, 'keydown', (e) => {
+    if (e.key === 'Escape' && expanded && !e.isComposing && (pinned || hovered || chip?.contains(e.target))) {
+      if (chip.contains(e.target)) ui.row.focus?.({ preventScroll: true });
+      closeDrawer();
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && box?.contains(e.target)) intent = performance.now();
   }, { capture: true });
   listen(doc, 'click', (e) => {
@@ -493,6 +673,11 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
     chip.style.left = Math.round(x) + 'px';
     chip.style.top = Math.round(y) + 'px';
     chip.style.maxWidth = maxIslandW + 'px';
+    const bottom = Math.min(win.innerHeight || r.bottom, r.bottom ?? r.top + r.height);
+    const room = Math.floor(bottom - y);
+    const limit = Math.min(280, Math.max(166, Math.floor(room * .45)));
+    ui.inner.style.maxHeight = Math.max(0, Math.min(limit, room - 42)) + 'px';
+    setAttr(chip, 'data-tiny', r.width < 282 ? '' : null);
     setAttr(chip, 'data-compact', r.width < 360 ? '' : null);
   }
 
@@ -513,6 +698,7 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
   }
 
   function dropIsland() {
+    modelObserver?.disconnect();
     clearTimeout(clockTimer); clockTimer = 0;
     clearTimeout(expiry); expiry = 0;
     clearTimeout(hoverTimer); hoverTimer = 0;
@@ -520,28 +706,38 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
     clearTimeout(returnHoldTimer); returnHoldTimer = 0;
     enter?.cancel(); enter = null; size.disconnect();
     chip?.remove();
-    chip = bar = meta = glyph = label = clock = null;
-    detTokEl = detCacheEl = detFilesEl = detModelEl = scrollBtnEl = null;
-    stamp = ''; placed = false; hovered = expanded = returnPulse = false;
+    chip = bar = clock = ui = null;
+    stamp = ''; placed = false; hovered = expanded = pinned = fading = returnPulse = false;
   }
 
-  function tick(running = true) {
+  function tick() {
     clearTimeout(clockTimer); clockTimer = 0;
     if (!clock) return;
     if (!demo && live.phase === 'working') syncClockFromLive(false);
-    const elapsed = Math.max(0, taskNow() - started);
+    const elapsed = elapsedSince(started);
     clock.textContent = fmtElapsed(elapsed);
-    if (running && !doc.hidden) {
+    if (!doc.hidden) {
       clockTimer = setTimeout(tick, Math.ceil(1000 - (elapsed % 1000)));
+      if (!demo && live.phase === 'working' && stream?.tps && performance.now() - stream.rateAt >= 3000) {
+        resetRate(stream);
+        updateIsland(live);
+      }
     }
+  }
+
+  function resetRate(data) {
+    data.tps = 0;
+    data.lastSampleOut = data.lastOut;
+    data.lastSampleAt = performance.now();
   }
 
   function scheduleFade(phase, customMs = 0) {
     clearTimeout(expiry); expiry = 0;
-    if (!moving() || hovered || expanded) return;
+    if (!animateIsland() || hovered || expanded) return;
     const delay = customMs || (phase === 'stopped' ? 810 : 2200);
     expiry = setTimeout(() => {
       if (chip && !hovered && !expanded) {
+        fading = true;
         enter = chip.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(-3px) scale(.96)' }], { duration: 180, fill: 'forwards' });
       }
     }, delay);
@@ -557,45 +753,191 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
   }
 
   function setExpanded(next) {
-    if (!chip || expanded === next) return;
+    if (!chip) return;
+    const changed = expanded !== next;
     expanded = next;
-    setAttr(chip, 'data-expanded', expanded ? '1' : null);
+    if (changed) watchModel();
+    setAttr(chip, 'data-expanded', next ? '1' : null);
+    setAttr(chip, 'data-pinned', pinned ? '1' : null);
+    setAttr(ui.row, 'aria-expanded', String(next));
+    setAttr(ui.row, 'aria-pressed', String(pinned));
+    setAttr(ui.drawer, 'inert', next ? null : '');
+    ui.row.title = pinned ? text('取消固定', 'Unpin') : text('点击固定详情', 'Pin details');
+    if (!next) ui.inner.scrollTop = 0;
   }
 
-  function renderDetails(state, kind) {
-    if (!detTokEl) return;
-    const running = state.phase === 'working';
-    const tokStr = stream?.turnTotal > 0
-      ? `+${fmtInt(stream.turnTotal)} tok`
-      : stream?.tps > 0 ? `${stream.tps.toFixed(1)} tok/s` : '—';
-    const cacheStr = stream?.cachePct != null ? `${stream.cachePct.toFixed(1)}%` : '—';
-    const fileParts = [];
-    if (state.files > 0) fileParts.push(state.files + text(' 文件', state.files === 1 ? ' file' : ' files'));
-    if (state.test === 'passed') fileParts.push(text('通过', 'Passed'));
-    else if (state.test === 'failed') fileParts.push(text('失败', 'Failed'));
-    else if (kind === 'testing') fileParts.push(text('测试中', 'Testing'));
-    const pTurns = !demo ? telemetryProgress.turns : 0;
-    const pSteps = !demo ? telemetryProgress.turnSteps : 0;
-    const pTotal = !demo ? telemetryProgress.totalSteps : 0;
-    if (pSteps > 0) {
-      fileParts.push(
-        pTotal > pSteps
-          ? text(`${pSteps}/${pTotal} 步`, `${pSteps}/${pTotal} steps`)
-          : text(`${pSteps} 步`, `${pSteps} steps`)
-      );
-    } else if (pTurns > 0) {
-      fileParts.push(text(`第 ${pTurns} 轮`, `Turn ${pTurns}`));
+  function holdDrawer() {
+    clearTimeout(hoverTimer); clearTimeout(leaveTimer);
+    clearTimeout(expiry); clearTimeout(returnHoldTimer);
+    if (fading) { enter?.cancel(); fading = false; }
+  }
+
+  function closeDrawer() {
+    holdDrawer();
+    // An explicit close releases the hover hold until the next pointerenter.
+    hovered = pinned = false;
+    setExpanded(false);
+    if (live.phase === 'idle' && !demo && !pendingReturn?.shown) dropIsland();
+    else if (pendingReturn?.shown) {
+      scheduleFade(pendingReturn.state.phase, 2200);
+      scheduleReturnCleanup(2450);
+    } else if (live.phase !== 'working') scheduleFade(live.phase);
+  }
+
+  let fileDragDepth = 0;
+  const endFileDrag = () => { fileDragDepth = 0; };
+  listen(win, 'dragenter', ev => {
+    if (!ev.dataTransfer?.types?.includes('Files')) return;
+    fileDragDepth++;
+    if (!chip || pinned || !hovered) return;
+    closeDrawer();
+  }, {capture:true, passive:true});
+  listen(win, 'dragleave', ev => {
+    if (!ev.relatedTarget) endFileDrag();
+    else if (fileDragDepth) fileDragDepth--;
+  }, {capture:true, passive:true});
+  for (const event of ['drop','dragend','blur']) listen(win, event, endFileDrag, {capture:true, passive:true});
+
+  function mountIsland() {
+    const label = el('span', 'cp-status-title');
+    label.setAttribute('role', 'status');
+    const orbit = el('span', 'cp-status-orbit', el('i'));
+    const mark = el('span', 'cp-ti-mark');
+    const check = el('span', 'cp-ti-check', icon('check', 14));
+    const glyph = el('span', 'cp-status-glyph', orbit, mark, check);
+    glyph.setAttribute('aria-hidden', 'true');
+    const steps = el('span', 'cp-status-steps');
+    const files = el('span', 'cp-status-files');
+    const passed = el('span', 'cp-pass');
+    const failed = el('span', 'cp-fail');
+    const speed = el('span', 'cp-status-tps');
+    const meta = el('span', 'cp-status-meta', steps, files, passed, speed);
+    clock = el('span', 'cp-status-clock');
+    const pin = el('span', 'cp-ti-pin', icon('pin', 13));
+    const row = el('button', 'cp-ti-row', glyph, label, failed, meta, clock, pin);
+    row.type = 'button';
+    row.setAttribute('aria-controls', 'cp-ti-drawer');
+
+    const ns = 'http://www.w3.org/2000/svg';
+    const wave = doc.createElementNS(ns, 'svg');
+    wave.setAttribute('viewBox', '0 0 48 14');
+    wave.setAttribute('aria-hidden', 'true');
+    const path = doc.createElementNS(ns, 'path');
+    wave.append(path);
+    const stats = el('div', 'cp-ti-stats');
+    const captions = [];
+    const stat = (zh, en, extra) => {
+      const value = el('span', 'cp-ti-stat-val', '—');
+      const caption = el('span');
+      captions.push({caption, zh, en});
+      const name = el('span', 'cp-ti-stat-lbl', caption, extra);
+      stats.append(el('div', 'cp-ti-stat', name, value));
+      return value;
+    };
+    const output = stat('本轮输出', 'Output');
+    const rate = stat('速率', 'Speed', wave);
+    const cache = stat('缓存命中', 'Cache');
+    const changes = stat('改动 / 测试', 'Changes');
+    const calls = stat('工具调用', 'Tool calls');
+    const context = stat('上下文', 'Context');
+    const fill = el('div', 'cp-ti-fill');
+    const progress = el('div', 'cp-ti-progress', fill);
+    progress.setAttribute('role', 'progressbar');
+    const fraction = el('span', 'cp-ti-fraction');
+    const planRow = el('div', 'cp-ti-plan', progress, fraction);
+    const model = el('span', 'cp-ti-model');
+    const background = el('span', 'cp-ti-background');
+    const jump = el('button', 'cp-ti-scroll-btn');
+    jump.type = 'button';
+    jump.addEventListener('click', ev => { ev.stopPropagation(); scrollToLatest(); });
+    const inner = el('div', 'cp-ti-detail-inner', planRow, stats, el('div', 'cp-ti-foot', model, background, jump));
+    const drawer = el('div', 'cp-ti-detail', inner);
+    drawer.id = 'cp-ti-drawer';
+    ui = { row, label, orbit, mark, check, steps, files, passed, failed, speed, drawer, inner, captions, jump,
+      output, rate, cache, changes, calls, context, path, planRow, progress, fill, fraction, model, background };
+    chip = el('div', 'cp-task-island', row, drawer);
+    chip.id = 'codex-prism-task-island';
+    setExpanded(false);
+    row.addEventListener('click', ev => {
+      ev.stopPropagation();
+      if (pinned) closeDrawer();
+      else { holdDrawer(); pinned = true; setExpanded(true); }
+    });
+    const beginHover = ev => {
+      if (fileDragDepth || ev?.buttons || ev?.pointerType === 'touch') return;
+      hovered = true;
+      holdDrawer();
+      if (!expanded) hoverTimer = setTimeout(() => {
+        if (!fileDragDepth && hovered && chip) setExpanded(true);
+      }, 170);
+    };
+    chip.addEventListener('pointerenter', beginHover);
+    // Native file drags suppress pointer motion. A cancelled drag can miss its final leave.
+    chip.addEventListener('pointermove', ev => {
+      if (!fileDragDepth || !ev.isTrusted || ev.buttons || ev.pointerType !== 'mouse') return;
+      endFileDrag();
+      beginHover(ev);
+    }, {passive:true});
+    chip.addEventListener('pointerleave', () => {
+      hovered = false;
+      clearTimeout(hoverTimer); clearTimeout(leaveTimer);
+      if (!pinned) leaveTimer = setTimeout(() => {
+        if (!hovered && !pinned && chip) closeDrawer();
+      }, 230);
+    });
+    doc.body.append(chip);
+    bar = [...doc.querySelectorAll('[data-app-shell-titlebar]')].find(n => n.offsetWidth);
+    size.observe(pane);
+    if (bar) size.observe(bar);
+    position();
+  }
+
+  function write(node, value, smooth = false) {
+    if (node.textContent === value) return;
+    node.textContent = value;
+    if (smooth) for (const animation of node.getAnimations?.() || []) animation.cancel();
+    if (smooth && expanded && animateIsland() && value !== '—') {
+      node.animate([{ opacity: .62, transform: 'translateY(1px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 145, easing: 'ease-out' });
     }
-    const filesStr = fileParts.length ? fileParts.join(' · ') : (running ? text('进行中', 'Active') : text('无改动', 'Clean'));
-    detTokEl.textContent = tokStr;
-    detCacheEl.textContent = cacheStr;
-    detFilesEl.textContent = filesStr;
-    const modelStr = readModelLabel(box) || 'Codex';
-    detModelEl.textContent = `${text('模型', 'Model')}：${modelStr}`;
+  }
+
+  function renderDetails(state, kind, plan, calls, context, data, speed) {
+    const fraction = plan ? plan.done + '/' + plan.total : '';
+    ui.planRow.hidden = !plan;
+    if (plan) {
+      write(ui.fraction, fraction);
+      setAttr(ui.progress, 'aria-valuenow', plan.done);
+      setAttr(ui.progress, 'aria-valuemax', plan.total);
+      ui.fill.style.transform = 'scaleX(' + plan.done / plan.total + ')';
+    }
+    const parts = [];
+    if (state.files > 0) parts.push(fmtInt(state.files) + text(' 文件', state.files === 1 ? ' file' : ' files'));
+    if (state.test === 'passed') parts.push(text('通过', 'Passed'));
+    else if (state.test === 'failed') parts.push(text('失败', 'Failed'));
+    else if (kind === 'testing') parts.push(text('测试中', 'Testing'));
+    write(ui.changes, parts.join(' · ') || '—');
+    write(ui.calls, calls == null ? '—' : fmtInt(calls), true);
+    write(ui.context, context == null ? '—' : context + '%', true);
+    write(ui.output, data?.turnOut > 0 ? '+' + fmtInt(data.turnOut) + ' tok' : '—');
+    write(ui.rate, speed || '—');
+    write(ui.cache, data?.cachePct == null ? '—' : data.cachePct.toFixed(1) + '%', true);
+    const samples = data?.samples;
+    if (samples && !animateIsland()) samples.length = 0;
+    if (samples?.length > 1) {
+      const peak = Math.max(1, ...samples);
+      const line = samples.map((v, i) => (i ? 'L' : 'M') + (i * 48 / (samples.length - 1)).toFixed(1) +
+        ' ' + (13 - 12 * v / peak).toFixed(1)).join(' ');
+      setAttr(ui.path, 'd', line);
+    } else setAttr(ui.path, 'd', null);
   }
 
   function updateIsland(state, opts = null) {
     const activeReturn = opts?.returnHold && pendingReturn;
+    if (chip && config.taskIsland && !doc.hidden && state.phase === 'idle' && !activeReturn && (pinned || expanded)) {
+      translateDrawer();
+      return;
+    }
     if (!config.taskIsland || !pane || doc.hidden || (state.phase === 'idle' && !activeReturn)) {
       if (chip) dropIsland();
       return;
@@ -619,130 +961,59 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
       stopped: text('已停止', 'Stopped'),
     };
 
-    if (!chip) {
-      label = el('span', 'cp-status-title');
-      meta = el('span', 'cp-status-meta');
-      glyph = el('span', 'cp-status-glyph');
-      clock = el('span', 'cp-status-clock');
-      clock.setAttribute('aria-hidden', 'true');
-      glyph.setAttribute('aria-hidden', 'true');
-      const rowEl = el('div', 'cp-ti-row', glyph, label, meta, clock);
-
-      const mkStat = (lblText) => {
-        const valNode = el('span', 'cp-ti-stat-val', '—');
-        const card = el('div', 'cp-ti-stat', el('span', 'cp-ti-stat-lbl', lblText), valNode);
-        return [card, valNode];
-      };
-      const [c1, v1] = mkStat(text('本轮产出', 'Turn'));
-      const [c2, v2] = mkStat(text('缓存命中', 'Cache'));
-      const [c3, v3] = mkStat(text('改动 / 测试', 'Changes'));
-      detTokEl = v1; detCacheEl = v2; detFilesEl = v3;
-      detModelEl = el('span', 'cp-ti-model');
-      scrollBtnEl = el('button', 'cp-ti-scroll-btn', text('跳到最新 ↓', 'Latest ↓'));
-      scrollBtnEl.type = 'button';
-      scrollBtnEl.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        scrollToLatest();
-      });
-      const detailInner = el('div', 'cp-ti-detail-inner',
-        el('div', 'cp-ti-stats', c1, c2, c3),
-        el('div', 'cp-ti-foot', detModelEl, scrollBtnEl)
-      );
-      const detailEl = el('div', 'cp-ti-detail', detailInner);
-
-      chip = el('div', 'cp-task-island', rowEl, detailEl);
-      chip.setAttribute('role', 'status');
-      chip.id = 'codex-prism-task-island';
-      chip.addEventListener('pointerenter', () => {
-        hovered = true;
-        clearTimeout(leaveTimer); leaveTimer = 0;
-        clearTimeout(expiry); expiry = 0;
-        clearTimeout(returnHoldTimer); returnHoldTimer = 0;
-        clearTimeout(hoverTimer);
-        hoverTimer = setTimeout(() => {
-          hoverTimer = 0;
-          if (hovered && chip) setExpanded(true);
-        }, 120);
-      });
-      chip.addEventListener('pointerleave', () => {
-        hovered = false;
-        clearTimeout(hoverTimer); hoverTimer = 0;
-        clearTimeout(leaveTimer);
-        leaveTimer = setTimeout(() => {
-          leaveTimer = 0;
-          if (!hovered && chip) {
-            setExpanded(false);
-            if (live.phase !== 'working' && live.phase !== 'idle') {
-              scheduleFade(live.phase, returnPulse ? 2600 : 0);
-            } else if (pendingReturn?.shown) {
-              scheduleFade(pendingReturn.state.phase, 2200);
-              scheduleReturnCleanup(2450);
-            }
-          }
-        }, 180);
-      });
-      doc.body.append(chip);
-      bar = [...doc.querySelectorAll('[data-app-shell-titlebar]')].find((n) => n.offsetWidth);
-      size.observe(pane);
-      if (bar) size.observe(bar);
-      position();
+    if (!chip) mountIsland();
+    if (running && !clockTimer) tick();
+    const data = demo ? null : stream;
+    if (data && kind === 'approval') {
+      resetRate(data);
+      data.samples.length = 0;
     }
-
-    if (running && !clockTimer) tick(true);
-
-    const pTurns = !demo ? telemetryProgress.turns : 0;
-    const pSteps = !demo ? telemetryProgress.turnSteps : 0;
-    const pTotal = !demo ? telemetryProgress.totalSteps : 0;
-    const tpsRounded = running && stream?.tps > 0 ? stream.tps.toFixed(1) : '';
-    const tokDelta = stream?.turnTotal > 0 ? fmtTok(stream.turnTotal) : '';
-    const cacheKey = stream?.cachePct != null ? Math.round(stream.cachePct) : '';
-    const key = [kind, files, test, pTurns, pSteps, pTotal, tpsRounded, tokDelta, cacheKey, !!demo, +returnPulse, config.language, de.lang, moving()].join(':');
+    const others = demo ? 0 : clocks.otherTasks(data?.thread.scope || activeScope());
+    const plan = data?.plan;
+    const calls = demo ? null : telemetryProgress.calls;
+    const context = demo ? null : data?.context ?? telemetryProgress.context;
+    const speed = running && data?.tps > 0
+      ? (data.tps >= 10000 ? fmtTok(data.tps) : data.tps.toFixed(1)) + ' tok/s' : '';
+    const animated = animateIsland();
+    const key = [kind, files, test, calls, context, plan?.done, plan?.total, speed, data?.turnOut,
+      data?.cachePct?.toFixed(1), others, !!demo, +returnPulse, config.language, de.lang, animated].join(':');
     if (key === stamp) return;
+    translateDrawer();
 
     const prior = chip.dataset.phase;
     stamp = key;
     chip.dataset.phase = kind;
-    setAttr(chip, 'data-still', moving() ? null : '');
-    setAttr(chip, 'data-morph', moving() ? '1' : null);
+    if (!animated) {
+      for (const animation of chip.getAnimations?.({subtree:true}) || []) animation.cancel();
+    }
+    if (running && fading) { enter?.cancel(); fading = false; }
+    setAttr(chip, 'data-still', animated ? null : '');
+    setAttr(chip, 'data-morph', animated ? '1' : null);
     setAttr(chip, 'data-return-pulse', returnPulse ? '1' : null);
-    label.textContent = (demo ? text('预览 · ', 'Preview · ') : '') + (names[kind] || names.working);
-
-    glyph.replaceChildren();
-    if (running && kind !== 'approval') {
-      glyph.append(el('span', 'cp-status-orbit', el('i')));
-    } else {
-      glyph.append(kind === 'done' ? icon('check', 14) : kind === 'stopped' ? '■' : '!');
+    write(ui.label, (demo ? text('预览 · ', 'Preview · ') : '') + (names[kind] || names.working));
+    if (prior !== kind) {
+      ui.orbit.hidden = !running || kind === 'approval';
+      ui.check.hidden = kind !== 'done';
+      write(ui.mark, kind === 'stopped' ? '■' : ['approval','error'].includes(kind) ? '!' : '');
+      if (kind === 'approval' && animated) ui.mark.animate([{opacity:.55},{opacity:1}],{duration:180});
+      if (animated && prior) ui.label.animate([{opacity:.45, transform:'translateY(2px)'}, {opacity:1, transform:'none'}],
+        {duration:160, easing:'ease-out'});
     }
+    const progress = plan ? plan.done + '/' + plan.total + text(' 步', ' steps')
+      : calls > 0 ? calls + text(' 次调用', calls === 1 ? ' call' : ' calls') : '';
+    write(ui.steps, progress);
+    setAttr(ui.steps, 'data-fraction', plan ? plan.done + '/' + plan.total : null);
+    write(ui.files, files > 0 ? files + text(' 个文件', files === 1 ? ' file' : ' files') : '');
+    write(ui.passed, test === 'passed' ? text('测试通过', 'Tests passed') : '');
+    write(ui.failed, test === 'failed' ? text('测试失败', 'Tests failed') : '');
+    write(ui.speed, test === 'failed' || test === 'passed' ? '' : speed ||
+      (kind === 'done' && data?.turnOut > 0 ? '+' + fmtTok(data.turnOut) + ' tok' : ''));
+    setAttr(chip, 'data-plan', plan ? '' : null);
 
-    meta.replaceChildren();
-    if (pTurns > 0 && pSteps > 0) {
-      meta.append(el('span', 'cp-status-steps', text(`第 ${pTurns} 轮 · ${pSteps} 步`, `T${pTurns} · ${pSteps} steps`)));
-    } else if (pSteps > 0) {
-      meta.append(el('span', 'cp-status-steps', text(`${pSteps} 步`, `${pSteps} steps`)));
-    } else if (pTurns > 1) {
-      meta.append(el('span', 'cp-status-steps', text(`第 ${pTurns} 轮`, `Turn ${pTurns}`)));
-    }
-    if (files > 0) meta.append(el('span', '', files + text(' 个文件', files === 1 ? ' file' : ' files')));
-    if (test === 'passed' || test === 'failed') {
-      const ok = test === 'passed';
-      meta.append(el('span', ok ? 'cp-pass' : 'cp-fail', ok ? text('测试通过', 'Tests passed') : text('测试失败', 'Tests failed')));
-    } else if (running && tpsRounded) {
-      meta.append(el('span', 'cp-status-tps', `${tpsRounded} tok/s`));
-    } else if (running && kind === 'thinking' && stream?.turnReason > 0) {
-      meta.append(el('span', 'cp-status-tps', `+${fmtTok(stream.turnReason)}`));
-    } else if (!running && kind === 'done' && tokDelta) {
-      meta.append(el('span', 'cp-status-tps', `+${tokDelta} tok`));
-    }
+    write(ui.background, others ? text('另有 ' + others + ' 个任务', '+' + others + ' running') : '');
+    renderDetails(effective, kind, plan, calls, context, data, speed);
 
-    if (activeReturn && pendingReturn?.durationMs > 0) {
-      clearTimeout(clockTimer); clockTimer = 0;
-      clock.textContent = fmtElapsed(pendingReturn.durationMs);
-    } else if (!running) {
-      tick(false);
-    }
-    renderDetails(effective, kind);
-
-    if (moving() && !placed) {
+    if (animated && !placed) {
       enter?.cancel();
       enter = chip.animate(
         [{ transform: 'translateY(-6px) scale(.9)', opacity: 0 }, { transform: 'translateY(0) scale(1)', opacity: 1 }],
@@ -753,7 +1024,9 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
 
     clearTimeout(expiry); expiry = 0;
     if (!running) {
-      const elapsedMs = activeReturn ? (pendingReturn?.durationMs || 0) : Math.max(0, taskNow() - started);
+      clearTimeout(clockTimer); clockTimer = 0;
+      const elapsedMs = activeReturn ? pendingReturn.durationMs : finishedElapsed();
+      clock.textContent = fmtElapsed(elapsedMs);
       const isLongDone = (phase === 'done' || phase === 'error') && elapsedMs >= LONG_TASK_MS;
       if (isLongDone) {
         returnPulse = true;
@@ -761,6 +1034,17 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
       }
       scheduleFade(phase, activeReturn || isLongDone ? 4200 : 0);
     }
+  }
+
+  function translateDrawer() {
+    const language = text('zh','en');
+    if (ui.language === language) return;
+    ui.language = language;
+    refreshModel();
+    for (const {caption,zh,en} of ui.captions) write(caption,text(zh,en));
+    write(ui.jump,text('跳到最新 ↓','Latest ↓'));
+    setAttr(ui.progress,'aria-label',text('任务计划','Task plan'));
+    ui.row.title = pinned ? text('取消固定','Unpin') : text('点击固定详情','Pin details');
   }
 
   function scheduleReturnCleanup(delayMs = 4500) {
@@ -801,7 +1085,7 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
       } else if ((phase === 'done' || phase === 'error') && lastPhase === 'working') {
         if (phase === 'done') sweep(true);
         else stopFlow();
-        const dur = Math.max(0, taskNow() - started);
+        const dur = finishedElapsed();
         const away = doc.hidden || (typeof doc.hasFocus === 'function' && !doc.hasFocus());
         if (!demo && (away || dur >= LONG_TASK_MS)) {
           pendingReturn = { state: { ...state }, durationMs: dur, shown: !away };
@@ -826,39 +1110,100 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
 
   let demoTimer;
   function endDemo() {
-    if (demo) { lastPhase = live.phase; started = timing?.at || 0; dropIsland(); stopFlow(); }
+    if (demo) { lastPhase = live.phase; started = timing?.at ?? null; dropIsland(); stopFlow(); }
     clearTimeout(demoTimer); demo = null;
   }
 
   function clear() {
     endDemo(); dropIsland(); stopFlow(); resetStream();
-    pendingReturn = null; telemetryTaskStartAt = 0;
-    telemetryProgress = { turns: 0, turnSteps: 0, totalSteps: 0 };
-    live = { phase: 'idle' }; lastPhase = 'idle'; pane = box = null; started = 0; timing = null;
+    suspended = null;
+    pendingReturn = null; finalDuration = null; resetTelemetry();
+    live = { phase: 'idle' }; lastPhase = 'idle'; pane = box = null; started = null; timing = null;
     if (disposed || !config.enabled) clocks.clear();
   }
 
   function apply(target, main, state) {
+    const waking = !!suspended;
+    const turn = taskTurnKey(state.turn);
+    let resumeAt = null;
     if (!config.enabled || !config.taskIsland) clocks.clear();
+    if (suspended && config.enabled && config.taskIsland) {
+      // With deep sleep off, the host can finish while the island is detached.
+      if (doc.hidden && suspended.working && terminal(state.phase) && (!turn || turn === suspended.key)) {
+        finishSuspended(state.phase);
+      }
+      if (doc.hidden || !target || !main) return;
+      box = target; pane = main;
+      const scope = activeScope();
+      const id = currentThread()?.toLowerCase();
+      if ((scope && suspended.scope && scope !== suspended.scope) ||
+          (id && suspended.id && id !== suspended.id) ||
+          (turn && suspended.key && turn !== suspended.key)) {
+        clear();
+      } else {
+        if (suspended.working) resumeAt = suspended.at;
+        if (terminal(state.phase)) {
+          started = suspended.at;
+          finalDuration = pendingReturn?.durationMs ?? suspended.durationMs ?? elapsedSince(started);
+          // The host is showing the result now. A later focus must not replay it.
+          pendingReturn = null;
+          if (stream) stream.finished = true;
+        }
+        if (stream) {
+          stream.lastSampleAt = performance.now();
+          stream.lastSampleOut = stream.lastOut;
+        }
+        suspended = null;
+        if (state.phase === 'idle') triggerPendingReturn();
+      }
+    }
     const same = box === target && pane === main;
-    if (!same) { clear(); box = target; pane = main; }
+    if (!same) {
+      const continuing = target && main && state.phase === 'working' && live.phase === 'working' &&
+        (turn ? turn === (stream?.turnKey || timing?.id) : state.turn && state.turn === live.turn) &&
+        (!stream || matchesThread(stream.thread, target));
+      if (continuing) {
+        stopFlow();
+        if (chip && pane !== main) {
+          if (pane) size.unobserve(pane);
+          size.observe(main);
+        }
+        stamp = '';
+      } else clear();
+      box = target; pane = main;
+      if (continuing) {
+        position();
+        if (expanded) watchModel();
+        else refreshModel();
+      }
+    }
     if (!box || !main) { mascot.apply(null, 'idle'); return; }
     if (state.phase !== live.phase || !config.enabled) endDemo();
     const began = live.phase !== 'working' && state.phase === 'working';
-    const start = began && (same || performance.now() - intent < 2800);
+    const start = began && !waking && (same || performance.now() - intent < 2800);
     if (began) intent = -Infinity;
     if (state.phase === 'working') {
-      const next = clocks.resolve(box, state.turn, began ? null : timing);
+      finalDuration = null;
+      const waiting = timing && stream?.previousTurn && turn === stream.previousTurn && matchesThread(stream.thread);
+      const next = waiting ? timing : clocks.resolve(box, state.turn, began ? null : timing);
+      if (stream && turn === stream.turnKey) stream.previousTurn = null;
+      if (resumeAt != null) clocks.adjust(next, resumeAt);
       const changed = next !== timing;
       timing = next;
+      if (stream && ((next.id && stream.turnKey !== next.id) ||
+          !matchesThread(stream.thread) || (began && stream.finished))) {
+        resetStream();
+        resetTelemetry();
+      }
       if (!demo) {
         setStart(next.at);
         if (changed || began) syncClockFromLive(true, state.turn);
       }
-      if (began && !next.key) resetStream();
-    } else if (live.phase === 'working' && state.phase !== 'idle') {
-      clocks.finish(timing, live.turn);
+    } else if (live.phase === 'working') {
+      if (stream) stream.finished = true;
+      if (state.phase !== 'idle') clocks.finish(timing, live.turn);
     }
+    if (terminal(state.phase)) finalDuration ??= elapsedSince(started);
     live = state;
     paint(demo || live, start);
   }
@@ -879,9 +1224,19 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
   }
 
   function suspend() {
-    const savedReturn = pendingReturn;
+    if (suspended) return;
+    const savedReturn = pendingReturn, savedStream = stream;
+    const snapshot = {
+      scope: stream?.thread.scope || activeScope(), id: currentThread()?.toLowerCase() || stream?.thread.id,
+      key: stream?.turnKey || timing?.id, at: started, working:live.phase === 'working',
+      durationMs: finalDuration
+    };
     clear();
-    pendingReturn = savedReturn;
+    if (!config.enabled || !config.taskIsland) return;
+    suspended = snapshot;
+    stream = savedStream;
+    if (stream) { stream.samples.length = 0; stream.tps = 0; }
+    if (savedReturn && !savedReturn.shown) pendingReturn = savedReturn;
   }
 
   function setTelemetry(payload) {
@@ -890,17 +1245,17 @@ function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
     const valid = Boolean(sess && sess.matchedExact !== false && (!active || sess.threadId === active));
     effortSession = valid ? {threadId:sess.threadId,effort:sess.effort} : null;
     const ts = valid ? Number(sess.activeTaskStartedAt || 0) : 0;
+    if (ts > 0 && stream?.previousStart === ts) return;
     telemetryTaskStartAt = Number.isFinite(ts) && ts > 0 ? ts : 0;
     telemetryProgress = valid
       ? {
-          turns: Math.max(0, Math.floor(Number(sess.turns) || 0)),
-          turnSteps: Math.max(0, Math.floor(Number(sess.turnSteps) || 0)),
-          totalSteps: Math.max(0, Math.floor(Number(sess.totalSteps) || 0)),
+          calls: Number.isSafeInteger(sess.turnSteps) && sess.turnSteps >= 0 ? sess.turnSteps : null,
+          context: sess.compacted ? null : contextPercent(sess.lastUsage?.totalTokens, sess.contextWindow),
         }
-      : { turns: 0, turnSteps: 0, totalSteps: 0 };
+      : { calls: null, context: null };
     if (!demo && live.phase === 'working' && telemetryTaskStartAt > 0) {
       syncClockFromLive(false);
-      if (clock) clock.textContent = fmtElapsed(taskNow() - started);
+      if (clock) clock.textContent = fmtElapsed(elapsedSince(started));
     }
     if (!demo && live.phase !== 'idle' && chip && !doc.hidden) {
       updateIsland(live);

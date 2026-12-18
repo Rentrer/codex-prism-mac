@@ -39,6 +39,22 @@ export const FONT_PRESETS = Object.freeze({
   code: Object.freeze(['default', 'SF Mono', 'JetBrains Mono', 'Fira Code', 'Menlo', 'Monaco', 'monospace']),
 });
 
+const balanced = {
+  motionLevel:'smooth', performanceMode:false, adaptiveFps:true, highRefresh:true,
+  freezeOnScroll:true, onDemand:true, smartVideo:true, blurSaver:true, inputPriority:true, deepSleep:true,
+};
+export const PERFORMANCE_PRESETS = {
+  light: {...balanced, motionLevel:'reduced', performanceMode:true, highRefresh:false},
+  balanced,
+  full: {...balanced, motionLevel:'ultra', freezeOnScroll:false, onDemand:false, smartVideo:false},
+};
+
+function performanceRestore(value) {
+  const keys = Object.keys(balanced);
+  if (!value || !keys.every(k => k === 'motionLevel' ? MOTION_LEVELS.includes(value[k]) : typeof value[k] === 'boolean')) return null;
+  return Object.fromEntries(keys.map(k => [k,value[k]]));
+}
+
 export function createDefaultConfig() {
   return {
     enabled: true,
@@ -50,6 +66,9 @@ export function createDefaultConfig() {
     liquidGlass: true,
     glassStrength: 58,
     contextVial: true,
+    contextWarning: 80,
+    effortGlow: false,
+    performanceRestore: null,
     homeLayout: 'studio',
     homeStudio: true,
     intensity: 78,
@@ -121,6 +140,8 @@ export function createDefaultConfig() {
       winterPets: [...MASCOT_SPECIES],
       snow: false,
       habitat: 'auto',
+      season: 'auto',
+      daypart: 'auto',
     },
   };
 }
@@ -196,6 +217,9 @@ export function normalizeConfig(raw) {
     liquidGlass: typeof src.liquidGlass === 'boolean' ? src.liquidGlass : def.liquidGlass,
     glassStrength: clampInt(src.glassStrength, 0, 100, def.glassStrength),
     contextVial: src.contextVial !== false,
+    contextWarning: [0,75,80,85,90].includes(src.contextWarning) ? src.contextWarning : def.contextWarning,
+    effortGlow: src.effortGlow === true,
+    performanceRestore: performanceRestore(src.performanceRestore),
     homeLayout,
     homeStudio: homeLayout === 'studio',
     intensity: clampInt(src.intensity, 0, 100, def.intensity),
@@ -267,6 +291,8 @@ export function normalizeConfig(raw) {
       winterPets: useDefaultWardrobe ? def.mascot.winterPets : winterPets,
       // v0.2.0 stored the outfit and typing snow under a single switch.
       snow: typeof msSrc.snow==='boolean' ? msSrc.snow : msSrc.winter===true,
+      season: pickEnum(msSrc.season, ['auto','spring','summer','autumn','winter','off'], def.mascot.season),
+      daypart: pickEnum(msSrc.daypart, ['auto','dawn','morning','noon','afternoon','dusk','night'], def.mascot.daypart),
       habitat: pickEnum(msSrc.habitat, HABITATS, def.mascot.habitat),
       sleepOnIdle: typeof msSrc.sleepOnIdle === 'boolean' ? msSrc.sleepOnIdle : def.mascot.sleepOnIdle,
     },

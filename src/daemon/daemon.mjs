@@ -253,7 +253,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
         entry.pushedTelemetrySig = '';
       });
   }
-  async function pushHomeStats(entry, force = false) {
+  async function pushHomeStats(entry, force = false, deliver = false) {
     if (!entry || entry.session.closed || stopping) return;
     let payload;
     try {
@@ -263,7 +263,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
     } catch {
       return;
     }
-    if (!force && entry.pushedHomeStatsSig === payload.sig) return;
+    if (!force && !deliver && entry.pushedHomeStatsSig === payload.sig) return;
     entry.pushedHomeStatsSig = payload.sig;
     await entry.session
       .evaluate('window.__codexPrismHomeStats?.(' + JSON.stringify(payload) + ')', { timeoutMs: 5000 })
@@ -380,7 +380,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
         entry.pendingHomeStats = true;
         return;
       }
-      pushHomeStats(entry, Boolean(msg.force)).catch(() => {});
+      pushHomeStats(entry, Boolean(msg.force), true).catch(() => {});
       return;
     }
     if (type === 'patchConfig') {

@@ -324,7 +324,7 @@ export function rolloutMetadata(line) {
 // numeric anchors for this turn, regardless of the number of tool calls.
 function turnTiming() {
   let start, first, last, previous, reported, total = 0;
-  let ended = false, closed = false;
+  let ended = false, closed = false, oldest;
   function observe(payload, ts, output = 0) {
     if (closed) return;
     switch (payload.type) {
@@ -338,13 +338,29 @@ function turnTiming() {
         ended = true;
         reported = payload.time_to_first_token_ms;
         break;
-      case 'token_count':
+      case 'token_count': {
         if (!ts || !output) break;
-        if (!last) last = {ts, output};
-        else previous ??= ts;
+        const counter = payload.info?.total_token_usage?.output_tokens;
+        // Descending scan. A replay belongs to the earliest occurrence of
+        // this counter, and is never a second interval or extra output.
+        if (oldest && Number.isSafeInteger(counter) && counter === oldest.counter) {
+          oldest.ts = ts;
+          first = ts;
+          break;
+        }
+        const sample = {ts,output,counter};
+        if (!last) last = sample;
+        else previous ??= sample;
+        if (oldest && Number.isSafeInteger(counter) && Number.isSafeInteger(oldest.counter) && oldest.counter > counter) {
+          const delta = oldest.counter - counter;
+          total += delta - oldest.output;
+          oldest.output = delta;
+        }
+        oldest = sample;
         total += output;
         first = ts;
         break;
+      }
       case 'item_completed':
         // Older logs omit the item type. Ignore typed echoes and tool events.
         if (ts && (!payload.itemType || ['AgentMessage','Reasoning'].includes(payload.itemType))) first = ts;
@@ -358,15 +374,38 @@ function turnTiming() {
   }
   function metrics() {
     const delay = first - start;
-    const ttftSeconds = Number.isSafeInteger(reported) ? Math.round(reported / 10) / 100 :
+    const measured = Number.isSafeInteger(reported) && reported >= 0;
+    const ttftSeconds = measured ? Math.round(reported / 10) / 100 :
       start && delay >= 150 && delay <= 180000 ? Math.round(delay / 10) / 100 : null;
     return {
-      latestTps: last ? rate(last.output, last.ts - (previous ?? start), 300000) : null,
+      latestTps: last ? rate(last.output, last.ts - (previous?.ts ?? start), 300000) : null,
       avgTps: last && start ? rate(total, last.ts - start, 600000) : null,
       ttftSeconds,
+      ttftSource: ttftSeconds === null ? null : measured ? 'reported' : 'estimated',
     };
   }
   return {observe,metrics,get closed(){return closed;}};
+}
+
+// Numeric-only completed turns, oldest first. Never span a compaction or fork.
+const HISTORY_SIZE = 8;
+function recentTimings() {
+  let turn = null, done = false;
+  const points = [];
+  function observe(payload,ts) {
+    if (done || !payload) return;
+    if (payload.type === 'task_complete') turn = turnTiming();
+    if (payload.type === 'turn_aborted') turn = null;
+    if (!turn) return;
+    turn.observe(payload,ts,safeInt(payload.info?.last_token_usage?.output_tokens));
+    if (payload.type === 'task_started') {
+      const metrics = turn.metrics();
+      if (metrics.latestTps || metrics.avgTps) points.unshift(metrics);
+      turn = null;
+      done = points.length >= HISTORY_SIZE;
+    }
+  }
+  return {points,observe,get done(){return done;}};
 }
 
 export function parseRolloutTail(text) {
@@ -378,6 +417,7 @@ export function parseRolloutTail(text) {
   let turnContext = null, directory;
 
   const timing = turnTiming();
+  const history = recentTimings();
   let seenTaskStart = false;
   let seenTaskEnd = false;
   let activeTaskStartedAt = 0;
@@ -404,15 +444,15 @@ export function parseRolloutTail(text) {
         line.includes('"custom_tool_call"') ||
         line.includes('"web_search_call"') ||
         line.includes('"mcp_tool_call"'));
-    const coreDone = Boolean(tokenCount && rateLimits && turnContext && seenTaskStart);
+    const coreDone = Boolean(tokenCount && rateLimits && turnContext && seenTaskStart && (history.done || beforeCompaction));
     if (coreDone) {
       if (!isTaskStart && !isToolCall) continue;
     }
     const isToken = !coreDone && line.includes('"token_count"');
     const isRate = !rateLimits && line.includes('"rate_limits"');
     const isTurn = (!turnContext && line.includes('"turn_context"')) || (!directory && line.includes('"session_meta"'));
-    const isTaskEnd = !seenTaskStart && (line.includes('"task_complete"') || line.includes('"turn_aborted"'));
-    const isItemDone = !seenTaskStart && line.includes('"item_completed"');
+    const isTaskEnd = (!seenTaskStart || !history.done) && (line.includes('"task_complete"') || line.includes('"turn_aborted"'));
+    const isItemDone = (!seenTaskStart || !history.done) && line.includes('"item_completed"');
     if (!isToken && !isRate && !isTurn && !isTaskStart && !isTaskEnd && !isItemDone && !isToolCall) continue;
 
     let obj;
@@ -428,6 +468,7 @@ export function parseRolloutTail(text) {
     const ts = typeof obj?.timestamp === 'string' ? Date.parse(obj.timestamp) : null;
     const sampledAt = Number.isFinite(ts) ? ts : null;
 
+    if (!beforeCompaction && obj?.type === 'event_msg') history.observe(obj.payload, sampledAt);
     if (obj?.type === 'response_item' && TOOL_CALL_TYPES.has(obj?.payload?.type)) {
       totalSteps += 1;
       if (!seenTaskStart) turnSteps += 1;
@@ -512,6 +553,7 @@ export function parseRolloutTail(text) {
   }
 
   const summary={ tokenCount, rateLimits, turnContext, activeTaskStartedAt, turns, turnSteps, totalSteps };
+  if (history.points.length) summary.recentTurns=history.points;
   if (compacted) summary.compacted=true;
   if (directory) summary[projectDirectory]=directory;
   return summary;
@@ -523,8 +565,9 @@ function recoverContext(entry, codexDir, files, cutoff = Infinity, visited = new
   if (!entry || visited.size >= 8 || visited.has(entry.filePath)) return null;
   visited.add(entry.filePath);
   const timing = turnTiming();
+  const history = recentTimings();
   let tokenCount = null;
-  const finish = () => tokenCount ? {tokenCount:{...tokenCount,...timing.metrics()}} : null;
+  const finish = () => tokenCount ? {tokenCount:{...tokenCount,...timing.metrics()},recentTurns:history.points} : null;
   const boundary = () => finish() || {compacted:true,tokenCount:null};
   let fd, end = entry.size, carry = '', oversized = false, suffix = '';
   try {
@@ -580,6 +623,7 @@ function recoverContext(entry, codexDir, files, cutoff = Infinity, visited = new
         if (row.type !== 'event_msg' || !row.payload) continue;
         if (row.payload.type === 'context_compacted') return boundary();
         const ts = Date.parse(row.timestamp);
+        if (cutoff === Infinity) history.observe(row.payload,ts);
         if (row.payload.type === 'token_count') {
           const usage = normalizeUsage(row.payload.info?.last_token_usage);
           if (!usage) continue;
@@ -590,7 +634,7 @@ function recoverContext(entry, codexDir, files, cutoff = Infinity, visited = new
         } else if (cutoff === Infinity) {
           timing.observe(row.payload, ts);
         }
-        if (tokenCount && timing.closed) return finish();
+        if (tokenCount && timing.closed && (history.done || entry.size-end >= TAIL_BYTES_DEEP)) return finish();
       }
     }
   } catch { return null; }
@@ -598,16 +642,19 @@ function recoverContext(entry, codexDir, files, cutoff = Infinity, visited = new
   return finish();
 }
 
-function readRolloutSummary(entry) {
+function readRolloutSummary(entry, includeHistory = false) {
   const stamp = `${entry.mtimeMs}/${entry.size}`;
   const cached = fileSummaryCache.get(entry.filePath);
-  if (cached && cached.stamp === stamp) return cached.summary;
+  const unchanged = cached?.stamp === stamp;
+  if (unchanged && (!includeHistory || cached.historyChecked)) return cached.summary;
 
-  let summary = parseRolloutTail(readTailChunk(entry.filePath, entry.size, TAIL_BYTES_FAST));
-  if ((!summary.tokenCount || !summary.turnContext) && entry.size > TAIL_BYTES_FAST) {
-    summary = parseRolloutTail(readTailChunk(entry.filePath, entry.size, TAIL_BYTES_DEEP));
-  }
-  fileSummaryCache.set(entry.filePath, { stamp, summary });
+  let summary = unchanged ? cached.summary : parseRolloutTail(readTailChunk(entry.filePath, entry.size, TAIL_BYTES_FAST));
+  // History alone never triggers the larger recovery scan. Reuse the deep
+  // tail when the quota reader has already loaded it for this file.
+  const needHistory = includeHistory && !summary.compacted && (summary.recentTurns?.length || 0) < HISTORY_SIZE;
+  const deep = entry.size > TAIL_BYTES_FAST && (!summary.tokenCount || !summary.turnContext || needHistory);
+  if (deep) summary = parseRolloutTail(readTailChunk(entry.filePath, entry.size, TAIL_BYTES_DEEP));
+  fileSummaryCache.set(entry.filePath, { stamp, summary, historyChecked:includeHistory || deep || entry.size <= TAIL_BYTES_FAST });
   if (fileSummaryCache.size > 64) {
     const oldestKey = fileSummaryCache.keys().next().value;
     if (oldestKey) fileSummaryCache.delete(oldestKey);
@@ -677,7 +724,7 @@ export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '', forc
     }
   }
 
-  let sessionSummary = targetEntry ? readRolloutSummary(targetEntry) : null;
+  let sessionSummary = targetEntry ? readRolloutSummary(targetEntry,true) : null;
   const count = sessionSummary?.tokenCount;
   const missingTiming = count && targetEntry.size > TAIL_BYTES_FAST && !sessionSummary.turns &&
     (count.ttftSeconds === null || count.latestTps === null);
@@ -690,10 +737,11 @@ export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '', forc
     const recovered = cached.recovery.tokenCount;
     if (!count) sessionSummary = {...sessionSummary,...cached.recovery};
     else if (recovered && recovered.sampledAt === count.sampledAt) {
-      sessionSummary = {...sessionSummary,tokenCount:{...count,
+      sessionSummary = {...sessionSummary,recentTurns:cached.recovery.recentTurns,tokenCount:{...count,
         latestTps:count.latestTps ?? recovered.latestTps,
         avgTps:count.avgTps ?? recovered.avgTps,
         ttftSeconds:count.ttftSeconds ?? recovered.ttftSeconds,
+        ttftSource:count.ttftSource ?? recovered.ttftSource,
       }};
     }
   }
@@ -736,6 +784,8 @@ export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '', forc
           latestTps: sessionSummary.tokenCount?.latestTps ?? null,
           avgTps: sessionSummary.tokenCount?.avgTps ?? null,
           ttftSeconds: sessionSummary.tokenCount?.ttftSeconds ?? null,
+          ttftSource: sessionSummary.tokenCount?.ttftSource ?? null,
+          recentTurns: sessionSummary.recentTurns || [],
           activeTaskStartedAt: sessionSummary.activeTaskStartedAt || 0,
           turns: sessionSummary.turns || 0,
           turnSteps: sessionSummary.turnSteps || 0,
@@ -758,6 +808,7 @@ export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '', forc
     session?.latestTps ?? 0,
     session?.avgTps ?? 0,
     session?.ttftSeconds ?? null,
+    session?.ttftSource, session?.recentTurns,
     session?.activeTaskStartedAt || 0,
     session?.turns || 0,
     session?.turnSteps || 0,

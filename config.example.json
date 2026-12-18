@@ -8,6 +8,9 @@
   "liquidGlass": true,
   "glassStrength": 58,
   "contextVial": true,
+  "contextWarning": 80,
+  "effortGlow": false,
+  "performanceRestore": null,
   "homeLayout": "studio",
   "homeStudio": true,
   "intensity": 78,
@@ -78,6 +81,8 @@
     "winter": false,
     "winterPets": ["cat", "clawd", "whale", "dragon"],
     "snow": false,
-    "habitat": "auto"
+    "habitat": "auto",
+    "season": "auto",
+    "daypart": "auto"
   }
 }

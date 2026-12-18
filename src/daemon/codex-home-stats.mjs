@@ -14,10 +14,9 @@ import { atomicWriteFileSync, ensureDataDirs, getPaths } from '../config/store.m
 import { readCodexModelCatalog, readCodexTelemetry, rolloutMetadata } from './codex-telemetry.mjs';
 import { Worker } from 'node:worker_threads';
 
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 5;
 const MIN_REFRESH_MS = 15_000;
-const MAX_SCAN_FILES = 2000;
-const MAX_FILE_BYTES = 64 * 1024 * 1024;
+const CHUNK = 256 * 1024;
 const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 
 let sqlitePromise = null;
@@ -57,6 +56,12 @@ export function toLocalDayKey(ms) {
   return `${y}-${m}-${day}`;
 }
 
+function toLocalHour(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return -1;
+  const h = new Date(ms).getHours();
+  return h >= 0 && h < 24 ? h : -1;
+}
+
 function shortId(raw) {
   return crypto.createHash('sha256').update(String(raw || '')).digest('hex').slice(0, 12);
 }
@@ -75,7 +80,7 @@ function listRolloutFiles(rootDir) {
   const out = [];
   if (!fs.existsSync(rootDir)) return out;
   const walk = (dir, depth) => {
-    if (out.length >= MAX_SCAN_FILES || depth > 5) return;
+    if (depth > 5) return;
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -84,14 +89,13 @@ function listRolloutFiles(rootDir) {
     }
     entries.sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0));
     for (const ent of entries) {
-      if (out.length >= MAX_SCAN_FILES) break;
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
         walk(full, depth + 1);
       } else if (ent.isFile() && ent.name.endsWith('.jsonl')) {
         const st = safeStat(full);
-        if (st && st.size > 0 && st.size <= MAX_FILE_BYTES) {
-          out.push({ filePath: full, name: ent.name, mtimeMs: Math.round(st.mtimeMs), size: st.size });
+        if (st && st.size > 0) {
+          out.push({ filePath: full, name: ent.name, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, identity: [st.dev,st.ino,st.birthtimeMs].join("/") });
         }
       }
     }
@@ -105,34 +109,25 @@ function listRolloutFiles(rootDir) {
  * Never extracts prompt/message text.
  */
 export function parseRolloutUsage(text, fallbackMs = 0) {
-  const lines = String(text || '').split('\n');
-  let model = '';
-  let project = '';
-  let subagent = false;
-  let lastTs = fallbackMs || 0;
-  let messages = 0;
-  let tokenSteps = 0;
+  return accumulateUsage(String(text || '').split('\n'), fallbackMs);
+}
 
-  let prevTotalIn = 0;
-  let prevTotalCached = 0;
-  let prevTotalOut = 0;
-  let prevTotalAll = 0;
-  let seenTotal = false;
-
-  const days = Object.create(null);
+function accumulateUsage(lines, fallbackMs, prior = {}) {
+  let {model='', project='', subagent=false, lastTs=fallbackMs, days=Object.create(null)} = prior;
+  let {messages=0, tokenSteps=0, prevTotalIn=0, prevTotalCached=0, prevTotalOut=0,
+    prevTotalAll=0, seenTotal=false} = prior.cursor || {};
   const ensureDay = (dayKey) => {
     if (!days[dayKey]) {
-      days[dayKey] = { t: 0, b: 0, i: 0, c: 0, o: 0, m: 0, ms: Object.create(null) };
+      days[dayKey] = { t: 0, b: 0, i: 0, c: 0, o: 0, m: 0, ms: Object.create(null), h: Object.create(null) };
     }
     return days[dayKey];
   };
 
-  for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx];
+  for (const line of lines) {
     if (!line) continue;
     const isTok = line.includes('"token_count"');
     const isTurn = line.includes('"turn_context"');
-    const isMeta = !project && idx < 12 && line.includes('"session_meta"');
+    const isMeta = !project && line.includes('"session_meta"');
     const isUser = line.includes('"user_message"');
     const isRespMsg = line.includes('"response_item"') && line.includes('"message"');
     if (!isTok && !isTurn && !isMeta && !isUser && !isRespMsg) continue;
@@ -238,9 +233,18 @@ export function parseRolloutUsage(text, fallbackMs = 0) {
       bucket.i += dIn;
       bucket.c += dCached;
       bucket.o += dOut;
+      const hour = toLocalHour(lastTs || fallbackMs);
+      if (hour >= 0) {
+        const hk = String(hour);
+        if (!bucket.h) bucket.h = Object.create(null);
+        const prevH = Object.hasOwn(bucket.h, hk) ? bucket.h[hk] : [0, 0];
+        prevH[0] += dTotal;
+        prevH[1] += dBill;
+        bucket.h[hk] = prevH;
+      }
       if (messages === 0) bucket.m += 1;
       if (model) {
-        const prevM = bucket.ms[model] || [0, 0, 0, 0, 0];
+        const prevM = Object.hasOwn(bucket.ms,model) ? bucket.ms[model] : [0, 0, 0, 0, 0];
         prevM[0] += dTotal;
         prevM[1] += dBill;
         prevM[2] = (prevM[2] || 0) + dIn;
@@ -255,6 +259,7 @@ export function parseRolloutUsage(text, fallbackMs = 0) {
     model,
     project,
     subagent,
+    cursor:{messages,tokenSteps,prevTotalIn,prevTotalCached,prevTotalOut,prevTotalAll,seenTotal},
     messages: messages || tokenSteps,
     lastTs,
     days,
@@ -268,7 +273,7 @@ async function readSqliteThreadMetadata(codexDir) {
     files = fs
       .readdirSync(codexDir)
       .filter((name) => /^state.*\.sqlite$/.test(name))
-      .sort();
+      .sort((a,b)=>a.localeCompare(b,'en',{numeric:true}));
   } catch {
     return byId;
   }
@@ -350,11 +355,74 @@ async function readSqliteThreadMetadata(codexDir) {
   return byId;
 }
 
+// Resume only a matching append. Guard both ends of the consumed prefix
+// against replacement in place. No partial JSON or message text goes to disk.
+function prefixStamp(fd, offset) {
+  const hash = crypto.createHash('sha256');
+  for (const pos of [0, Math.max(0,offset-4096)]) {
+    const buf = Buffer.alloc(Math.min(4096,offset-pos));
+    if (fs.readSync(fd,buf,0,buf.length,pos)!==buf.length) throw Error('Rollout changed');
+    hash.update(buf);
+  }
+  return hash.digest('hex');
+}
+
+function* usageLines(fd, cursor, size) {
+  const buf=Buffer.allocUnsafe(CHUNK);
+  let pos=cursor.offset, carry=Buffer.alloc(0), oversized=false;
+  while (pos<size) {
+    const length=fs.readSync(fd,buf,0,Math.min(CHUNK,size-pos),pos);
+    if (!length) throw Error('Rollout truncated');
+    let from=0;
+    while (from<length) {
+      const newline=buf.subarray(0,length).indexOf(10,from);
+      const end=newline<0 ? length : newline;
+      const part=buf.subarray(from,end);
+      if (!oversized && carry.length+part.length>CHUNK*4) {
+        carry=Buffer.concat([carry,part],512);
+        oversized=true;
+      }
+      if (newline<0) {
+        if (!oversized) carry=Buffer.concat([carry,part]);
+        break;
+      }
+      const row=oversized ? carry : carry.length ? Buffer.concat([carry,part]) : part;
+      cursor.offset=pos+newline+1;
+      yield row.toString('utf8');
+      carry=Buffer.alloc(0);
+      oversized=false;
+      from=newline+1;
+    }
+    pos+=length;
+  }
+  // Support old files without a final LF. Never checkpoint an unfinished row.
+  if (!oversized && carry.length && carry.toString('utf8').trimEnd().endsWith('}')) {
+    cursor.unterminated=true;
+    yield carry.toString('utf8');
+  }
+}
+
+function readSummary(file, hit) {
+  const {size,mtimeMs,ctimeMs,identity}=file;
+  const valid=hit?.identity===identity && hit.summary?.cursor && hit.summary.days &&
+    hit.digest===shortId(JSON.stringify(hit.summary));
+  if (valid && hit.size===size && hit.mtimeMs===mtimeMs && hit.ctimeMs===ctimeMs) return hit;
+  const fd=fs.openSync(file.filePath,'r');
+  try {
+    const resume=valid && !hit.unterminated && size>hit.size && hit.offset>0 &&
+      hit.offset<=hit.size && prefixStamp(fd,hit.offset)===hit.prefix;
+    const cursor={offset:resume ? hit.offset : 0};
+    const summary=accumulateUsage(usageLines(fd,cursor,size),mtimeMs,resume ? hit.summary : undefined);
+    return {size,mtimeMs,ctimeMs,identity,...cursor,prefix:prefixStamp(fd,cursor.offset),
+      digest:shortId(JSON.stringify(summary)),summary};
+  } finally { fs.closeSync(fd); }
+}
+
 function readCacheFile(cachePath) {
   try {
     if (!fs.existsSync(cachePath)) return { version: CACHE_VERSION, files: Object.create(null) };
     const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
-    if (parsed?.version !== CACHE_VERSION || !parsed.files || typeof parsed.files !== 'object') {
+    if (parsed?.version !== CACHE_VERSION || parsed.zone !== Intl.DateTimeFormat().resolvedOptions().timeZone || !parsed.files || typeof parsed.files !== 'object') {
       return { version: CACHE_VERSION, files: Object.create(null) };
     }
     return { version: CACHE_VERSION, files: parsed.files };
@@ -405,28 +473,27 @@ export async function aggregateHomeStats(homeDir) {
     for (const file of allFiles) {
       const match = file.name.match(UUID_RE);
       const threadId = match ? match[1].toLowerCase() : shortId(file.name);
-      const cacheKey = `${file.archivedDir ? 'a' : 's'}:${file.name}`;
+      const cacheKey = shortId(path.relative(codexDir,file.filePath));
       const hit = diskCache.files[cacheKey];
-
-      let parsed;
-      if (hit && hit.mtimeMs === file.mtimeMs && hit.size === file.size && hit.summary) {
-        parsed = hit.summary;
-      } else {
-        try {
-          const raw = fs.readFileSync(file.filePath, 'utf8');
-          parsed = parseRolloutUsage(raw, file.mtimeMs);
-        } catch {
-          continue;
-        }
-        cacheDirty = true;
-      }
-      nextCacheFiles[cacheKey] = { mtimeMs: file.mtimeMs, size: file.size, summary: parsed };
+      let entry;
+      try { entry = readSummary(file,hit); } catch { continue; }
+      if (entry !== hit) cacheDirty=true;
+      nextCacheFiles[cacheKey] = entry;
+      const parsed = entry.summary;
 
       const sql = sqliteMeta.get(threadId);
       const mergedDays = Object.create(null);
       let fileTokens = 0;
       for (const [dayKey, d] of Object.entries(parsed.days || {})) {
         fileTokens += safeInt(d.t);
+        const hours = Object.create(null);
+        for (const [hk, pair] of Object.entries(d.h || {})) {
+          const hn = Number(hk);
+          if (!Number.isInteger(hn) || hn < 0 || hn > 23 || !Array.isArray(pair)) continue;
+          const ht = safeInt(pair[0]);
+          const hb = safeInt(pair[1]);
+          if (ht > 0 || hb > 0) hours[String(hn)] = [ht, hb];
+        }
         mergedDays[dayKey] = {
           t: safeInt(d.t),
           b: safeInt(d.b),
@@ -435,10 +502,12 @@ export async function aggregateHomeStats(homeDir) {
           o: safeInt(d.o),
           m: safeInt(d.m),
           ms: d.ms || {},
+          ...(Object.keys(hours).length ? { h: hours } : {}),
         };
       }
 
-      if (fileTokens === 0 && sql?.tokensUsed > 0) {
+      const estimated = fileTokens === 0 && sql?.tokensUsed > 0;
+      if (estimated) {
         const dk = toLocalDayKey(sql.updatedMs || file.mtimeMs);
         if (dk) {
           const mId = parsed.model || sql.model || '';
@@ -459,6 +528,7 @@ export async function aggregateHomeStats(homeDir) {
       if (prev && prev._tokens >= fileTokens) continue;
       recordsByThread.set(threadId, {
         id: shortId(threadId),
+        estimated,
         archived: Boolean(file.archivedDir || sql?.archived),
         subagent: Boolean(parsed.subagent || sql?.subagent),
         project: sql?.project || parsed.project || '',
@@ -489,6 +559,7 @@ export async function aggregateHomeStats(homeDir) {
       }
       recordsByThread.set(threadId, {
         id: shortId(threadId),
+        estimated: true,
         archived: sql.archived,
         subagent: sql.subagent,
         project: sql.project,
@@ -502,7 +573,7 @@ export async function aggregateHomeStats(homeDir) {
 
     if (cacheDirty || Object.keys(diskCache.files).length !== Object.keys(nextCacheFiles).length) {
       try {
-        atomicWriteFileSync(cachePath, JSON.stringify({ version: CACHE_VERSION, files: nextCacheFiles }));
+        atomicWriteFileSync(cachePath, JSON.stringify({ version: CACHE_VERSION, zone:Intl.DateTimeFormat().resolvedOptions().timeZone, files: nextCacheFiles }));
       } catch {}
     }
 
@@ -517,15 +588,12 @@ export async function aggregateHomeStats(homeDir) {
     } catch {}
 
     const records = [];
-    let totalTokSig = 0;
-    let totalMsgSig = 0;
     for (const rec of recordsByThread.values()) {
       const hasDays = Object.keys(rec.days).length > 0;
       if (!hasDays && rec.messages <= 0) continue;
-      totalTokSig += rec._tokens;
-      totalMsgSig += rec.messages;
       records.push({
         id: rec.id,
+        estimated: rec.estimated,
         archived: rec.archived,
         subagent: rec.subagent,
         project: rec.project,
@@ -537,14 +605,8 @@ export async function aggregateHomeStats(homeDir) {
     }
     records.sort((a, b) => (b.updatedMs || 0) - (a.updatedMs || 0));
 
-    const sig = JSON.stringify([
-      records.length,
-      totalTokSig,
-      totalMsgSig,
-      rateLimits?.primary?.usedPercent ?? -1,
-      rateLimits?.secondary?.usedPercent ?? -1,
-      rateLimits?.primary?.resetsAt ?? 0,
-    ]);
+    // Project, attribution and archive changes matter even when totals stay flat.
+    const sig = shortId(JSON.stringify([records,modelNames,rateLimits]));
 
     return {
       generatedAt: now,

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { aggregateHomeStats } from '../src/daemon/codex-home-stats.mjs';
 import * as telemetry from '../src/daemon/codex-telemetry.mjs';
 import { normalizeConfig } from '../src/config/schema.mjs';
 
@@ -213,4 +214,97 @@ test('oversized final message preserves the reported first token and both rate i
   assert.equal(result.ttftSeconds,1.21);
   assert.equal(result.latestTps,60);
   assert.equal(result.avgTps,40);
+});
+
+
+function cumulative(ms,out,total) {
+  const row=sample(ms,out);
+  row.payload.info.total_token_usage={output_tokens:total,total_tokens:total+1000};
+  return row;
+}
+
+test('replayed totals retain the original clock, rates use deltas and TTFT has provenance', t=>{
+  const {read,write}=fixture(t), id=randomUUID();
+  const rows=[start,cumulative(5000,200,300),cumulative(6000,200,300)];
+  const first=telemetry.parseRolloutTail(jsonl(...rows)).tokenCount;
+  assert.equal(first.latestTps,40);
+  assert.equal(first.avgTps,40);
+  assert.equal(first.ttftSource,'estimated');
+  write(id,...rows,cumulative(7000,200,340),event(7200,'task_complete',{time_to_first_token_ms:1234}),
+    event(8000,'task_started'),sample(10000,100),event(11000,'task_complete',{time_to_first_token_ms:800}));
+  const sess=read(id);
+  assert.equal(sess.ttftSource,'reported');
+  assert.deepEqual(sess.recentTurns.map(x=>[x.latestTps,x.ttftSeconds]),[[20,1.23],[50,0.8]]);
+});
+
+test('home stats stream large logs, resume at whole rows and rebuild after truncation or bad cache',async t=>{
+  const {homeDir,root}=fixture(t), id=randomUUID();
+  const file=path.join(root,'sessions',id+'.jsonl');
+  fs.writeFileSync(file,jsonl(cumulative(5000,100,100)));
+  fs.truncateSync(file,65*1024*1024);
+  const append=jsonl(cumulative(6000,120,220));
+  fs.appendFileSync(file,'\n'+append.slice(0,60));
+  const total=async()=>Object.values((await aggregateHomeStats(homeDir)).records[0].days)[0].t;
+  assert.equal(await total(),1100);
+  fs.appendFileSync(file,append.slice(60));
+  const original=fs.readSync;
+  let bytes=0;
+  const hook=t.mock.method(fs,'readSync',(...args)=>{const n=original(...args);bytes+=n;return n;});
+  assert.equal(await total(),1220);
+  assert.ok(bytes<3000000,'append must not rescan 65 MiB');
+  hook.mock.restore();
+  fs.writeFileSync(file,jsonl(cumulative(3000,50,50)));
+  assert.equal(await total(),1050);
+  const cache=path.join(homeDir,'.codex-prism','home-stats-cache.json');
+  fs.writeFileSync(cache,'{broken');
+  assert.equal(await total(),1050);
+  assert.ok(JSON.parse(fs.readFileSync(cache)).files);
+});
+
+test('home signature follows project, archive and agent metadata without token changes',async t=>{
+  const {homeDir,root}=fixture(t);
+  const db=new DatabaseSync(path.join(root,'state_5.sqlite'));
+  t.after(()=>db.close());
+  db.exec('ALTER TABLE threads ADD COLUMN cwd TEXT; ALTER TABLE threads ADD COLUMN archived INTEGER; ALTER TABLE threads ADD COLUMN source TEXT; ALTER TABLE threads ADD COLUMN tokens_used INTEGER; ALTER TABLE threads ADD COLUMN updated_at INTEGER');
+  db.prepare('INSERT INTO threads(id,cwd,archived,tokens_used,updated_at) VALUES(?,?,0,100,1700000000)').run(randomUUID(),'/test/a');
+  let snap=await aggregateHomeStats(homeDir);
+  for (const change of ["cwd='/test/b'",'archived=1',"source='subagent'"]) {
+    db.exec('UPDATE threads SET '+change);
+    const next=await aggregateHomeStats(homeDir);
+    assert.notEqual(snap.sig,next.sig);
+    assert.equal(next.records[0].estimated,true);
+    snap=next;
+  }
+});
+
+test('alert preferences and performance restore points are validated',()=>{
+  assert.equal(normalizeConfig({contextWarning:0}).contextWarning,0);
+  assert.equal(normalizeConfig({contextWarning:91}).contextWarning,80);
+  assert.equal(normalizeConfig({performanceRestore:{enabled:false}}).performanceRestore,null);
+});
+
+test('home cache checks the cursor, handles missing LFs and invalidates on rewrite',async t=>{
+  const {homeDir,root}=fixture(t);
+  const file=path.join(root,'sessions',randomUUID()+'.jsonl');
+  const total=async()=>Object.values((await aggregateHomeStats(homeDir)).records[0].days)[0].t;
+  const cache=path.join(homeDir,'.codex-prism','home-stats-cache.json');
+  fs.writeFileSync(file,jsonl(cumulative(3000,50,50)).trimEnd());
+  assert.equal(await total(),1050);
+  fs.appendFileSync(file,'\n'+jsonl(cumulative(4000,30,80)));
+  assert.equal(await total(),1080);
+  const snapshot=JSON.parse(fs.readFileSync(cache));
+  const entry=Object.values(snapshot.files)[0];
+  Object.values(entry.summary.days)[0].t=9999;
+  fs.writeFileSync(cache,JSON.stringify(snapshot));
+  assert.equal(await total(),1080);
+  fs.writeFileSync(file,jsonl(cumulative(3000,50,50),cumulative(4000,40,90)));
+  assert.equal(await total(),1090);
+});
+
+test('recent timing history caps at eight completed turns and stops at compression',()=>{
+  const rows=Array.from({length:10},(_,i)=>[
+    event(i*3000,'task_started'),sample(i*3000+1000,10+i),event(i*3000+1500,'task_complete')
+  ]).flat();
+  assert.deepEqual(telemetry.parseRolloutTail(jsonl(...rows)).recentTurns.map(t=>t.latestTps),[12,13,14,15,16,17,18,19]);
+  assert.equal(telemetry.parseRolloutTail(jsonl(...rows,marker,...rows.slice(-3))).recentTurns.length,1);
 });

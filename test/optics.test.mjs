@@ -11,7 +11,7 @@ import { SPECTRUM } from '../src/config/spectrum.mjs';
 import { activeMediaKey, selectWallpaperFile, transferWallpaper } from '../src/daemon/wallpaper-media.mjs';
 import { readCodexTelemetry, parseRolloutTail } from '../src/daemon/codex-telemetry.mjs';
 import { createHomeStatsReader, parseRolloutUsage } from '../src/daemon/codex-home-stats.mjs';
-import { dockParts, rigParts, compileRuntimeBundle } from '../src/runtime/bundle-compiler.mjs';
+import { homeParts, dockParts, rigParts, compileRuntimeBundle } from '../src/runtime/bundle-compiler.mjs';
 
 function runtimeParts(parts) {
   return parts.map(name => fs.readFileSync(new URL('../src/runtime/'+name, import.meta.url), 'utf8')).join('\n;\n');
@@ -974,7 +974,7 @@ test('home stats reader aggregates rollout deltas, billable tokens, cache and su
 });
 
 test('home studio mounts only on Home, switches Overview/Models/Quotas tabs and unmounts in thread view', () => {
-  const src = fs.readFileSync(new URL('../src/runtime/home-studio.js', import.meta.url), 'utf8');
+  const src = runtimeParts(homeParts);
   const hostCalls = [];
   const makeEl = (tag = 'div') => {
     const attrs = new Map(), styleMap = new Map();
@@ -1214,7 +1214,7 @@ test('home studio adapts height via CSS custom property and compact mode without
   assert.match(css, /#codex-prism-home-studio-seat[\s\S]*flex:\s*0 1 auto;[\s\S]*min-height:\s*0;[\s\S]*max-height:\s*var\(--hs-max-h,\s*none\);/);
   assert.match(css, /\.cp-hs-body[\s\S]*overflow-y:\s*auto;/);
 
-  const src = fs.readFileSync(new URL('../src/runtime/home-studio.js', import.meta.url), 'utf8');
+  const src = runtimeParts(homeParts);
   const resizeListeners = [];
   const makeEl = (tag = 'div', height = 0) => {
     const attrs = new Map(), styleMap = new Map();
@@ -3388,7 +3388,7 @@ test('Home Studio heatmap day drilldown records local hourly buckets and renders
   assert.deepEqual(parsed.days[todayKey].h['15'], [24000, 12000]);
 
   // 2) Frontend Home Studio clicking a heatmap cell opens drilldown with 24h bars + main/subagent split
-  const src = fs.readFileSync(new URL('../src/runtime/home-studio.js', import.meta.url), 'utf8');
+  const src = runtimeParts(homeParts);
   const makeEl = (tag) => {
     const attrs = new Map(), children = [], listeners = new Map();
     const el = {
@@ -3668,7 +3668,7 @@ test('context-vial mounts inside trailing flex container when thread composer us
   assert.equal(quotaChip.children[0].textContent, '周', 'weekly 0% must win over 5h 0% in inline bar');
   assert.equal(quotaChip.children[1].textContent, '0%');
 
-  const hsSrc = fs.readFileSync(new URL('../src/runtime/home-studio.js', import.meta.url), 'utf8');
+  const hsSrc = runtimeParts(homeParts);
   assert.match(vialSrc, /text\('周额已耗尽', 'Weekly Depleted'\)/);
   assert.match(vialSrc, /text\('5h 冷却中', '5h Cooldown'\)/);
   assert.match(hsSrc, /text\('周额已耗尽', 'Weekly Depleted'\)/);

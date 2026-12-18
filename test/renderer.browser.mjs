@@ -2986,3 +2986,20 @@ test('home usage scope filters projects and supports a full year',async t=>{
   assert.equal(await page.locator('[data-stat=tokens] .cp-hs-stat-val').textContent(),'200');
   assert.equal(await page.locator('option[value=agent]').count(),0);
 });
+
+test('home reuses aggregation during layout scans with unchanged filters',async t=>{
+  const page=await homeAndDot(t);
+  await page.waitForSelector('.cp-hs-heat',{state:'attached',timeout:3000});
+  await page.evaluate(()=>{
+    window.reads=0;
+    window.__codexPrismHomeStats({sig:'same',records:[{project:'x',get days(){reads++;return {'2026-01-01':{t:1000}}}}]});
+  });
+  assert.equal(await page.evaluate(async()=>{
+    reads=0;
+    for(let i=0;i<3;i++){
+      window.dispatchEvent(new Event('resize'));
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    }
+    return reads;
+  }),0);
+});

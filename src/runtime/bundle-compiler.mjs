@@ -7,8 +7,19 @@ import { Script } from 'node:vm';
 import { SPECTRUM, readSpectrumAsset, spectrumPoster } from '../config/spectrum.mjs';
 import { createDefaultConfig, normalizeConfig, PERFORMANCE_PRESETS, SCENES, HABITATS, MAX_LIBRARY } from '../config/schema.mjs';
 
+export const rippleParts = [
+  'optics/ripple/spectrum.js',
+  'optics/ripple/wave-field.js',
+  'optics/ripple/webgl.js',
+  'optics/ripple/canvas.js',
+  'optics/ripple/horizon-webgl.js',
+  'optics/ripple/horizon-canvas.js',
+  'optics/ripple/glyph-field.js',
+  'optics/ripple/horizon.js',
+  'optics/ripple-core.js',
+];
 const scripts = [
-  'optics/spring.js', 'optics/ripple-core.js', 'optics/conv-aura.js', 'optics/rim.js', 'optics/caret.js',
+  'optics/spring.js', ...rippleParts, 'optics/conv-aura.js', 'optics/rim.js', 'optics/caret.js',
   'optics/bond.js', 'optics/winter.js', 'optics/rig.js', 'optics/pet-world.js', 'optics/snow-scene.js', 'optics/vial-core.js',
   'optics/color.js', 'optics/glass.js', 'scenes.js', 'spectrum-loop.js', 'reading-frame.js', 'wallpaper-engine.js', 'smooth-caret.js', 'mascot-companion.js',
   'battery-guard.js', 'scheduling.js', 'task-signals.js', 'task-feedback.js', 'context-vial.js', 'home-studio.js', 'composer-controls.js', 'conversation.js', 'native-theme.js', 'dock-views.js', 'prism-dock.js', 'runtime-entry.js',

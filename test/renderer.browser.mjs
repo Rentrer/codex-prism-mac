@@ -660,14 +660,17 @@ test('typing, swapping send and opening the model picker do not restart the hori
   });
   await page.waitForTimeout(900);
   await page.evaluate(()=>{
-    window.counts={scans:0,draws:0,encodes:0};
+    // A normal ambient frame can run between Playwright calls. Start measuring
+    // at the first input event, before the document's capture listeners run.
+    window.addEventListener('beforeinput',()=>{window.counts={scans:0,draws:0,encodes:0}},
+      {capture:true,once:true});
     const root=document.getElementById('root'),query=root.querySelectorAll;
-    root.querySelectorAll=function(s){if(s==='[data-composer-surface-variant]') counts.scans++;return query.call(this,s)};
+    root.querySelectorAll=function(s){if(window.counts && s==='[data-composer-surface-variant]') counts.scans++;return query.call(this,s)};
     for(const [proto,key] of [[WebGL2RenderingContext.prototype,'drawArrays'],[CanvasRenderingContext2D.prototype,'clearRect']]){
-      const prev=proto[key];proto[key]=function(...args){if(this.canvas.matches?.('.cp-horizon')) counts.draws++;return prev.apply(this,args)};
+      const prev=proto[key];proto[key]=function(...args){if(window.counts && this.canvas.matches?.('.cp-horizon')) counts.draws++;return prev.apply(this,args)};
     }
     const png=HTMLCanvasElement.prototype.toDataURL;
-    HTMLCanvasElement.prototype.toDataURL=function(...args){counts.encodes++;return png.apply(this,args)};
+    HTMLCanvasElement.prototype.toDataURL=function(...args){if(window.counts)counts.encodes++;return png.apply(this,args)};
   });
   await page.keyboard.insertText('你');
   await page.evaluate(()=>{

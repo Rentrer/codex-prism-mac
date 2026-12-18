@@ -11,7 +11,11 @@ import { SPECTRUM } from '../src/config/spectrum.mjs';
 import { activeMediaKey, selectWallpaperFile, transferWallpaper } from '../src/daemon/wallpaper-media.mjs';
 import { readCodexTelemetry, parseRolloutTail } from '../src/daemon/codex-telemetry.mjs';
 import { createHomeStatsReader, parseRolloutUsage } from '../src/daemon/codex-home-stats.mjs';
-import { compileRuntimeBundle } from '../src/runtime/bundle-compiler.mjs';
+import { rigParts, compileRuntimeBundle } from '../src/runtime/bundle-compiler.mjs';
+
+function runtimeParts(parts) {
+  return parts.map(name => fs.readFileSync(new URL('../src/runtime/'+name, import.meta.url), 'utf8')).join('\n;\n');
+}
 
 test('older settings preserve the linked image and do not turn on a wallpaper', () => {
   const old = { wallpaper:{ enabled:false, file:'migrated-background.png', mime:'image/png' }, mascot:{ species:'whale', size:'sm' } };
@@ -151,7 +155,7 @@ test('compiled renderer exits without side effects for unsupported windows', () 
 test('the local rig, gallery, and motion presets stay in sync with desktop settings', () => {
   const read=file=>fs.readFileSync(new URL('../src/runtime/optics/'+file+'.js',import.meta.url),'utf8');
   const context=vm.createContext({window:{},performance});
-  vm.runInContext(read('rig')+'\n'+read('spring'),context);
+  vm.runInContext(runtimeParts(rigParts)+'\n'+read('spring'),context);
   assert.deepEqual([...vm.runInContext('mascotRig.HABITAT_MODES',context)],HABITATS.slice(1));
   const spring=vm.runInContext('springLinear("snappy")',context);
   assert.equal(spring.samples[0],0);
@@ -310,7 +314,7 @@ test('little world follows local season boundaries and dayparts, with independen
 });
 
 test('seasonal props move across the canvas and daypart routines vary with local time',()=>{
-  const files=['winter','rig','pet-world'].map(f=>fs.readFileSync(new URL('../src/runtime/optics/'+f+'.js',import.meta.url),'utf8'));
+  const files=['winter','rig','pet-world'].map(f=>f==='rig'?runtimeParts(rigParts):fs.readFileSync(new URL('../src/runtime/optics/'+f+'.js',import.meta.url),'utf8'));
   const {art,world}=vm.runInNewContext(files.join('\n')+'\n({art:mascotRig.mascotArt,world:petWorld})',{window:{},performance});
   const routines=new Set();
   for(const period of ['dawn','morning','noon','afternoon','dusk','night']){
@@ -334,7 +338,7 @@ test('seasonal props move across the canvas and daypart routines vary with local
 });
 
 test('stroll poses face the route, plant feet on stop and animate by distance under winter outfits',()=>{
-  const files=['winter','rig'].map(f=>fs.readFileSync(new URL('../src/runtime/optics/'+f+'.js',import.meta.url),'utf8'));
+  const files=['winter','rig'].map(f=>f==='rig'?runtimeParts(rigParts):fs.readFileSync(new URL('../src/runtime/optics/'+f+'.js',import.meta.url),'utf8'));
   const art=vm.runInNewContext(files.join('\n')+'\nmascotRig.mascotArt',{window:{},performance});
   for(const kind of ['cat','clawd','whale','dragon']){
     const frame=(dir,stride,strollPhase='move')=>JSON.stringify(art.buildClipLayers(kind,'walk',0,{dir,stride,strollPhase,winter:true}));
@@ -347,7 +351,7 @@ test('stroll poses face the route, plant feet on stop and animate by distance un
 });
 
 test('workbench tools animate on every species and remain distinct under winter outfits',()=>{
-  const files=['winter','rig'].map(f=>fs.readFileSync(new URL('../src/runtime/optics/'+f+'.js',import.meta.url),'utf8'));
+  const files=['winter','rig'].map(f=>f==='rig'?runtimeParts(rigParts):fs.readFileSync(new URL('../src/runtime/optics/'+f+'.js',import.meta.url),'utf8'));
   const art=vm.runInNewContext(files.join('\n')+'\nmascotRig.mascotArt',{window:{},performance});
   for(const kind of ['cat','clawd','whale','dragon']){
     const tools=new Set();
@@ -367,7 +371,7 @@ test('workbench tools animate on every species and remain distinct under winter 
 });
 
 test('all four winter sprites follow poses, preserve eyes, use real palette keys and reuse layers',()=>{
-  const files=['winter','rig'].map(f=>fs.readFileSync(new URL('../src/runtime/optics/'+f+'.js',import.meta.url),'utf8'));
+  const files=['winter','rig'].map(f=>f==='rig'?runtimeParts(rigParts):fs.readFileSync(new URL('../src/runtime/optics/'+f+'.js',import.meta.url),'utf8'));
   const art=vm.runInNewContext(files.join('\n')+'\nmascotRig.mascotArt',{window:{},performance});
   for(const kind of ['cat','clawd','whale','dragon']){
     for(const pose of ['idle','sleep','walk','taskLab','happy','typing','peek','flat']){
@@ -3016,7 +3020,7 @@ test('task-signals keeps active turn alive while drafting (Steer/Queue), isolate
   const sigSrc = fs.readFileSync(new URL('../src/runtime/task-signals.js', import.meta.url), 'utf8');
   const convSrc = fs.readFileSync(new URL('../src/runtime/conversation.js', import.meta.url), 'utf8');
   const cssSrc = fs.readFileSync(new URL('../src/runtime/task-feedback.css', import.meta.url), 'utf8');
-  const rigSrc = fs.readFileSync(new URL('../src/runtime/optics/rig.js', import.meta.url), 'utf8');
+  const rigSrc = runtimeParts(rigParts);
   const caretSrc = fs.readFileSync(new URL('../src/runtime/optics/caret.js', import.meta.url), 'utf8');
   const themeCss = fs.readFileSync(new URL('../src/runtime/theme-styles.css', import.meta.url), 'utf8');
 
@@ -3105,7 +3109,7 @@ test('task-signals keeps active turn alive while drafting (Steer/Queue), isolate
   assert.match(convSrc, /function scheduleTaskScan\(\)/);
   assert.match(convSrc, /if\(pendingScan\)scheduleScan\(\);/);
   assert.equal(/if\(!sleeping\)\{\s*sleeping=true;\s*release\(\);mascot\.destroy\(\);/.test(convSrc), false, 'deepSleep must preserve mascot stack/habitat');
-  assert.match(rigSrc, /!isVramSleepState\(\) && \(vramReclaimed \|\| !isWindowBlurred\(\)\)\) renderAllFrames\(\)/);
+  assert.match(rigSrc, /!isVramSleepState\(\) && \(power\.vramReclaimed \|\| !isWindowBlurred\(\)\)\) renderAllFrames\(\)/);
   assert.match(rigSrc, /subRoot\.flightOwner = settleId;/);
   assert.match(rigSrc, /ent\.flightOwner = flightId;/);
   assert.equal(/win-blur="1"\]\s*#codex-prism-task-island[\s\S]*animation-play-state:\s*paused/.test(cssSrc), false);
@@ -3115,7 +3119,7 @@ test('task-signals keeps active turn alive while drafting (Steer/Queue), isolate
 
 test('MP4 thumbnail retries midpoint when opening frame is black, and macOS pointer/backdrop/badge polish is wired', async () => {
   const wpSrc = fs.readFileSync(new URL('../src/runtime/wallpaper-engine.js', import.meta.url), 'utf8');
-  const rigSrc = fs.readFileSync(new URL('../src/runtime/optics/rig.js', import.meta.url), 'utf8');
+  const rigSrc = runtimeParts(rigParts);
   const convSrc = fs.readFileSync(new URL('../src/runtime/conversation.js', import.meta.url), 'utf8');
   const entrySrc = fs.readFileSync(new URL('../src/runtime/runtime-entry.js', import.meta.url), 'utf8');
   const themeCss = fs.readFileSync(new URL('../src/runtime/theme-styles.css', import.meta.url), 'utf8');
@@ -3197,7 +3201,7 @@ test('MP4 thumbnail retries midpoint when opening frame is black, and macOS poin
   assert.equal(draws, 2);
   assert.equal(startMsg.thumb, 'BRIGHTTHUMB');
 
-  assert.match(rigSrc, /if \(!sbYield && !hostEl\.contains\(evt\.target\)\) return;/);
+  assert.match(rigSrc, /if \(!pointerState\.sbYield && !hostEl\.contains\(evt\.target\)\) return;/);
   assert.match(convSrc, /if \(!press && ev\.buttons && !ev\.target\.closest\?\.\('#codex-prism-mascot-host'\)\) return;/);
   assert.match(entrySrc, /de\.style\.getPropertyValue\(key\) !== String\(value\)/);
   assert.match(themeCss, /html\[data-codex-prism-enabled="1"\]\[data-codex-prism-glow="1"\]:not\(\[data-codex-prism-wallpaper="1"\]\)/);
@@ -3207,7 +3211,7 @@ test('MP4 thumbnail retries midpoint when opening frame is black, and macOS poin
 
 test('PR #469 + #471: mascot mount suppresses initial transition from x=0 and clears right-corner habitat prop while preserving manual drag', () => {
   const winterSrc = fs.readFileSync(new URL('../src/runtime/optics/winter.js', import.meta.url), 'utf8');
-  const rigSrc = fs.readFileSync(new URL('../src/runtime/optics/rig.js', import.meta.url), 'utf8');
+  const rigSrc = runtimeParts(rigParts);
   const offsetReads = [];
   const makeNode = (tag, width = 720) => {
     const attrs = new Map(), children = [], listeners = new Map();

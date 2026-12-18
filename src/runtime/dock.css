@@ -15,8 +15,13 @@ button:not(:disabled):active { scale:.975; }
 button, .switch span { transition:color 150ms,background-color 150ms,box-shadow 150ms,scale 180ms var(--ease-dock); }
 svg { flex:none; }
 .trigger {
-  display:grid; width:30px; height:30px; place-items:center; pointer-events:auto;
+  position:relative; display:grid; width:30px; height:30px; place-items:center; pointer-events:auto;
   color:var(--ink-primary); border-radius:8px;
+}
+.trigger[data-update-ready="1"]::after {
+  content:""; position:absolute; top:4px; right:4px; width:6px; height:6px; border-radius:999px;
+  background:var(--accent); box-shadow:0 0 0 1.5px var(--dock-solid), 0 0 6px var(--accent);
+  pointer-events:none;
 }
 .trigger:hover, .trigger[aria-expanded=true] { background:var(--accent-soft); }
 .prism-logo {

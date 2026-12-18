@@ -201,6 +201,12 @@ function mountPrismDock() {
   function updateState(state,restore=false) {
     clearTimeout(updateTimer);
     ui.update=state;
+    const readyUpdate = state?.phase === 'available' && state.available;
+    setAttr(opener, 'data-update-ready', readyUpdate ? '1' : null);
+    const shortcutHint = isMac ? '⌥ + ⇧ + P' : 'Alt + Shift + P';
+    opener.title = readyUpdate
+      ? 'Prism Dock   ·   ' + text('发现新版本 v', 'Update available v') + state.available + '   ·   ' + shortcutHint
+      : 'Prism Dock   ·   ' + shortcutHint;
     if (['checking','updating','verifying','restarting'].includes(state.phase)) {
       const ms=state.phase==='checking'?15000:state.phase==='updating'?190000:90000;
       updateTimer=setTimeout(()=>updateState({...state,phase:'offline'}),ms);

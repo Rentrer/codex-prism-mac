@@ -195,15 +195,21 @@ const caretCore = (function (G) {
 
     function getMetrics(ed, force) {
       let rec = mC.get(ed);
-      if (rec && !force && rec[3] === mE) return rec;
+      // In the compact composer the editable inherits the toolbar font. Its
+      // single paragraph paints the actual text, including the empty hint.
+      const row = ed.firstElementChild;
+      const line = row?.tagName === 'P' && row === ed.lastElementChild ? row : null;
+      if (rec && !force && rec[3] === mE && rec[6] === line) return rec;
       const cs = isFn(getComputedStyle) ? getComputedStyle(ed) : null;
       const pf = (k, d) => {
         const value = parseFloat(cs?.[k]);
         return Number.isFinite(value) ? value : d;
       };
-      const fs = pf('fontSize', 14), dh = pf('lineHeight', fs * 1.5);
+      const font = line && isFn(getComputedStyle) ? getComputedStyle(line) : cs;
+      const fs = parseFloat(font?.fontSize) || pf('fontSize', 14);
+      const dh = parseFloat(font?.lineHeight) || pf('lineHeight', fs * 1.5);
       const gh = M.max(8, M.min(fs, dh * .82));
-      rec = [pf('paddingLeft', 8), gh, pf('paddingTop', 0) + M.max(0, (dh - gh) / 2), mE, pf('paddingRight', 0), dh];
+      rec = [pf('paddingLeft', 8), gh, pf('paddingTop', 0) + M.max(0, (dh - gh) / 2), mE, pf('paddingRight', 0), dh, line];
       mC.set(ed, rec);
       return rec;
     }

@@ -686,6 +686,13 @@ html[data-codex-prism-enabled="1"]:is([data-codex-prism-glow="1"],[data-codex-pr
   }
   &::after { content:none!important; }
 }
+/* Avoid sampling the whole footer and composer glass twice over a plain
+   background. Keep a soft fade underneath and refraction on the editor. */
+html[data-codex-prism-enabled="1"][data-codex-prism-glow="1"]:not([data-codex-prism-wallpaper="1"])
+#root [data-app-action-timeline-scroll] > :has(> [data-thread-scroll-footer])::before {
+  backdrop-filter:none;
+  background:linear-gradient(transparent,color-mix(in srgb,var(--cp-bg) 52%,transparent) 62%,color-mix(in srgb,var(--cp-bg) 74%,transparent))!important;
+}
 #codex-prism-wallpaper-layer {
   position:fixed; inset:0; z-index:0; isolation:isolate; pointer-events:none; overflow:hidden;
   background-color:var(--cp-bg); background-repeat:no-repeat;
@@ -799,20 +806,20 @@ html[data-codex-prism-enabled="1"] :is([role="menu"],[role="listbox"]) {
   border-color:var(--cp-line)!important; box-shadow:0 12px 36px var(--cp-shade),inset 0 1px var(--cp-sheen)!important;
 }
 [data-codex-prism-caret-host="1"], [data-cp-stage-parent] { position:relative!important; }
-#root [contenteditable="true"][data-codex-prism-smooth-caret="1"],
-#root [contenteditable="true"][data-codex-prism-smooth-caret="1"] :not([contenteditable="false"]) {
+:is(#root,body) [contenteditable="true"][data-codex-prism-smooth-caret="1"],
+:is(#root,body) [contenteditable="true"][data-codex-prism-smooth-caret="1"] :not([contenteditable="false"]) {
   caret-color:transparent!important;
 }
 /* Reserve a narrow gap for the stem on hints only. The editable paragraph
    never moves, so the first typed glyph still starts at its normal origin. */
-#root [data-codex-prism-smooth-caret="1"] > p:is([data-placeholder],.placeholder,[data-empty-paragraph="true"]):only-child::before,
-#root [data-codex-prism-smooth-caret="1"] > p:is([data-placeholder],.placeholder,[data-empty-paragraph="true"]):only-child [data-cumberbatch] {
+:is(#root,body) [data-codex-prism-smooth-caret="1"] > p:is([data-placeholder],.placeholder,[data-empty-paragraph="true"]):only-child::before,
+:is(#root,body) [data-codex-prism-smooth-caret="1"] > p:is([data-placeholder],.placeholder,[data-empty-paragraph="true"]):only-child [data-cumberbatch] {
   box-sizing:border-box;
   padding-inline-start:3px;
 }
 /* The rich-text frame gives *all* direct children a two-line minimum.
    This decoration must never contribute a second line to scrollHeight. */
-#root [data-codex-prism-caret-host] > .cp-smooth-caret {
+:is(#root,body) [data-codex-prism-caret-host] > .cp-smooth-caret {
   min-height:0!important; min-block-size:0!important; min-width:0!important;
   max-height:none!important; margin:0!important; padding:0!important; border:0!important;
   box-sizing:border-box!important; line-height:0!important; user-select:none;
@@ -845,6 +852,7 @@ html[data-codex-prism-motion="ultra"] .cp-smooth-caret {
     position:absolute; inset:auto auto 0 0; width:96px; height:84px; pointer-events:none;
     cursor:grab; touch-action:none; transition:transform .22s var(--codex-prism-spring); outline:none;
   }
+  & .cp-rig-mascot-actor[data-cp-strolling] { transition:transform 100ms linear; }
   & .cp-rig-mascot-actor::before {
     content:""; position:absolute; left:19px; bottom:0; width:58px; height:40px; pointer-events:auto; z-index:3;
   }
@@ -857,6 +865,10 @@ html[data-codex-prism-motion="ultra"] .cp-smooth-caret {
   & .cp-rig-mini-crab-canvas { position:absolute; inset:auto auto 0 0; width:40px; height:32px; image-rendering:pixelated; transition:transform .1s linear; }
   & :is(.cp-rig-mascot-actor,.cp-rig-mini-crab-canvas)[data-direct="1"] { transition:none!important; }
   & .cp-flake { position:absolute; bottom:8px; height:3px; width:3px; background:#dbf6ff; box-shadow:0 0 5px #8acdfa; }
+}
+.cp-dual-stage .cp-pet-world {
+  position:absolute; left:12px; bottom:8px; width:min(128px,26%); height:auto;
+  image-rendering:pixelated; pointer-events:none; z-index:1;
 }
 .cp-dual-stage[data-size="sm"] { scale:1 .8; transform-origin:bottom; }
 .cp-dual-stage[data-cp-placing] :is(.cp-rig-mascot-actor,.cp-rig-mini-crab-canvas) { transition:none!important; }
@@ -929,6 +941,17 @@ html:is([data-codex-prism-motion="off"],[data-codex-prism-motion="reduced"]) .cp
   position:absolute; inset-inline:0; top:-132px; height:224px; z-index:21;
   width:100%; display:block; pointer-events:none; user-select:none;
   -webkit-app-region:no-drag;
+}
+/* Keep even landing animations and falling snow out of the project controls.
+   The stage is 84px tall. The snow ridge is 132px down a 224px canvas. */
+:is(.cp-dual-stage,.cp-snow-scene)[data-cp-above-rail] {
+  left:var(--cp-rail-left); right:auto; width:var(--cp-rail-width);
+}
+.cp-dual-stage[data-cp-above-rail] {
+  top:calc(-85px - var(--cp-rail-rise)); clip-path:inset(-160px -80px 0);
+}
+.cp-snow-scene[data-cp-above-rail] {
+  top:calc(-134px - var(--cp-rail-rise)); clip-path:inset(0 0 90px);
 }
 /* Scoped to direct-child Radix/dialog portals on body so streaming DOM mutations inside #root never invalidate root :has(). */
 body:has(> [role="dialog"][aria-modal="true"]:not([hidden]), > [data-radix-portal] [role="dialog"][aria-modal="true"]:not([hidden]), > [data-radix-popper-content-wrapper] [role="menu"][data-state="open"]) .cp-dual-stage { visibility:hidden; }

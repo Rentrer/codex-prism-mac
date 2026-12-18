@@ -359,7 +359,18 @@
       }
       const url = URL.createObjectURL(file);
       const source = doc.createElement(isImage ? 'img' : 'video');
-      let timer;
+      function waitForVideo(event, start) {
+        let timer;
+        return new Promise((resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('Video timed out')), 10000);
+          source[event] = resolve;
+          source.onerror = () => reject(new Error('Video decode failed.'));
+          start();
+        }).finally(() => {
+          clearTimeout(timer);
+          source[event] = source.onerror = null;
+        });
+      }
       try {
         if (isImage) {
           source.src = url;
@@ -369,12 +380,8 @@
           }
         } else {
           source.muted = true;
-          await new Promise((resolve, reject) => {
-            timer = setTimeout(() => reject(new Error('Video timed out')), 10000);
-            source.onloadeddata = resolve;
-            source.onerror = () => reject(new Error('Video decode failed.'));
-            source.src = url;
-          });
+          source.preload = 'auto';
+          await waitForVideo('onloadeddata', () => { source.src = url; });
         }
         const cv = doc.createElement('canvas');
         cv.width = 192;
@@ -382,11 +389,20 @@
         const width = source.naturalWidth || source.videoWidth;
         const height = source.naturalHeight || source.videoHeight;
         const scale = Math.max(cv.width / width, cv.height / height);
-        cv.getContext('2d').drawImage(source, (192-width*scale)/2, (108-height*scale)/2, width*scale, height*scale);
+        const ctx = cv.getContext('2d');
+        const draw = () => ctx.drawImage(source, (192-width*scale)/2, (108-height*scale)/2, width*scale, height*scale);
+        draw();
+        // Chromium may report loadeddata before drawImage can see a decoded frame
+        // (or a video may fade in from black). Retry once at the midpoint without playback.
+        if (isVideo && source.seekable?.length && Number.isFinite(source.duration) && source.duration > 0 &&
+            !ctx.getImageData(0, 0, cv.width, cv.height).data.some((v, i) => i % 4 !== 3 && v > 12)) {
+          await waitForVideo('onseeked', () => { source.currentTime = source.duration / 2; });
+          ctx.clearRect(0, 0, cv.width, cv.height);
+          draw();
+        }
         const thumb = cv.toDataURL('image/jpeg', .65).split(',')[1];
         return { mime, kind: isVideo ? 'video' : 'image', thumb };
       } finally {
-        clearTimeout(timer);
         source.removeAttribute('src');
         URL.revokeObjectURL(url);
       }

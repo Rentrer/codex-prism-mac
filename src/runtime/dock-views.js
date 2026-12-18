@@ -333,6 +333,10 @@ function appearanceView(ui) {
       config.liquidGlass && slider(text('折射强度','Refraction'),'glassStrength',100),
       line(vialLabel,toggle(vialLabel,config.contextVial,on=>patchConfig({contextVial:on}),
         text('在输入框下方显示液态上下文试管、缓存命中率与实时配额。','Show the liquid context vial, cache hit rate and live quotas beside the input box.'))),
+      config.contextVial && heading(text('上下文预警','Context warning')),
+      config.contextVial && segments(text('上下文预警','Context warning'),[[0,text('关闭','Off')],...[75,80,85,90].map(n=>[n,n+'%'])],
+        config.contextWarning,v=>patchConfig({contextWarning:v}),'wide'),
+      config.contextVial && note(text('按自动压缩阈值和上下文窗口中较小的值预警。','Uses the smaller of the auto-compact limit and context window.')),
       line(studioLabel,segments(studioLabel,[
         ['studio',text('看板','Studio')],['centered',text('居中','Centered')],['native',text('原生','Native')]],
         config.homeLayout,homeLayout=>patchConfig({homeLayout,homeStudio:homeLayout==='studio'}))),
@@ -433,7 +437,11 @@ function motionView(ui) {
     return el('div','cp-motion-option',el('div','',el('strong','',label),note(hint)),control);
   }
   const previews=el('div','tricks task-previews');
-  for(const [kind,name] of [['editing',text('写代码','Coding')],['testing',text('测试','Tests')],['approval',text('待确认','Approval')]]) {
+  for(const [kind,name] of [
+    ['thinking',text('思考','Think')],['searching',text('搜索','Search')],['reading',text('阅读','Read')],
+    ['editing',text('写代码','Code')],['running',text('运行','Run')],['testing',text('测试','Test')],
+    ['approval',text('待确认','Approval')],['generating',text('写回复','Reply')],['working',text('处理中','Work')],
+  ]) {
     const b=button('chip',name,()=>{
       if(!effects.preview(kind))ui.toast(text('打开对话后即可预览','Open a conversation to preview'));
     },icon('play',12),name);
@@ -461,7 +469,22 @@ function motionView(ui) {
     return card(heading(label),preview,input,el('div','wrap',...['default',...choices].map(val=>pressed(
       button('chip',val==='default'?text('默认','Default'):val,()=>patchConfig({[key]:val})),config[key]===val))));
   }
+  const presets=catalogs.performancePresets;
+  const keys=Object.keys(presets.balanced);
+  const current=Object.keys(presets).find(id=>keys.every(k=>config[k]===presets[id][k]));
+  const chooser=segments(text('性能档位','Performance preset'),[
+    ['light',text('轻量','Light')],['balanced',text('均衡','Balanced')],['full',text('完整','Full')],
+  ],current,id=>{
+    const performanceRestore=config.performanceRestore || Object.fromEntries(keys.map(k=>[k,config[k]]));
+    patchConfig({...presets[id],performanceRestore});
+  },'wide');
+  chooser.dataset.performancePresets='1';
+  const restore=config.performanceRestore && button('segment',text('恢复原设置','Restore previous'),()=>
+    patchConfig({...config.performanceRestore,performanceRestore:null}));
+  if(restore) restore.dataset.performanceRestore='1';
   return [
+    card(heading(text('性能档位','Performance preset'),restore),chooser,
+      note(text('切换档位会调整动效和节能选项，可恢复到首次切换前的设置。','Changes motion and power options. Restore returns to your settings before the first switch.'))),
     card(heading(text('动效强度','Motion')),
       segments('motion',[['off',text('关闭','Off')],['reduced',text('轻微','Minimal')],['smooth',text('顺滑','Smooth')],['ultra',text('灵动','Ultra')]],config.motionLevel,v=>patchConfig({motionLevel:v}),'wide'),
       line(caretTitle,toggle(caretTitle,config.smoothCaret,v=>patchConfig({smoothCaret:v}),
@@ -470,10 +493,12 @@ function motionView(ui) {
     card(heading(text('任务反馈','Task feedback'),icon('motion',16)),
       option('taskFlow',text('任务流光','Task glow'),
         text('任务开始或完成时，输入框边缘会闪过一道光。','A light runs around the input box when a task starts or finishes.')),
+      option('effortGlow',text('流光跟随推理强度','Glow by reasoning effort'),
+        text('任务流光开启时，起始颜色随推理强度变化，完成时仍为绿色。','With task glow on, the start color follows reasoning effort. Completion stays green.')),
       option('taskIsland',text('顶部任务进度','Task progress at the top'),
         text('显示当前步骤和用时，切换对话或窗口可续计。文件数和测试结果由 Codex 提供。','Show the current step and keep time across chats and windows. File counts and test results come from Codex.')),
       option('petWorkbench',text('桌宠工作台','Pet workbench'),
-        text('写代码、测试或等待确认时，桌宠会换上对应的道具。','Pets use different props for coding, testing and approval requests.')),
+        text('领队跟随任务阶段换道具，其他伙伴分工协作。','The leader shows the current step while teammates help.')),
       !config.mascot.enabled && note(text('在「伙伴」中打开桌宠即可看到工作台。','Enable a companion in Pets to see its desk.')),
       previews,note(text('只在本机预览，不会执行命令或发送消息。','Local previews never run commands or send messages.'))),
     card(heading(text('渲染性能','Rendering'),icon('system',16)),
@@ -805,6 +830,25 @@ function mascotView(ui) {
       text('在输入框上方显示柔和积雪，打字或轻拂时会飘落雪雾，无需开启冬装。','Show soft snowdrift and snowfall above the input box, with or without winter outfits.'))),
     note(text('输入框顶部的柔和积雪与飘雪，打字、发送或轻拂时会抖落雪雾与雪粒。','Soft snowdrift and snowfall along the input edge, shedding snowy mist and dust as you type, send or brush.')));
   wardrobe.classList.toggle('winter-wardrobe',pet.winter);
+  function worldChoices(key,attr,choices) {
+    return el('div','tricks',...choices.map(([value,zh,en])=>{
+      const label=text(zh,en);
+      const choice=pressed(button('chip',label,()=>update({[key]:value}),label),pet[key]===value);
+      choice.dataset[attr]=value;
+      return choice;
+    }));
+  }
+  const world=card(heading(text('伙伴小世界','Little world')),
+    worldChoices('season','seasonChoice',[
+      ['auto','四季自动','Auto'],['spring','春樱','Spring'],['summer','盛夏','Summer'],
+      ['autumn','金秋','Autumn'],['winter','冬雪','Winter'],['off','关闭','Off'],
+    ]),
+    pet.season!=='off' && worldChoices('daypart','periodChoice',[
+      ['auto','跟随时间','Local time'],['dawn','清晨','Dawn'],['morning','上午','Morning'],
+      ['noon','正午','Noon'],['afternoon','午后','Afternoon'],['dusk','黄昏','Dusk'],['night','夜晚','Night'],
+    ]),
+    note(text('按本地时间和北半球季节换景，也可以固定喜欢的时刻。冬装和飘雪独立设置。',
+      'Follow local time and northern seasons, or pin a favorite scene. Outfits and snowfall stay independent.')));
   const taskLabel=text('任务联动','Task reactions');
   const taskButtons=el('div','tricks task-previews');
   for(const [phase,label] of [['working',text('敲键盘','Typing')],['done',text('庆祝','Cheer')],['error',text('抱头','Oops')]]) {
@@ -830,7 +874,7 @@ function mascotView(ui) {
   return [
     el('section','themes',heading(title,toggle(title,pet.enabled,v=>update({enabled:v,hiddenByPreset:false}),
       text('在输入框上方显示选中的像素桌宠。','Show your selected pixel companions above the input box.'))),roster),
-    team,wardrobe,
+    team,world,wardrobe,
     card(line(sizeTitle,segments(sizeTitle,[['sm',text('小巧','Small')],['md',text('标准','Regular')]],pet.size,v=>update({size:v}))),
       line(tiny,toggle(tiny,pet.minis,v=>update({minis:v}),
         text('在主力桌宠旁显示小螃蟹。','Add small crabs beside the main companions.'))),

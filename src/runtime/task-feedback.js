@@ -7,28 +7,47 @@
 // A monotonic clock with a common epoch for the main and detached windows.
 const taskNow = () => (Number.isFinite(performance.timeOrigin) ? performance.timeOrigin : 0) + performance.now();
 
-function mountTaskClocks(onEarlier) {
+function mountTaskClocks(isActive, onChange) {
   const records = new Map();
-  let nodes = new WeakMap(), channel;
+  let nodes, channel;
   const instId = typeof instance === 'string' && instance ? instance : 'local';
   const valid = (id) => typeof id === 'string' && /^[\w-]{1,100}$/.test(id);
-  const uuid = (id) => /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id);
+  const isUUID = (id) => typeof taskUUID === 'function' ? taskUUID(id) : /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id);
+  const getThread = (host, id) => {
+    if (typeof taskThread === 'function') return taskThread(host, id);
+    if (!id) return '';
+    const prefix = (host || 'local') + ':';
+    return id.startsWith(prefix) ? id : prefix + id;
+  };
+  const getSelectedScope = (box) => {
+    if (typeof selectedTaskRow === 'function' && typeof rowThread === 'function') return rowThread(selectedTaskRow(box));
+    const row = (box?.closest?.('[data-app-shell-frame]') || doc)?.querySelector?.(
+      '[data-app-action-sidebar-thread-selected="true"][data-app-action-sidebar-thread-id]'
+    );
+    return getThread(row?.dataset?.appActionSidebarThreadHostId, row?.dataset?.appActionSidebarThreadId);
+  };
+  const getPage = (box, pane) => typeof taskPage === 'function' ? taskPage(box, pane) : (box?.closest?.('[data-app-shell-active-page="true"]') || pane);
   const enabled = () => config.enabled && config.taskIsland && !disposed;
-  const plausible = (at) => Number.isFinite(at) && at <= taskNow() && taskNow() - at < 7 * 86400000;
-  // Same-origin windows from this daemon only. Send salted fingerprints and
-  // a start time once on discovery, never a stream of ticks or raw IDs.
+  const plausible = (at) => Number.isFinite(at) && at <= taskNow() + 1000 && taskNow() - at < 7 * 86400000;
+  // Same-origin windows from this daemon only. Exchange fingerprints,
+  // time and its source on discovery or correction, never a stream of ticks.
   async function token(id) {
     const bytes = new TextEncoder().encode(instId + '\n' + id);
     const hash = await win.crypto.subtle.digest('SHA-256', bytes);
     return Array.from(new Uint8Array(hash, 0, 16), (n) => n.toString(16).padStart(2, '0')).join('');
   }
   function send(record, ask) {
-    if (channel && record.token) channel.postMessage({ turn: record.token, group: record.group, at: record.at, ask });
+    if (channel && record.token) channel.postMessage({ turn: record.token, group: record.group, at: record.at, reported: record.reported, ask });
   }
-  function earlier(record, at) {
-    if (!Number.isFinite(at) || at >= record.at) return;
+  // A host timestamp beats either window's first observation, even if later.
+  // Only compare time order among equally reliable sources.
+  function correct(record, at, reported) {
+    if (!Number.isFinite(at)) return false;
+    if (record.reported !== reported ? !reported : at >= record.at) return false;
     record.at = at;
-    onEarlier(record);
+    record.reported = reported;
+    onChange(record);
+    return true;
   }
   function receive({ data }) {
     if (!enabled() || !data?.turn || !plausible(data.at) || typeof data.ask !== 'boolean' ||
@@ -38,7 +57,7 @@ function mountTaskClocks(onEarlier) {
       if (item.token !== data.turn) continue;
       // A detached conversation can lack a sidebar. Only a unique UUID
       // can bridge that gap. Never merge two known, different threads.
-      if (item.group !== data.group && ((item.group && data.group) || !uuid(item.id))) continue;
+      if (item.group && data.group ? item.group !== data.group : !isUUID(item.id)) continue;
       if (match) return;
       match = item;
     }
@@ -46,8 +65,9 @@ function mountTaskClocks(onEarlier) {
     // A sidebar-free window must retain the owner of an inherited start
     // before it can answer a third window.
     if (!match.group && data.group) match.group = data.group;
-    if (data.ask && match.at < data.at) send(match, false);
-    else earlier(match, data.at);
+    const reported = data.reported === true;
+    if (!correct(match, data.at, reported) && data.ask &&
+        (match.reported !== reported || match.at < data.at)) send(match, false);
   }
   async function connect(record) {
     if (!win.BroadcastChannel || !win.crypto?.subtle) return;
@@ -56,65 +76,124 @@ function mountTaskClocks(onEarlier) {
         channel = new win.BroadcastChannel('codex-prism:task-clock-v1:' + instId);
         channel.onmessage = receive;
       }
+      const key = record.key;
       const [turn, group] = await Promise.all([token(record.id), record.scope ? token(record.scope) : '']);
-      if (!enabled() || records.get(record.key) !== record) return;
+      if (!enabled() || records.get(key) !== record) return;
       record.token = turn;
       record.group = group;
       send(record, true);
     } catch { /* Local clocks still work when window messaging is unavailable. */ }
   }
-  function remember(scope, id, at) {
+  // A UUID can arrive through the page or the start event first. A sidebar
+  // row may still be showing the previous thread. Only bind an unambiguous
+  // match, and never collapse two distinct owners reported by the host.
+  function uniqueTurn(id) {
+    if (!isUUID(id)) return;
+    let match;
+    for (const item of records.values()) if (item.id === id) {
+      if (match) return;
+      match = item;
+    }
+    return match;
+  }
+  function makeRoom() {
+    if (records.size < 64) return;
+    // Closed background views can miss terminal events. Evict a notification
+    // with no visible turn first, never the currently displayed task.
+    let oldest;
+    for (const item of records.values()) {
+      if (isActive(item)) continue;
+      if (!item.seen) { records.delete(item.key); return; }
+      oldest ??= item;
+    }
+    if (oldest) records.delete(oldest.key);
+  }
+  function remember(scope, id, at, { fromHost = false, reported = false } = {}) {
     const key = scope + '/' + id;
     let record = records.get(key);
     if (!record) {
-      record = { key, scope, id, at };
-      // Finished background pages may disappear without a completion event.
-      if (records.size >= 64) records.delete(records.keys().next().value);
+      const match = uniqueTurn(id);
+      if (match && (!fromHost || !match.confirmed)) {
+        record = match;
+        if (scope && (fromHost || !record.scope)) {
+          records.delete(record.key);
+          record.key = key;
+          record.scope = scope;
+          record.token = record.group = null;
+          records.set(key, record);
+          connect(record);
+        }
+      }
+    }
+    if (!record) {
+      record = { key, scope, id, at, reported };
+      makeRoom();
       records.set(key, record);
       connect(record);
-    } else if (at < record.at) {
-      earlier(record, at);
+    } else if (correct(record, at, reported)) {
       send(record, false);
     }
+    if (fromHost) record.confirmed = true;
     return record;
   }
   listen(win, 'message', (event) => {
     const msg = event?.data;
-    if (msg?.type !== 'mcp-notification' || msg.method !== 'turn/started' || !enabled() ||
+    if (msg?.type !== 'mcp-notification' || (msg.method !== 'turn/started' && msg.method !== 'turn/completed') || !enabled() ||
        event.source !== win || event.origin !== win.location?.origin) return;
     const { threadId, turnId, turn } = msg.params || {};
     const id = turnId || turn?.id;
     if (!valid(id) || !valid(threadId)) return;
+    const scope = getThread(msg.hostId, threadId);
+    if (msg.method === 'turn/completed') {
+      const record = records.get(scope + '/' + id);
+      // Keep the visible clock until the host renders its final state.
+      if (record && !isActive(record)) records.delete(record.key);
+      return;
+    }
     const raw = turn?.startedAtMs ?? turn?.startedAt;
     const at = Number.isFinite(raw) && raw < 1e11 ? raw * 1000 : raw;
-    remember((msg.hostId || 'local') + ':' + threadId, id, plausible(at) ? at : taskNow());
+    const reported = plausible(at);
+    remember(scope, id, reported ? Math.min(at, taskNow()) : taskNow(), { fromHost: true, reported });
   });
   function resolve(box, turn, previous) {
     if (!enabled()) return previous || { at: taskNow() };
     const id = turn?.closest?.('[data-content-search-turn-key]')?.dataset?.contentSearchTurnKey || turn?.dataset?.turnId;
+    nodes ??= new WeakMap();
     const saved = turn ? nodes.get(turn) : null;
-    if (saved && saved.id === id && (!saved.key || records.get(saved.key) === saved)) return saved;
+    if (saved && saved.id === id && isUUID(id) && records.get(saved.key) === saved) return saved;
     // The Stop button can appear before its transcript. Carry that provisional
     // start into the first identifiable turn, never into a different one.
-    const at = previous && !previous.key ? previous.at : taskNow();
+    const at = previous && !previous.id ? previous.at : taskNow();
     if (!valid(id)) {
+      if (!turn && !previous) {
+        // A switch may mount the editor first. Only borrow a start when the
+        // selected thread has exactly one unseen host event. Never use that
+        // estimate to re-key another turn when the transcript arrives.
+        const scope = getSelectedScope(box);
+        const starts = scope && [...records.values()].filter((item) => item.scope === scope && item.confirmed && !item.seen);
+        if (starts?.length === 1) return { id: starts[0].id, at: starts[0].at };
+      }
       const fallback = previous || { at };
       if (turn) nodes.set(turn, fallback);
       return fallback;
     }
-    const row = (box?.closest?.('[data-app-shell-frame]') || doc)?.querySelector?.(
-      '[data-app-action-sidebar-thread-selected="true"][data-app-action-sidebar-thread-id]'
-    );
-    const thread = row?.dataset?.appActionSidebarThreadId;
-    const host = row?.dataset?.appActionSidebarThreadHostId || 'local';
-    const scope = thread ? (thread.startsWith(host + ':') ? thread : host + ':' + thread) : '';
-    const matches = !scope && uuid(id) ? [...records.values()].filter((r) => r.id === id) : [];
-    const record = matches.length === 1 ? matches[0] : remember(scope, id, at);
+    const scope = getSelectedScope(box);
+    if (!scope && !isUUID(id)) {
+      // Short IDs can repeat across chats. Without an owner they belong
+      // to this mounted view only, never the shared map or channel.
+      const view = getPage(box, box?.closest?.('main') || box);
+      if (saved?.id === id && saved.view === view) return saved;
+      const local = { id, view, at };
+      if (turn) nodes.set(turn, local);
+      return local;
+    }
+    const record = remember(scope, id, at);
+    record.seen = true;
     if (turn) nodes.set(turn, record);
     return record;
   }
   function adjust(record, at) {
-    if (!record || !Number.isFinite(at)) return;
+    if (!record || !Number.isFinite(at) || record.reported) return;
     if (at < record.at) {
       record.at = at;
       if (record.key && records.get(record.key) === record) send(record, false);
@@ -122,30 +201,34 @@ function mountTaskClocks(onEarlier) {
   }
   function finish(record, turn) {
     if (record?.key && records.get(record.key) === record) records.delete(record.key);
-    if (turn) nodes.delete(turn);
+    if (turn) nodes?.delete(turn);
   }
   function clear() {
     channel?.close?.(); channel = null;
-    if (records.size) { records.clear(); nodes = new WeakMap(); }
+    records.clear(); nodes = null;
   }
   return { resolve, adjust, finish, clear };
 }
 
-function mountTaskFeedback(currentThread = () => '') {
+function mountTaskFeedback(currentThread = () => '', isAway = () => false) {
   const LONG_TASK_MS = 20_000;
-  let box, pane, bar, chip, rowEl, label, clock, meta, glyph, detailEl, beam, flowAnim, enter, expiry, clockTimer;
+  let box, pane, bar, chip, label, clock, meta, glyph, beam, flowAnim, enter, expiry, clockTimer;
   let detTokEl, detCacheEl, detFilesEl, detModelEl, scrollBtnEl;
   let live = { phase: 'idle' }, demo, started = 0, stamp = '', lastPhase = 'idle', placed = false;
   let intent = -Infinity, timing = null;
   let telemetryTaskStartAt = 0;
   let telemetryProgress = { turns: 0, turnSteps: 0, totalSteps: 0 };
-  let hovered = false, expanded = false, hoverTimer = 0, leaveTimer = 0, maxIslandW = 356;
+  let hovered = false, expanded = false, hoverTimer = 0, leaveTimer = 0;
   let pendingReturn = null, returnHoldTimer = 0, returnPulse = false;
 
-  const clocks = mountTaskClocks((record) => {
-    if (record !== timing || demo || live.phase !== 'working') return;
-    started = record.at;
+  function setStart(at) {
+    if (started === at) return;
+    started = at;
     if (clock) tick(true);
+  }
+  const isActive = (record) => record === timing && live.phase === 'working';
+  const clocks = mountTaskClocks(isActive, (record) => {
+    if (!demo && isActive(record)) setStart(record.at);
   });
 
   // Passive live token stream state (numeric counts only, zero text)
@@ -243,10 +326,21 @@ function mountTaskFeedback(currentThread = () => '') {
     return model ? (effort ? `${model} · ${effort}` : model) : '';
   }
 
+  function refreshStreamStage(previous) {
+    if (live.phase !== 'working' || doc.hidden || demo) return;
+    if (chip) updateIsland(live);
+    const kind = resolveKind(live);
+    if (config.petWorkbench && config.mascot.enabled && kind !== previous) {
+      mascot.apply(box, live.phase, kind);
+    }
+  }
+
   function onStreamMessage(event) {
     const msg = event?.data;
     if (msg?.type !== 'mcp-notification' || (msg.method !== 'thread/tokenUsage/updated' && msg.method !== 'turn/started')) return;
-    if (event.source !== win || event.origin !== win.location?.origin || disposed || !config.enabled || !config.taskIsland) return;
+    if (event.source !== win || event.origin !== win.location?.origin || disposed || !config.enabled) return;
+    if (!config.taskIsland && !(config.petWorkbench && config.mascot.enabled)) return;
+    const previous = resolveKind(live);
     const { threadId, turnId, turn, tokenUsage } = msg.params || {};
     const key = turnId || turn?.id || '';
     if (typeof threadId !== 'string' || !/^[\w-]{1,100}$/.test(threadId)) return;
@@ -262,7 +356,7 @@ function mountTaskFeedback(currentThread = () => '') {
         turnOut: 0, turnReason: 0, turnTotal: 0,
         lastSampleAt: now, lastSampleOut: 0,
       };
-      if (live.phase === 'working' && chip) updateIsland(demo || live);
+      refreshStreamStage(previous);
       return;
     }
 
@@ -325,7 +419,7 @@ function mountTaskFeedback(currentThread = () => '') {
     stream.turnTotal = Math.max(stream.turnOut + stream.turnReason, stream.lastTotal - stream.baseTotal);
     if (cachePct != null) stream.cachePct = cachePct;
 
-    if (live.phase === 'working' && chip && !doc.hidden) updateIsland(demo || live);
+    refreshStreamStage(previous);
   }
 
   listen(win, 'message', onStreamMessage);
@@ -343,9 +437,22 @@ function mountTaskFeedback(currentThread = () => '') {
     beam?.remove(); beam = null;
   }
 
+  let effortSession = null;
+  function selectedEffort() {
+    const button = box.querySelector('[data-selected-reasoning-effort],[data-composer-navigation-target="reasoning"]');
+    const label = box.querySelector('[data-reasoning-effort]');
+    const levels = {minimal:'minimal',low:'low',medium:'medium',high:'high',xhigh:'xhigh',extrahigh:'xhigh',
+      max:'xhigh',ultra:'xhigh','极低':'minimal','低':'low','中':'medium','高':'high','极高':'xhigh','超高':'xhigh'};
+    for (const raw of [box.dataset.selectedReasoningEffort,button?.dataset.selectedReasoningEffort,
+      label?.dataset.reasoningEffort,label?.textContent,button?.textContent,
+      effortSession?.threadId === currentThread() && effortSession?.effort]) {
+      const key = String(raw || '').toLowerCase().replace(/[\s_-]/g,'');
+      if (Object.hasOwn(levels,key)) return levels[key];
+    }
+  }
   function sweep(end = false) {
     stopFlow();
-    if (!config.taskFlow || !moving() || !box?.isConnected || doc.hidden) return;
+    if (!config.taskFlow || !moving() || !box?.isConnected || doc.hidden || isAway()) return;
     const w = box.offsetWidth, h = box.offsetHeight;
     if (w < 40 || h < 16) return;
     const ns = 'http://www.w3.org/2000/svg';
@@ -358,6 +465,10 @@ function mountTaskFeedback(currentThread = () => '') {
     beam.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
     beam.setAttribute('preserveAspectRatio', 'none');
     beam.dataset.finish = String(end);
+    if (!end && config.effortGlow) {
+      const effort = selectedEffort();
+      if (effort) beam.dataset.effort = effort;
+    }
     beam.append(path.cloneNode(), path.cloneNode(), path.cloneNode(), path);
     box.append(beam);
     const from = end ? -965 : -472, to = end ? -1400 : -1380;
@@ -370,19 +481,6 @@ function mountTaskFeedback(currentThread = () => '') {
     animation.onfinish = () => { if (animation === flowAnim) stopFlow(); };
   }
 
-  function syncIslandWidth() {
-    if (!chip || !rowEl) return;
-    if (expanded) {
-      const target = Math.max(240, Math.min(348, maxIslandW));
-      chip.style.width = target + 'px';
-      return;
-    }
-    const r = rowEl.getBoundingClientRect?.();
-    const w = r && r.width > 0 ? Math.ceil(r.width) + 2 : 0;
-    if (w > 0) chip.style.width = Math.min(maxIslandW, Math.max(104, w)) + 'px';
-    else chip.style.width = '';
-  }
-
   // Always center to the active main pane directly below the titlebar.
   // Top-anchored (translateX(-50%)) so hover-expanding grows smoothly downward.
   function position() {
@@ -391,12 +489,11 @@ function mountTaskFeedback(currentThread = () => '') {
     const top = bar?.isConnected ? bar.getBoundingClientRect() : null;
     const x = r.left + r.width / 2;
     const y = (top?.width && top.height >= 24) ? top.bottom + 12 : r.top + 12;
-    maxIslandW = Math.max(120, Math.min(416, Math.round(r.width - 24)));
+    const maxIslandW = Math.max(120, Math.min(416, Math.round(r.width - 24)));
     chip.style.left = Math.round(x) + 'px';
     chip.style.top = Math.round(y) + 'px';
     chip.style.maxWidth = maxIslandW + 'px';
     setAttr(chip, 'data-compact', r.width < 360 ? '' : null);
-    syncIslandWidth();
   }
 
   function scrollToLatest() {
@@ -423,7 +520,7 @@ function mountTaskFeedback(currentThread = () => '') {
     clearTimeout(returnHoldTimer); returnHoldTimer = 0;
     enter?.cancel(); enter = null; size.disconnect();
     chip?.remove();
-    chip = bar = rowEl = meta = glyph = label = clock = detailEl = null;
+    chip = bar = meta = glyph = label = clock = null;
     detTokEl = detCacheEl = detFilesEl = detModelEl = scrollBtnEl = null;
     stamp = ''; placed = false; hovered = expanded = returnPulse = false;
   }
@@ -463,7 +560,6 @@ function mountTaskFeedback(currentThread = () => '') {
     if (!chip || expanded === next) return;
     expanded = next;
     setAttr(chip, 'data-expanded', expanded ? '1' : null);
-    syncIslandWidth();
   }
 
   function renderDetails(state, kind) {
@@ -512,6 +608,8 @@ function mountTaskFeedback(currentThread = () => '') {
       working: text('处理中', 'Working'),
       thinking: text('思考中', 'Thinking'),
       generating: text('生成中', 'Generating'),
+      searching: text('正在搜索', 'Searching'),
+      reading: text('正在阅读', 'Reading'),
       editing: text('正在编辑', 'Editing'),
       running: text('运行命令', 'Running'),
       testing: text('正在测试', 'Testing'),
@@ -528,7 +626,7 @@ function mountTaskFeedback(currentThread = () => '') {
       clock = el('span', 'cp-status-clock');
       clock.setAttribute('aria-hidden', 'true');
       glyph.setAttribute('aria-hidden', 'true');
-      rowEl = el('div', 'cp-ti-row', glyph, label, meta, clock);
+      const rowEl = el('div', 'cp-ti-row', glyph, label, meta, clock);
 
       const mkStat = (lblText) => {
         const valNode = el('span', 'cp-ti-stat-val', '—');
@@ -550,7 +648,7 @@ function mountTaskFeedback(currentThread = () => '') {
         el('div', 'cp-ti-stats', c1, c2, c3),
         el('div', 'cp-ti-foot', detModelEl, scrollBtnEl)
       );
-      detailEl = el('div', 'cp-ti-detail', detailInner);
+      const detailEl = el('div', 'cp-ti-detail', detailInner);
 
       chip = el('div', 'cp-task-island', rowEl, detailEl);
       chip.setAttribute('role', 'status');
@@ -643,7 +741,6 @@ function mountTaskFeedback(currentThread = () => '') {
       tick(false);
     }
     renderDetails(effective, kind);
-    syncIslandWidth();
 
     if (moving() && !placed) {
       enter?.cancel();
@@ -699,8 +796,7 @@ function mountTaskFeedback(currentThread = () => '') {
         pendingReturn = null;
         returnPulse = false;
         clearTimeout(returnHoldTimer); returnHoldTimer = 0;
-        started = demo ? taskNow() : (timing?.at ?? taskNow());
-        if (clock) tick(true);
+        if (demo) setStart(taskNow());
         if (trigger) sweep();
       } else if ((phase === 'done' || phase === 'error') && lastPhase === 'working') {
         if (phase === 'done') sweep(true);
@@ -720,7 +816,7 @@ function mountTaskFeedback(currentThread = () => '') {
       lastPhase = phase;
     }
     if (!config.taskFlow || !moving()) stopFlow();
-    mascot.apply(box, phase, state.activity, !!demo);
+    mascot.apply(box, phase, resolveKind(state), !!demo);
     if (phase === 'idle' && pendingReturn?.shown && !doc.hidden) {
       updateIsland(pendingReturn.state, { returnHold: true });
     } else {
@@ -755,10 +851,9 @@ function mountTaskFeedback(currentThread = () => '') {
       const next = clocks.resolve(box, state.turn, began ? null : timing);
       const changed = next !== timing;
       timing = next;
-      if (!demo && (changed || began)) {
-        started = next.at;
-        syncClockFromLive(true, state.turn);
-        if (clock) tick(true);
+      if (!demo) {
+        setStart(next.at);
+        if (changed || began) syncClockFromLive(true, state.turn);
       }
       if (began && !next.key) resetStream();
     } else if (live.phase === 'working' && state.phase !== 'idle') {
@@ -793,6 +888,7 @@ function mountTaskFeedback(currentThread = () => '') {
     const sess = payload?.session;
     const active = currentThread();
     const valid = Boolean(sess && sess.matchedExact !== false && (!active || sess.threadId === active));
+    effortSession = valid ? {threadId:sess.threadId,effort:sess.effort} : null;
     const ts = valid ? Number(sess.activeTaskStartedAt || 0) : 0;
     telemetryTaskStartAt = Number.isFinite(ts) && ts > 0 ? ts : 0;
     telemetryProgress = valid
@@ -812,5 +908,5 @@ function mountTaskFeedback(currentThread = () => '') {
   }
 
   listen(win, 'resize', position);
-  return { apply, preview, clear, suspend, setTelemetry };
+  return { apply, preview, clear, stopFlow, suspend, setTelemetry };
 }

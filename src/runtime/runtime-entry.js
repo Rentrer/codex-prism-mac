@@ -23,7 +23,10 @@ const titlebarSel = 'header[data-app-shell-titlebar="true"]';
 // Both the caret and the rim follow sidebar width changes, including 26.1212.
 const layoutSel = '[data-app-shell-main-pane],[data-app-shell-left-panel-appearance],[data-app-shell-workspace-row] > aside:has([data-sidebar-navigation-root])';
 const editorSel = composerSel + ' :is(.ProseMirror, [contenteditable="true"], textarea)';
-const styleVar = (name, value) => de.style.setProperty('--codex-prism-' + name, value);
+const styleVar = (name, value) => {
+  const key = '--codex-prism-' + name;
+  if (de.style.getPropertyValue(key) !== String(value)) de.style.setProperty(key, value);
+};
 
 function sendHost(payload) {
   if (disposed || typeof win.__codexPrismHostCall !== 'function') return false;

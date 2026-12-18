@@ -339,6 +339,7 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
       gap: 7.5px;
     }
     .pv-heading {
+      flex-wrap: wrap;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -655,6 +656,11 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
     }
     .pvl-kpi[data-warn="1"] .pvl-kv { color: var(--wn); }
     .pvl-kpi[data-warn="2"] .pvl-kv { color: var(--er); }
+    .pvl-trend {display:flex;align-items:end;gap:3px;height:14px;margin-top:2px}
+    .pvl-trend i {flex:1;max-width:8px;background:var(--ac);border-radius:2px;opacity:.78}
+    .pv-copy {border:1px solid var(--line);border-radius:9px;background:var(--chip-bg);height:22px;
+      padding:0 6px;color:var(--muted);cursor:pointer;font:500 10px/1 system-ui}
+    .pv-copy:hover {color:var(--ink)}
     .pvl-kl {
       font-size: 10px;
       font-weight: 500;
@@ -825,7 +831,8 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
   // Runtime state
   let vial = null, rafId = 0, frameTimer = 0, lastFrameAt = 0, lastPointerAt = 0;
   let open = false, pinned = false, hoveredSlice = -1, showAvgCache = false, activeChipRole = '';
-  let windowBlurred = false, warnHold = false;
+  let windowBlurred = false, warnHold = false, warningKey = '';
+  let kpiTtftLabel, speedTrend, ttftTrend, copyTimer, copyBtn;
   let hoverOpenTimer = 0, hoverCloseTimer = 0, compactTimer = 0, unmountVialTimer = 0;
   let switchingUntil = 0;
   let meterEl = null, composerEl = null, isHome = false;
@@ -1389,6 +1396,7 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
         speed: null,
         ttftSeconds: null,
         turnStartedAt: performance.now(),
+        startedWall: Date.now(),
         at: 0,
       };
       requestFreshTelemetry(true);
@@ -1423,6 +1431,7 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
         speed: null,
         ttftSeconds: null,
         turnStartedAt: performance.now(),
+        startedWall: Date.now(),
         totalOut: null,
         at: 0,
       };
@@ -1484,6 +1493,7 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
       speed,
       ttftSeconds,
       turnStartedAt,
+      startedWall: prev?.startedWall,
       totalOut: sampleOut,
       at,
     };
@@ -1631,20 +1641,24 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
     const primary = resolveWin(rl?.primary);
     const secondary = resolveWin(rl?.secondary);
 
-    warnHold = warnHold ? fraction > 0.78 : fraction >= 0.80;
-    const band = pct >= 92 ? 'high' : warnHold ? 'near' : 'normal';
-    const critical = fraction >= 0.85;
+    const warning = (config.contextWarning ?? 80) / 100;
+    const basis = Math.min(maxTokens, autoCompactLimit || maxTokens);
+    const pressure = usedTokens / basis;
+    const key = warning + '/' + basis;
+    warnHold = warning > 0 && (warnHold && key === warningKey ? pressure > warning - 0.02 : pressure >= warning);
+    warningKey = key;
+    const band = warnHold && pressure >= 0.92 ? 'high' : warnHold ? 'near' : 'normal';
+    const critical = warnHold && pressure >= 0.85;
 
     const liveTtft = stream?.ttftSeconds ?? null;
     const diskTtft = timedSession?.ttftSeconds ?? null;
     const streamNewerThanDisk = Boolean(
       stream?.receivedAt && (!timedSession?.sampledAt || stream.receivedAt > timedSession.sampledAt + 1500)
     );
-    const ttftSeconds = pending
-      ? null
-      : (live.streaming || streamNewerThanDisk)
-        ? (liveTtft ?? diskTtft)
-        : (diskTtft ?? liveTtft);
+    const sameTurn = !stream?.startedWall || timedSession?.sampledAt >= stream.startedWall;
+    const useDisk = sameTurn && diskTtft != null &&
+      (timedSession.ttftSource === 'reported' || liveTtft == null || (!live.streaming && !streamNewerThanDisk));
+    const ttftSeconds = pending ? null : useDisk ? diskTtft : liveTtft;
 
     return {
       pending,autoCompactLimit,configuredWindow:limits?.configuredWindow,configResolved:Boolean(hostLimits || sess?.configResolved),
@@ -1662,8 +1676,11 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
       avgCacheRate,
       cacheBreak,
       cacheDetails,
-      latestTps: pending ? null : stream?.speed ?? timedSession?.latestTps ?? null,
-      avgTps: timedSession?.avgTps ?? null,
+      latestTps: pending ? null : stream?.speed ?? (sameTurn ? timedSession?.latestTps : null) ?? null,
+      avgTps: sameTurn ? timedSession?.avgTps ?? null : null,
+      warningTokens: warning ? Math.ceil(basis * (config.contextWarning ?? 80) / 100) : null,
+      recentTurns: timedSession?.recentTurns || [],
+      ttftSource: useDisk && timedSession.ttftSource === 'reported' ? 'reported' : 'estimated',
       ttftSeconds,
       totalSessionTokens: activeTotalUsage?.totalTokens ?? null,
       turns: sessionAligned ? (Number(sess?.turns) || 0) : 0,
@@ -2113,7 +2130,15 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
       e.stopPropagation();
       toggleViewMode();
     };
-    acts.append(compactBtn, modeBtn);
+    copyBtn = doc.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'pv-copy';
+    copyBtn.textContent = text('复制','Copy');
+    copyBtn.title = text('复制用量统计','Copy usage summary');
+    copyBtn.setAttribute('aria-label',copyBtn.title);
+    copyBtn.setAttribute('aria-live','polite');
+    copyBtn.onclick = copyUsage;
+    acts.append(compactBtn, copyBtn, modeBtn);
     headEl.append(titleEl, acts);
 
     // Drag header horizontally to slosh liquid
@@ -2229,6 +2254,15 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
     kpiSpeedVal = kSpeed.val;
     kpiSpeedUnit = kSpeed.sub;
     const kTtft = makeKpi('ttft', text('首字', 'TTFT'));
+    kpiTtftLabel = kTtft.kl;
+    speedTrend = doc.createElement('span');
+    ttftTrend = doc.createElement('span');
+    for (const chart of [speedTrend,ttftTrend]) {
+      chart.className = 'pvl-trend';
+      chart.setAttribute('role','img');
+    }
+    kSpeed.cell.append(speedTrend);
+    kTtft.cell.append(ttftTrend);
     kpiTtftVal = kTtft.val;
     kpiTtftUnit = kTtft.sub;
     const kCache = makeKpi('cache', text('缓存 · 单轮', 'Cache · Latest'), true);
@@ -2472,6 +2506,54 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
     }
   }
 
+  function timingLabel(source) {
+    return source === 'reported' ? text('实测','Actual') : text('估算','Est.');
+  }
+
+  async function copyUsage(event) {
+    event.stopPropagation();
+    const button = event.currentTarget;
+    const s = computeResolvedState();
+    const speed = s.latestTps ?? s.avgTps;
+    const fmt = n => n.toLocaleString('en-US');
+    const lines = [
+      text('上下文 ','Context ') + (s.pending || !s.hasContext ? '—' : fmt(s.usedTokens)+' / '+fmt(s.maxTokens)+' ('+s.pct+'%)'),
+      s.autoCompactLimit && text('自动压缩 ','Auto-compact ')+fmt(s.autoCompactLimit),
+      s.totalSessionTokens && text('会话累计 ','Session total ')+fmt(s.totalSessionTokens),
+      Number.isFinite(speed) && text('速率 ','Speed ')+speed.toFixed(1)+' tok/s',
+      Number.isFinite(s.ttftSeconds) && text('首字 ','TTFT ')+formatSec(s.ttftSeconds)+' ('+timingLabel(s.ttftSource)+')',
+      Number.isFinite(s.cacheHitRate) && text('单轮缓存 ','Latest cache ')+(100*s.cacheHitRate).toFixed(1)+'%',
+      Number.isFinite(s.avgCacheRate) && text('平均缓存 ','Average cache ')+(100*s.avgCacheRate).toFixed(1)+'%',
+    ];
+    try {
+      await win.navigator.clipboard.writeText(lines.filter(Boolean).join('\n'));
+      button.textContent = text('已复制','Copied');
+    } catch { button.textContent = text('复制失败','Failed'); }
+    if (!button.isConnected) return;
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(()=>{button.textContent=text('复制','Copy');},1800);
+  }
+
+  function renderTrend(el,turns,delay) {
+    const points = turns.slice(-8);
+    const values = points.map(t=>delay ? t.ttftSeconds : t.latestTps ?? t.avgTps);
+    const valid = values.filter(Number.isFinite);
+    const labels = values.map((n,i)=>!Number.isFinite(n) ? '—' :
+      delay ? formatSec(n)+' ('+timingLabel(points[i].ttftSource)+')' : n.toFixed(1)+' tok/s');
+    const tip = valid.length < 2 ? '' : text('最近 '+points.length+' 轮','Last '+points.length+' turns')+' · '+labels.join(' → ');
+    if (el.dataset.key === tip) return;
+    el.dataset.key = tip;
+    el.hidden = !tip;
+    el.title = tip;
+    el.setAttribute('aria-label',tip);
+    const peak = Math.max(0.01,...valid);
+    el.replaceChildren(...(tip ? values.map(n=>{
+      const bar = doc.createElement('i');
+      bar.style.height = Number.isFinite(n) ? Math.max(2,Math.round(14*n/peak))+'px' : '0';
+      return bar;
+    }) : []));
+  }
+
   function renderContent() {
     if (!card || !open) return;
     const s = computeResolvedState();
@@ -2508,6 +2590,7 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
       if (ratio) vialTick.style.top = (212 - ratio * 188)+'px';
     }
     const labels = [];
+    if (s.warningTokens) labels.push(text('预警 ','Warn at ')+fmt(s.warningTokens));
     if (s.configuredWindow) labels.push(text('配置窗口 ','Configured ')+fmt(s.configuredWindow));
     if (s.configResolved) labels.push(text('自动压缩 ','Auto-compact ')+(limit ? fmt(limit) : text('模型默认','Model default')));
     if (limit && !s.pending && s.hasContext) labels.push(text('距阈值 ','Until threshold ')+fmt(Math.max(0,limit-s.usedTokens)));
@@ -2562,6 +2645,12 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
     const hasTtft = Number.isFinite(s.ttftSeconds) && s.ttftSeconds >= 0;
     kpiTtftVal.textContent = hasTtft ? formatSec(s.ttftSeconds).replace(/s$/, '') : '—';
     kpiTtftUnit.textContent = hasTtft ? 's' : '';
+    kpiTtftLabel.textContent = text('首字','TTFT') + (hasTtft ? ' · '+timingLabel(s.ttftSource) : '');
+    kpiTtftLabel.title = !hasTtft ? '' : s.ttftSource === 'reported'
+      ? text('由 Codex 报告的首字耗时','Time to first token reported by Codex')
+      : text('根据首条输出事件估算','Estimated from the first output event');
+    renderTrend(speedTrend,s.recentTurns,false);
+    renderTrend(ttftTrend,s.recentTurns,true);
 
     const priCache = showAvgCache ? s.avgCacheRate : s.cacheHitRate;
     const secCache = showAvgCache ? s.cacheHitRate : s.avgCacheRate;
@@ -3010,6 +3099,7 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits) {
   }
 
   function destroy() {
+    clearTimeout(copyTimer);
     clearQueryCacheTimer();
     queryCacheRetryAt = 0;
     queryCacheAttempts = 0;

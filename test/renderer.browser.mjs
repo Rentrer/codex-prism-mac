@@ -3317,3 +3317,194 @@ test('shared usage smooths and expires live speed on both surfaces',async t=>{
   await page.waitForFunction(()=>document.querySelector('.cp-pb-chip[data-role=tps]').hidden &&
     document.querySelectorAll('.cp-ti-stat-val')[1].textContent==='—',null,{timeout:4500});
 });
+
+async function sequencePair(t,deepSleep=true) {
+  const page=await usagePair(t,undefined,deepSleep);
+  await page.evaluate(async()=>{
+    window.turnNode=document.querySelector('article');
+    window.chatBox=document.querySelector('[data-composer-surface-variant]');
+    window.chatRow=document.querySelector('[data-app-action-sidebar-thread-selected]');
+    window.otherId='12345678-1234-1234-1234-123456789abd';
+    window.scanTask=async key=>{
+      if(key)turnNode.dataset.turnId=key;
+      window.dispatchEvent(new Event('resize'));
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    };
+    window.hideTask=value=>{
+      Object.defineProperty(document,'hidden',{configurable:true,value});
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    window.output=(turnId,outputTokens,used=30000,threadId=chatBox.dataset.threadId)=>
+      notify('thread/tokenUsage/updated',turnId,{threadId,tokenUsage:{
+        last:{totalTokens:used,outputTokens:10},total:{outputTokens,inputTokens:90000},modelContextWindow:100000}});
+    window.taskValues=()=>[document.querySelector('.cp-ti-fraction').textContent,
+      document.querySelectorAll('.cp-ti-stat-val')[0].textContent,...percentages()];
+    await scanTask('one');
+  });
+  return page;
+}
+
+test('usage sequence preserves early packets when the selected chat changes before a scan',async t=>{
+  const page=await sequencePair(t);
+  assert.deepEqual(await page.evaluate(async()=>{
+    chatRow.dataset.appActionSidebarThreadId=chatBox.dataset.threadId=otherId;
+    turnNode.dataset.turnId='two';
+    notify('turn/started','two',{threadId:otherId});
+    notify('turn/plan/updated','two',{threadId:otherId,plan:[{status:'completed'}]});
+    output('two',110,27000);
+    await scanTask();
+    usage('one',88000);
+    return taskValues();
+  }),['1/1','+10 tok','27%','27%']);
+});
+
+test('usage sequence accepts missing starts after terminal thread status and ignores retired turns',async t=>{
+  const page=await sequencePair(t);
+  assert.deepEqual(await page.evaluate(async()=>{
+    const results=[];
+    let previous='one';
+    for(const type of ['idle','systemError','notLoaded']){
+      notify('thread/status/changed',previous,{status:{type}});
+      await scanTask(type);
+      output(type,110+results.length*10);
+      usage(previous,98000);
+      results.push(percentages());
+      previous=type;
+    }
+    return results;
+  }),Array(3).fill(['30%','30%']));
+});
+
+test('usage sequence binds a plan arriving before start only to its own turn',async t=>{
+  const page=await sequencePair(t);
+  assert.deepEqual(await page.evaluate(async()=>{
+    notify('turn/completed','one',{turn:{status:'completed'}});
+    await scanTask('two');
+    notify('turn/plan/updated','two',{plan:[{status:'pending'}]});
+    const first=taskValues();
+    notify('turn/started','two');
+    const second=taskValues();
+    output('two',140);
+    return [[first[0],first[1],first[3]],[second[0],second[1],second[3]],taskValues()];
+  }),[['0/1','—','—'],['0/1','—','—'],['0/1','+40 tok','30%','30%']]);
+});
+
+test('usage sequence invalidates cached live counts on combined compaction and disk usage',async t=>{
+  const page=await sequencePair(t);
+  assert.deepEqual(await page.evaluate(async()=>{
+    const id=chatBox.dataset.threadId;
+    chatRow.dataset.appActionSidebarThreadId=chatBox.dataset.threadId=otherId;
+    await scanTask();
+    const compactedAt=Date.now();
+    chatRow.dataset.appActionSidebarThreadId=chatBox.dataset.threadId=id;
+    await scanTask();
+    sample({compacted:false,compactedAt,sampledAt:Date.now(),lastUsage:{totalTokens:12000}});
+    const after=percentages();
+    usage('one',13000);
+    sample({compacted:false,compactedAt,sampledAt:Date.now(),lastUsage:{totalTokens:12000}});
+    return [after,percentages()];
+  }),[['12%','12%'],['13%','13%']]);
+});
+
+test('usage sequence suppresses late-bound rates during approval and resumes afterwards',async t=>{
+  const page=await sequencePair(t);
+  await page.evaluate(async()=>{
+    turnNode.dataset.approvalPending='true';
+    notify('turn/completed','one',{turn:{status:'completed'}});
+    await scanTask('two');
+    output('two',110);
+  });
+  await page.waitForSelector('#codex-prism-task-island[data-phase=approval]');
+  const rates=await page.evaluate(async()=>{
+    const read=()=>[document.querySelectorAll('.cp-ti-stat-val')[1].textContent,
+      document.querySelector('.cp-pb-chip[data-role=tps]').hidden];
+    await new Promise(r=>setTimeout(r,300));
+    output('two',140);
+    const paused=read();
+    turnNode.dataset.approvalPending='false';
+    await scanTask();
+    await new Promise(r=>setTimeout(r,300));
+    output('two',165);
+    return [paused,read()];
+  });
+  assert.deepEqual(rates[0],['—',true]);
+  assert.match(rates[1][0],/tok\/s/);
+  assert.equal(rates[1][1],false);
+});
+
+test('usage sequence restores the transcript owner when the sidebar is absent on wake',async t=>{
+  const page=await sequencePair(t);
+  assert.deepEqual(await page.evaluate(async()=>{
+    turnNode.dataset.contentSearchTurnKey='one';
+    chatRow.remove();
+    await scanTask();
+    usage('one',13000);
+    hideTask(true);
+    usage('one',21000);
+    hideTask(false);
+    await scanTask();
+    return percentages();
+  }),['21%','21%']);
+});
+
+for(const deepSleep of [true,false])test('usage sequence keeps a newer hidden turn while the transcript catches up '+deepSleep,async t=>{
+  const page=await sequencePair(t,deepSleep);
+  assert.deepEqual(await page.evaluate(async()=>{
+    hideTask(true);
+    notify('turn/started','two');
+    notify('turn/plan/updated','two',{plan:[{status:'pending'}]});
+    output('two',120);
+    hideTask(false);
+    await scanTask();
+    const early=taskValues();
+    await scanTask('two');
+    return [early,taskValues()];
+  }),Array(2).fill(['0/1','+20 tok','30%','30%']));
+});
+
+test('usage sequence resets pinned UI across chats sharing a short turn ID',async t=>{
+  const page=await sequencePair(t);
+  await page.locator('.cp-ti-row').click();
+  assert.deepEqual(await page.evaluate(async()=>{
+    const island=()=>document.querySelector('#codex-prism-task-island');
+    const pinned=island().hasAttribute('data-pinned');
+    chatRow.dataset.appActionSidebarThreadId=chatBox.dataset.threadId=otherId;
+    notify('turn/started','one',{threadId:otherId});
+    notify('turn/plan/updated','one',{threadId:otherId,plan:[{status:'pending'}]});
+    output('one',120,45000);
+    await scanTask();
+    usage('one',87000);
+    return [pinned,island().hasAttribute('data-pinned'),taskValues()];
+  }),[true,false,['0/1','+10 tok','45%','45%']]);
+});
+
+test('usage sequence ignores a delayed terminal status for an older background turn',async t=>{
+  const page=await sequencePair(t);
+  assert.deepEqual(await page.evaluate(()=>{
+    const count=()=>document.querySelector('.cp-ti-background').textContent;
+    notify('turn/started','old',{threadId:otherId});
+    notify('turn/started','current',{threadId:otherId});
+    const active=count();
+    notify('thread/status/changed','old',{threadId:otherId,status:{type:'idle'}});
+    const late=count();
+    notify('thread/status/changed',undefined,{threadId:otherId,status:{type:'idle'}});
+    return [active!=='' && active===late,count()];
+  }),[true,'']);
+});
+
+test('usage sequence pauses a late start after the plan during approval',async t=>{
+  const page=await sequencePair(t);
+  await page.evaluate(async()=>{
+    turnNode.dataset.approvalPending='true';
+    await scanTask('two');
+    notify('turn/plan/updated','two',{plan:[{status:'pending'}]});
+    notify('turn/started','two');
+  });
+  await page.waitForSelector('#codex-prism-task-island[data-phase=approval]');
+  assert.deepEqual(await page.evaluate(async()=>{
+    await new Promise(r=>setTimeout(r,310));
+    output('two',150);
+    return [taskValues(),document.querySelectorAll('.cp-ti-stat-val')[1].textContent,
+      document.querySelector('.cp-pb-chip[data-role=tps]').hidden];
+  }),[['0/1','+50 tok','30%','30%'],'—',true]);
+});

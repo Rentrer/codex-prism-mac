@@ -5,11 +5,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { Script } from 'node:vm';
 import { SPECTRUM, readSpectrumAsset, spectrumPoster } from '../config/spectrum.mjs';
-import { createDefaultConfig, normalizeConfig, SCENES, HABITATS, MAX_LIBRARY } from '../config/schema.mjs';
+import { createDefaultConfig, normalizeConfig, PERFORMANCE_PRESETS, SCENES, HABITATS, MAX_LIBRARY } from '../config/schema.mjs';
 
 const scripts = [
   'optics/spring.js', 'optics/ripple-core.js', 'optics/conv-aura.js', 'optics/rim.js', 'optics/caret.js',
-  'optics/bond.js', 'optics/winter.js', 'optics/rig.js', 'optics/snow-scene.js', 'optics/vial-core.js',
+  'optics/bond.js', 'optics/winter.js', 'optics/rig.js', 'optics/pet-world.js', 'optics/snow-scene.js', 'optics/vial-core.js',
   'optics/color.js', 'optics/glass.js', 'scenes.js', 'spectrum-loop.js', 'reading-frame.js', 'wallpaper-engine.js', 'smooth-caret.js', 'mascot-companion.js',
   'battery-guard.js', 'scheduling.js', 'task-signals.js', 'task-feedback.js', 'context-vial.js', 'home-studio.js', 'composer-controls.js', 'conversation.js', 'native-theme.js', 'dock-views.js', 'prism-dock.js', 'runtime-entry.js',
 ];
@@ -39,7 +39,7 @@ export function compileRuntimeBundle(initialConfig = createDefaultConfig(), { ch
     // Ship only the poster to idle windows. The daemon sends the MP4 on selection.
     const jpeg = readSpectrumAsset(spectrumPoster);
     const videoPreview = jpeg ? 'data:image/jpeg;base64,' + jpeg.toString('base64') : '';
-    const data = JSON.stringify({ scenes: SCENES, habitats: HABITATS, maxLibrary: MAX_LIBRARY,
+    const data = JSON.stringify({ scenes: SCENES, performancePresets: PERFORMANCE_PRESETS, habitats: HABITATS, maxLibrary: MAX_LIBRARY,
       spectrum: SPECTRUM, videoPreview });
     const body = `(() => {
       'use strict';

@@ -158,7 +158,7 @@ function createScrollSettle(done) {
 }
 
 // Reading through a list should not restart video decoding at full speed.
-function mountReadingClock(change,held) {
+function readingDeadline(change) {
   const delay=4800;
   let timer=0, deadline=0, enabled=false, reading=false;
   function expire() {
@@ -177,13 +177,24 @@ function mountReadingClock(change,held) {
     clearTimeout(timer); timer=0; enabled=false;
     if (reading) { reading=false; if(!disposed) change(false); }
   }
+  return {start(){ enabled=true; touch(); },touch,stop,active:()=>reading};
+}
+
+function mountReadingClock(change,held,petChange) {
+  const scene=readingDeadline(change), pets=petChange && readingDeadline(petChange);
+  function stop(){ scene.stop(); pets?.stop(); }
+  function touch(){ scene.touch(); pets?.touch(); }
   function apply() {
     const video=config.smartVideo && config.wallpaper.enabled && !config.wallpaper.scene && config.wallpaper.kind==='video';
-    if (!config.enabled || doc.hidden || !(config.onDemand || video)) return stop();
-    enabled=true; touch();
+    if (!config.enabled || doc.hidden || !(config.onDemand || video || config.mascot?.enabled)) return stop();
+    scene.start();
+    if(config.mascot?.enabled) pets?.start();
+    else pets?.stop();
   }
   listen(doc,'pointermove',ev=>{
-    if(!held() && (!reading || !ev.target.closest?.(sidebarSurface)))touch();
+    if(held()) return;
+    if(!scene.active() || !ev.target.closest?.(sidebarSurface)) scene.touch();
+    if(pets && config.mascot?.enabled && ev.target.closest?.('#codex-prism-mascot-host')) pets.touch();
   },{passive:true,capture:true});
   for(const type of ['pointerdown','keydown','beforeinput','compositionend','touchstart'])
     listen(doc,type,touch,{passive:true,capture:true});

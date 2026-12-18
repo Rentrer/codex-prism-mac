@@ -158,7 +158,8 @@ const snowSceneCore = (() => {
 
     function resize(force = false) {
       if (destroyed || !ctx) return false;
-      const nextW = Math.round(composer?.clientWidth || host?.clientWidth || 0);
+      // The upper project rail can resize independently of the editor.
+      const nextW = canvas.clientWidth;
       if (nextW < 40) return false;
       const nextDpr = 1;
       const nextRadius = readCornerRadius();
@@ -282,7 +283,8 @@ const snowSceneCore = (() => {
     function onType(localX, strong = false) {
       if (destroyed || !moving || paused || !width) return;
       const pad = Math.max(16, radius);
-      const x = Number.isFinite(localX) ? localX : pad + Math.random() * Math.max(12, width - pad * 2);
+      const x = Number.isFinite(localX) ? Math.max(pad, Math.min(width - pad, localX))
+        : pad + Math.random() * Math.max(12, width - pad * 2);
       dent(x, strong ? 1.8 : 1.0, strong ? 6 : 4);
       emitShed(x, strong ? 7 : 4, strong ? 11 : 7, strong ? 3 : 1, strong ? 1.15 : 0.9, strong ? -12 : -4, 0);
       ensureLoop();
@@ -577,7 +579,7 @@ const snowSceneCore = (() => {
     const observer = typeof w.ResizeObserver === 'function' ? new w.ResizeObserver(() => {
       if (resize()) paint();
     }) : null;
-    if (observer && composer) observer.observe(composer);
+    observer?.observe(canvas);
 
     resize(true);
     paint();

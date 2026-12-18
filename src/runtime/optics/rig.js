@@ -222,6 +222,13 @@ const mascotRig = (function (G) {
     },
     mouth: CLAWD_PARTS.mouth,
   };
+  // Atlas tails point right. Keep them behind the walker, opposite its gaze.
+  for (const parts of [CAT_PARTS, DRAGON_PARTS, WHALE_PARTS]) {
+    parts.leftTail = Object.fromEntries(Object.entries(parts.tail).map(([key, frame]) => [key, mirrorFrame(frame, 16)]));
+  }
+  const rightFin = { flap: mirrorFrame(WHALE_PARTS.paws.flap, 16), none: mirrorFrame(WHALE_PARTS.paws.none, 16) };
+  const catStep = F(['.#.s....#.s.', '##......##..'], 2, 8);
+  const catFeet = [catStep, CAT_PARTS.legs.stand, mirrorFrame(catStep, 16), CAT_PARTS.legs.stand];
   const PROPS = _A.p;
   // Workbench props share the rig's pixel grid, mirroring and lighting.
   PROPS.terminalA = F(['.vvvvvvv.','vZZZZZZZv','vZGZZZZZv','vZZGZEEZv','vZGZZZZZv','vZZZZZZZv','DbbbbbbbD','.CCCCCCC.'], -7, 1);
@@ -230,6 +237,18 @@ const mascotRig = (function (G) {
   PROPS.confirmSign = F(['.YYYYYYY.','YVVVVVVVY','YVVVZVVVY','YVVVZVVVY','YVVVZVVVY','YVVVVVVVY','YVVVZVVVY','YVVVVVVVY','.YYYYYYY.','....l....','....l....','....l....','....l....','....l....'], 12,-7);
   PROPS.flaskA = F(['..EEE..','..bab..','..bab..','.baGab.','baGGGGb','bGGWGGb','.bbbbb.'], 13,2);
   PROPS.flaskB = F(['..EEE..','..bGb..','..bab..','.baGab.','bGWGGGb','bGGGGGb','.bbbbb.'], 13,2);
+  // A moving lens and a terminal with a three-step progress bar.
+  const lens = ['..CCCC..','.CEAAAC.','CEAAAABC','CAAAAABC','CAAABBBC','.CBBBBC.','..CCCCv.','......vv','.......v'];
+  PROPS.lensLeft = F(lens, 10, -1);
+  PROPS.lensRight = F(lens, 13, 0);
+  for (const n of [1,2,3]) {
+    PROPS['console'+n] = F(['.vvvvvvvvv.','vZZZZZZZZZv','vZGZZZZZZZv','vZZGZEEZZZv',
+      'vZGZZZZZZZv','vZZZZZZZZZv','vZ'+'G'.repeat(n*2)+'b'.repeat(6-n*2)+'ZZv','DbbbbbbbbbD','..CCCCCCC..'], -6, 1);
+  }
+  PROPS.petal = F(['pp.H','pHHp','.pp.'],0,0);
+  PROPS.bubble = F(['.bbb.','bWEAb','b..Ab','b.AAb','.bbb.'],0,0);
+  PROPS.maple = F(['..Y..','Y.f.Y','fYfYf','.fff.','..n..'],0,0);
+  PROPS.flake = F(['b.b.b','.WWW.','bWEWb','.WWW.','b.b.b'],0,0);
   const SYMS = _A.s;
   const MINI_SPRITES = _A.m;
   const MINI_ANIM_FRAMES = _A.ma;
@@ -608,6 +627,11 @@ const mascotRig = (function (G) {
   const POSE_DSL_RAW =
     'flat:sh=w14,b=flat,e=flatEyes,l=~,C:L=flatLeft,C:R=flatRight,K:a=flat,K:w=~,K:t=curl|' +
     'dangle:sh=~,e=wide,l=dangle/flailA/dangle2/flailB~4,C:b=turnL/turnR~f,C:L=up,C:R=up,K:a=airplane,K:t=puff|' +
+    'taskThink:1=bulbOff/bulbOff/bulbOn/bulbOn~4,e=half/half/open/happy~4,C:R=front/front/up/up~4,K:a=nod/nod/stand/stand~4,K:t=curl|' +
+    'taskBook:1=book0/book0/book0/book1~4,e=open/open/half/open~4,C:R=front,K:a=stand/nod~f,K:w=write1,K:t=sway|' +
+    'taskScan:1=lensLeft/lensLeft/lensRight/lensRight~4,e=wide/open~f,C:R=up,K:w=upR,K:t=sway/curl~f|' +
+    'taskRun:1=console1/console2/console3/console3~4,C:R=front,K:w=write1,K:a=stand/nod~f,K:t=sway|' +
+    'taskWait:e=open/open/open/half~4,C:L=front,C:R=front,K:t=curl,K:w=tuck|' +
     'taskDesk:l=crouch,1=terminalA/terminalB~c,2=keysL/keysR~f,C:L=front,C:R=write1/write2~f,K:a=stand/nod~f,K:w=write1/write2~f,K:t=sway/curl~f|' +
     'taskLab:e=wide,1=safetyGlasses,2=flaskA/flaskB~c,K:a=stand,K:w=up,K:t=puff,C:R=up|' +
     'taskPermit:1=confirmSign,e=open/half~14-,C:R=up,C:L=front,K:a=stand/nod~c,K:w=upR,K:t=sway|' +
@@ -699,7 +723,28 @@ const mascotRig = (function (G) {
     }
   }
 
+  // Keep trajectories on the sprite grid. Each shifted layer is cached by offset.
+  function catchProp(prop, rising=false) {
+    return (s,{lt,isFelineRig}) => {
+      const t = min(1,lt/24);
+      const x = round(7 + 8*sin(t*PI*1.5) + 7*t);
+      const y = round(rising ? 5 - t*14 : -11 + 15*t*t);
+      s.prop1 = shiftFrame(PROPS[prop],x,y);
+      s.eyes = t===1 ? 'happy' : x<6 ? 'openL' : 'openR';
+      if (isFelineRig) {
+        s.ears = t===1 ? 'nod' : 'stand';
+        s.paws = t>0.65 ? 'upR' : 'none';
+        s.tail = t>0.65 ? 'puff' : 'sway';
+      } else s.clawR = t>0.65 ? 'up' : 'front';
+      if (t===1) {
+        if (rising) s.prop1=null;
+        s.extraSym=SYMS.spark;
+      }
+    };
+  }
   const POSE_RECIPES = {
+    catchPetal:catchProp('petal'), chaseBubble:catchProp('bubble',true),
+    catchLeaf:catchProp('maple'), catchSnow:catchProp('flake'),
     idle: null,
     squash(s, { isFelineRig, isWhale, p }) {
       s.shadow = 'w14'; s.body = 'squash'; s.legs = isWhale ? null : 'crouch';
@@ -717,24 +762,36 @@ const mascotRig = (function (G) {
       else if (c.isDragon) { s.shadow = 'w14'; s.body = 'squash'; s.ears = 'loaf'; s.eyes = 'shut'; s.legs = 'tuck'; s.paws = 'tuck'; s.tail = 'curl'; }
       else { s.body = 'squash'; s.eyes = 'shut'; s.legs = 'tuck'; }
     },
-    walk(s, { isCat, isDragon, isWhale, tickIdx, opts }) {
-      const b = floor(tickIdx / 2) % 4;
+    walk(s, { isCat, isDragon, isWhale, tickIdx, opts, p }) {
+      const left = opts.dir === 'left';
+      const b = (opts.stride ?? floor(tickIdx / 2)) % 4;
+      const moving = !opts.strollPhase || opts.strollPhase === 'move';
+      s.eyes = left ? 'openL' : 'openR';
+      s.body = left ? 'turnL' : 'turnR';
+      if (p.tail) {
+        const tail = !moving ? 'curl' : b < 2 ? (isWhale ? 'puff' : 'up') : 'sway';
+        s.tail = (left ? p.tail : p.leftTail)[tail];
+      }
       if (isWhale) {
-        s.legs = null;
-        if (b % 2 === 0) s.sink = -1;
-        s.body = opts.dir === 'left' ? 'turnL' : 'turnR';
-        s.paws = b < 2 ? 'flap' : 'none';
-        s.tail = b < 2 ? 'puff' : 'sway';
+        const fin = moving && (b === 0 || b === 3) ? 'flap' : 'none';
+        s.paws = left ? p.paws[fin] : rightFin[fin];
+        if (moving && (b === 1 || b === 2)) s.sink = -1;
         return;
       }
-      s.legs = ['walkA', 'stand', 'walkB', 'stand'][b];
-      if (b % 2 === 0) s.sink = 1;
-      if (isCat) s.tail = b < 2 ? 'up' : 'sway';
-      else if (isDragon) {
-        s.body = opts.dir === 'left' ? 'turnL' : 'turnR';
-        s.paws = b % 2 === 0 ? 'cheer' : 'none';
-        s.tail = b < 2 ? 'up' : 'sway';
-      } else s.body = opts.dir === 'left' ? 'turnL' : 'turnR';
+      if (!moving) {
+        if (opts.strollPhase === 'turn' && (isCat || isDragon)) s.ears = left ? 'twitchL' : 'twitchR';
+        return;
+      }
+      const step = left ? b : (b + 2) % 4;
+      if (isCat) {
+        s.legs = catFeet[step];
+        if (b === 2) s.ears = 'nod';
+      } else {
+        s.legs = ['walkA', 'stand', 'walkB', 'stand'][step];
+        if (b % 2 === 0) s.sink = 1;
+        if (isDragon) s.paws = b < 2 ? 'cheer' : 'none';
+        else s[step < 2 ? 'clawL' : 'clawR'] = 'open';
+      }
     },
     plant(s, { isFelineRig, lt, sym, p }) {
       s.legs = lt < 8 ? 'crouch' : 'stand';
@@ -1278,6 +1335,7 @@ const mascotRig = (function (G) {
     let disposed = false;
     // Unlike parking, idle rest retains the last rendered frame and backing stores.
     let parked = false, resting = false, scrolling = false, restTimer = 0;
+    let quiet = false, stroll = null, strollTimer = 0;
     let vramReclaimed = false;
     const isHostDetached = () => !!(hostEl?.isConnected === false);
     const isVramSleepState = () => Boolean(disposed || parked || isDocHidden() || isHostSleeping() || isHostDetached());
@@ -1460,6 +1518,24 @@ const mascotRig = (function (G) {
       return list.find((a) => a !== lead) || lead;
     };
     let streaming = !!options.streaming;
+    // The selected leader always carries the stage cue, including in solo mode.
+    const leadTools = {
+      thinking:'taskThink', searching:'taskScan', reading:'taskBook', editing:'taskDesk',
+      running:'taskRun', testing:'taskLab', approval:'taskPermit', generating:'write',
+    };
+    const helpers = { dragon:'taskRun', whale:'taskBook', cat:'taskScan', clawd:'taskKeys' };
+    const dutyPoses = new Set([...Object.values(leadTools), ...Object.values(helpers), 'taskWait']);
+    const beatOffset = { dragon:0, whale:2, cat:4, clawd:6 };
+    function crewPose(kind, leader) {
+      const cue = leadTools[workbench] || 'taskKeys';
+      if (leader) return cue;
+      if (workbench === 'approval') return 'taskWait';
+      if (workbench === 'thinking') return kind === 'cat' ? 'taskScan' : 'taskBook';
+      if (workbench === 'testing' && kind === 'clawd') return 'taskRun';
+      if (workbench === 'generating' && kind === 'dragon') return 'taskBook';
+      const tool = helpers[kind];
+      return tool === cue ? (cue === 'taskKeys' ? 'write' : 'taskThink') : tool;
+    }
     let workbench = options.workbench || '';
     let streamTier = Number(options.streamTier || 2);
     let hasError = !!options.hasError;
@@ -1484,9 +1560,9 @@ const mascotRig = (function (G) {
     const chromaSparks = [];
     let fxCanvasCleared = true;
 
-    // Doze idle timer (45s day / 30s night -> 0Hz sleep)
-    const DOZE_AFTER_MS = 45000;
-    const DOZE_AFTER_NIGHT_MS = 30000;
+    // Doze idle timer (90s day / 45s night -> 0Hz sleep)
+    const DOZE_AFTER_MS = 90000;
+    const DOZE_AFTER_NIGHT_MS = 45000;
     const qMs = isFin(options.quietAfterMs) ? max(0, Number(options.quietAfterMs)) : 12000;
     let dozing = false, dAt = 0;
     let lastActivityAt = nowMs();
@@ -1974,19 +2050,20 @@ const mascotRig = (function (G) {
       return cachedHostWidth || 720;
     };
 
-    const stageBoundsX = (w = readStageWidth()) => {
-      const r = max(14 + (popoverRightWidth > 0 ? min(w - 150, popoverRightWidth + 16) : 0), rightReserveWidth > 0 ? min(max(14, w - 96), rightReserveWidth) : 14);
+    const stageBoundsX = (w, clearHab = true) => {
+      w = w || readStageWidth();
+      const r = max(clearHab ? 56 : 14, popoverRightWidth > 0 ? 14 + min(w - 150, popoverRightWidth + 16) : 0, rightReserveWidth > 0 ? min(max(14, w - 96), rightReserveWidth) : 0);
       const minX = max(14, leftReserveWidth > 0 ? min(max(14, w - r - 82), leftReserveWidth) : 14);
       return { minX, maxX: max(minX + 82, w - r) };
     };
-    const entBounds = (mini, w = readStageWidth()) => {
-      const { minX, maxX } = stageBoundsX(w), hw = mini ? 13 : 22, off = mini ? 32 : 48, lo = minX + hw - off;
+    const entBounds = (mini, w, clearHab = true) => {
+      const { minX, maxX } = stageBoundsX(w, clearHab), hw = mini ? 13 : 22, off = mini ? 32 : 48, lo = minX + hw - off;
       return { lo, hi: max(lo, maxX - hw - off) };
     };
-    const clampActorX = (x) => { const b = entBounds(false); return clamp(x, b.lo, b.hi); };
+    const clampActorX = (x, clearHab = true) => { const b = entBounds(false, 0, clearHab); return clamp(x, b.lo, b.hi); };
     const entCx = (ent) => (isMiniEnt(ent) ? 12 + (isFin(ent.px) ? ent.px : ent.x) + 20 : ent.x + 48);
-    const setCx = (ent, cx) => {
-      const { minX, maxX } = stageBoundsX(), hw = entHalfW(ent), c = clamp(cx, minX + hw, maxX - hw);
+    const setCx = (ent, cx, clearHab = false) => {
+      const { minX, maxX } = stageBoundsX(0, clearHab), hw = entHalfW(ent), c = clamp(cx, minX + hw, maxX - hw);
       if (isMiniEnt(ent)) { ent.px = c - 32; ent.lastX = round(ent.px); } else ent.x = c - 48;
     };
 
@@ -2098,7 +2175,7 @@ const mascotRig = (function (G) {
       if (groundList.length >= 2) {
         resolveGroundSeparation(groundList, minX, maxX, 6);
         for (const item of groundList) {
-          if (!item.locked) setCx(item.ent, item.cx);
+          if (!item.locked) setCx(item.ent, item.cx, true);
         }
       }
       syncStack();
@@ -2133,26 +2210,27 @@ const mascotRig = (function (G) {
       const mains = activeMainActors();
       const n = mains.length;
       if (n === 0) return {};
-      const w = readStageWidth(), { maxX } = stageBoundsX(w), { lo: minAx } = entBounds(false, w);
-      const safeRight = popoverRightWidth > 0 ? max(185, w - popoverRightWidth - 18) : rightReserveWidth > 0 ? maxX + 2 : w - 12;
-      const leaderX = clampActorX(safeRight - 82);
+      const w = readStageWidth(), { lo: minAx, hi: maxAx } = entBounds(false, w);
+      const leaderX = clamp(popoverRightWidth > 0 ? max(185, w - popoverRightWidth - 18) - 82 : maxAx - 10, minAx, maxAx);
       if (n === 1) return { [mains[0].id]: leaderX };
+      // The world mounts after the actors. Reserve its CSS inset and width on first layout.
+      const worldEdge = options.hasWorld?.() ? 12 + Math.ceil(min(128, w * 0.26)) + 6 : 0;
+      const left = max(minAx, 16, worldEdge + 22 - 48);
+      const step = min(clamp(round(w * 0.14), 76, 96), max(28, floor((leaderX - left) / (n - 1))));
       if (lineup.length) {
         // The Dock shows left-to-right order. Slot one handles task reactions.
         const order=lineup.filter(id=>actors[id]);
-        const step=min(62,max(28,floor((leaderX-max(16,minAx))/(n-1))));
-        return Object.fromEntries(order.map((id,i)=>[id,clampActorX(leaderX-step*(n-1-i))]));
+        return Object.fromEntries(order.map((id,i)=>[id,clamp(leaderX-step*(n-1-i), minAx, maxAx)]));
       }
       if (n === 2 && roster.c === 1 && roster.k === 1 && !roster.d && !roster.w) {
-        const partnerX = clampActorX(leaderX - 66);
+        const partnerX = clamp(leaderX - step, minAx, maxAx);
         return camp === 'claude' ? { clawd: leaderX, cat: partnerX } : { cat: leaderX, clawd: partnerX };
       }
       const lead = leaderActor() || mains[0];
-      const step = min(62, max(28, floor((leaderX - max(16, minAx)) / max(1, n - 1))));
       const restOrder = mains.filter((a) => a !== lead);
       const pos = { [lead.id]: leaderX };
       restOrder.forEach((a, idx) => {
-        pos[a.id] = clampActorX(leaderX - step * (idx + 1));
+        pos[a.id] = clamp(leaderX - step * (idx + 1), minAx, maxAx);
       });
       return pos;
     };
@@ -2204,11 +2282,13 @@ const mascotRig = (function (G) {
       const clickedAwake = now < (actor.awakeUntil || 0);
       if (hasError && isWorker) return 'angry';
       if (streaming) {
-        if (isWorker) return workbench==='testing' ? 'taskLab' : workbench==='approval' ? 'taskPermit' : workbench ? 'taskDesk' : 'taskKeys';
+        if (workbench) return crewPose(actor.kind, isWorker);
+        if (isWorker) return 'taskKeys';
         if (clickedAwake) return actor.pose || 'idle';
         return actor.kind === 'cat' || actor.kind === 'whale' ? 'loaf' : 'sleep';
       }
       if (dozing) return 'sleep';
+      if (stroll?.actor === actor) return 'walk';
       if (!isWorker && !clickedAwake && (actor.kind === 'cat' || actor.kind === 'whale') && floor(now / 9000) % 2 === 1) return 'loaf';
       return actor.pose || 'idle';
     };
@@ -2240,43 +2320,41 @@ const mascotRig = (function (G) {
     const snapCoord = (v, direct) => (direct ? round(v * 100) / 100 : round(v));
 
     const applyActorTransform = (actor, now = nowMs()) => {
-      if (!actor.el) return;
+      const el = actor.el;
+      if (!el) return;
       let yPx = actor.y;
       if (actor.stackedOn) {
         const root = getTowerRoot(actor.id);
         const worldCx = entCx(root || actor);
-        actor.x = clampActorX(worldCx - 48);
+        actor.x = clampActorX(worldCx - 48, false);
         yPx = footYOf(actor) + (yieldMode === 'leap' ? -leapOffsetY : yieldMode === 'peek' && !actor.dragging ? PEEK_Y : 0);
       } else if (yieldMode === 'leap' && !actor.dragging && actor.y === 0) {
         yPx -= leapOffsetY;
       } else if (yieldMode === 'peek' && !actor.dragging) {
         yPx += PEEK_Y;
       }
-      const direct = syncDirectMotionDomAttr(actor, actor.el);
+      const direct = syncDirectMotionDomAttr(actor, el), st = el.style;
+      const s0 = actor.lastDomX == null && !direct && st;
+      if (s0) s0.transition = 'none';
       const depth = actor.stackedOn ? getStackDepth(actor.id) : 0;
-      const tx = snapCoord(actor.x, direct);
+      // Keep a cancelled trip on its last subpixel instead of rounding it back.
+      const tx = actor.lastDomX === actor.x ? actor.x : snapCoord(actor.x, direct || stroll?.actor === actor);
       const ty = snapCoord(yPx + (now < actor.nodUntil ? actor.nodY : 0), direct);
       const tz = yieldMode === 'peek' ? '8' : actor.dragging ? '38' : depth > 0 ? String(24 + depth * 2) : '24';
       if (actor.lastDomX !== tx || actor.lastDomY !== ty) {
-        actor.lastDomX = tx;
-        actor.lastDomY = ty;
-        actor.el.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+        actor.lastDomX = tx; actor.lastDomY = ty;
+        st.transform = `translate3d(${tx}px, ${ty}px, 0)`;
         perfStats.domTransformWrites += 1;
-      } else {
-        perfStats.domTransformSkips += 1;
-      }
+      } else perfStats.domTransformSkips += 1;
+      if (s0) { void el.offsetWidth; s0.transition = ''; }
       // 60fps GPU rot on inner canvas
       const nextRot = snapRot(inspectState ? 0 : effectiveRot(actor, now));
       if (actor.lastDomRot !== nextRot) {
-        actor.lastDomRot = nextRot;
-        actor.lastRender.lastRot = nextRot;
+        actor.lastDomRot = nextRot; actor.lastRender.lastRot = nextRot;
         if (actor.canvas?.style) actor.canvas.style.transform = nextRot ? `rotate(${nextRot}deg)` : '';
         perfStats.domTransformWrites += 1;
       }
-      if (actor.lastDomZ !== tz) {
-        actor.lastDomZ = tz;
-        actor.el.style.zIndex = tz;
-      }
+      if (actor.lastDomZ !== tz) { actor.lastDomZ = tz; st.zIndex = tz; }
     };
 
     // Idle micro-behaviors: blink, breath, twitch, snap, glance
@@ -2559,7 +2637,7 @@ const mascotRig = (function (G) {
       const lv = round(rim.s * max(0, 1 - abs(dx) / 240) * max(0, 1 - abs(fy) / 48) * 5);
       return [lv, lv > 0 ? clamp(round(-dx / 75), -2, 2) : 0];
     };
-    const renderAllFrames = (now = nowMs()) => {
+    const renderAllFrames = (now = nowMs(), walker = null) => {
       if (isVramSleepState()) { reclaimStageVram(); return; }
       restoreStageVram();
       syncStageDpr();
@@ -2578,7 +2656,7 @@ const mascotRig = (function (G) {
 
       for (const id of activeMainIds()) {
         const a = actors[id];
-        if (!a || !a.canvas) continue;
+        if (!a || !a.canvas || (walker && walker !== a)) continue;
         if (a.typeWriteUntil > 0 && tickIdx !== a.typeWriteTick) {
           const twRem = a.typeWriteUntil - now;
           a.typeWriteUntil = 0;
@@ -2595,8 +2673,8 @@ const mascotRig = (function (G) {
           a.walkStepTick = tickIdx; movedAny = true;
           const { lo, hi } = entBounds(false);
           const stepPx = now < a.passBoostUntil ? 1.4 * 1.55 : 1.4;
-          a.x = clamp(a.x + a.patrolDir * stepPx, lo, hi);
-          if (a.x <= lo + 2 || a.x >= hi - 2) a.patrolDir *= -1;
+          if (a.x > hi) { a.patrolDir = -1; a.x = max(lo, a.x - stepPx); }
+          else if ((a.x = clamp(a.x + a.patrolDir * stepPx, lo, hi)) <= lo + 2 || a.x >= hi - 2) a.patrolDir *= -1;
           if (hasStack) syncStack();
         }
 
@@ -2647,7 +2725,16 @@ const mascotRig = (function (G) {
         if (a.stackedOn && pose === 'idle' && abs(a.balRot) > 1.5) pose = 'balance';
 
         const sym = inspectState ? inspectState.sym || null : a.sym && now < a.symUntil ? a.sym : dozing && pose === 'sleep' ? dozeSymFor(a) : pose === 'sleep' || pose === 'loaf' ? (tickIdx % 8 < 4 ? 'z1' : 'z2') : pose === 'angry' ? 'vein' : null;
-        const localTick = inspectState ? inspectState.tick : (pose === 'write' || pose === 'taskKeys') ? (streamTier >= 3 ? tickIdx : floor(tickIdx / 2)) : tickIdx;
+        const onDuty = streaming && workbench && !inspectState && dutyPoses.has(pose);
+        const workPose = onDuty ? pose : '';
+        if (a.workPose !== workPose) {
+          a.workPose = workPose;
+          setOptA(a.el, 'data-work-pose', !!workPose, workPose);
+        }
+        // Stagger slower props on the shared 100 ms clock. Typing stays brisk.
+        const localTick = inspectState ? inspectState.tick
+          : pose === 'write' || pose === 'taskKeys' ? (streamTier >= 3 ? tickIdx : floor(tickIdx / 2))
+          : onDuty ? floor((tickIdx + beatOffset[a.kind]) / (workbench === 'approval' ? 6 : 3)) : tickIdx;
         const fx = updateIdleFx(a, pose, now);
         a.lastFx = fx;
         const hasRider = Boolean(findDirectRider(id));
@@ -2673,7 +2760,7 @@ const mascotRig = (function (G) {
         const isChromaCat = a.kind === 'cat' && prismaticCoat;
         const phaseBucket = isChromaCat ? round(chromaPhase * 12) : 0;
         const earSparkPhase = isChromaCat ? floor(tickIdx / 2) % 10 : -1;
-        const flip = inspectState ? inspectState.mirror : !!a.mirror;
+        const flip = inspectState ? inspectState.mirror : stroll?.actor !== a && !!a.mirror;
         const snappedTy = round(Number(nodOffset || 0) / PX) * PX;
         const rc = a.lastRender, cw = a.canvas.width, ch = a.canvas.height;
         const dressed=winter && winterPets.includes(a.kind);
@@ -2684,12 +2771,14 @@ const mascotRig = (function (G) {
           perfStats.canvasSkips += 1; perfStats.evalSkips += 1; continue;
         }
         const layers = buildClipLayers(a.kind, effectivePose, localTick, {
-          clipTick: inspectState ? inspectState.tick : max(0, tickIdx - a.clipStartTick),
+          clipTick: inspectState || onDuty ? localTick : max(0, tickIdx - a.clipStartTick),
           sym, blinkStage, breath, earTwitch, clawSnap,
           clipParam: a.clipParam, reduced: reducedMotion,
           crystal: crystalActive, crystalBob: cBob, eyeScan, noShadow: noSh,
           winter: dressed,
-          dir: a.faceDir || (a.vx < 0 || a.patrolDir < 0 ? 'left' : 'right'),
+          stride: stroll?.actor === a ? floor(abs(a.x - stroll.start) / (a.kind === 'whale' ? 7 : 5)) : undefined,
+          strollPhase: stroll?.actor === a ? stroll.phase : undefined,
+          dir: stroll?.actor === a ? (stroll.dir < 0 ? 'left' : 'right') : a.faceDir || (a.vx < 0 || a.patrolDir < 0 ? 'left' : 'right'),
         });
 
         if (isChromaCat && !reducedMotion && (a.dragging || a.leap || a.y < -3 || st?.lift || (effectivePose === 'walk' && now < a.overrideUntil))) spawnChromaBurst(entCx(a), footYOf(a) - 6, 1, true);
@@ -2766,6 +2855,8 @@ const mascotRig = (function (G) {
         }
       }
 
+      // A resting stage only needs the walker's sprite and transform.
+      if (walker) { applyActorTransform(walker, now); return; }
       const nextMiniDisplay = miniPileEnabled ? 'flex' : 'none';
       if (lastMiniDisplay !== nextMiniDisplay) {
         lastMiniDisplay = nextMiniDisplay;
@@ -3028,7 +3119,7 @@ const mascotRig = (function (G) {
     };
 
     // Compact script timeline runner (daily + easter + slash)
-    const DAILY_BASE = 'letter,plant,butterfly,walk'.split(',');
+    const DAILY_BASE = 'letter,plant,butterfly'.split(',');
     const DAILY_POOL = {
       clawd: [...'polish,eat,stretch,spinHop,wave,yawn'.split(','), ...DAILY_BASE],
       cat: [...'groom,eatFish,chaseDot,catStretch,yawnStretch'.split(','), ...DAILY_BASE],
@@ -3150,7 +3241,7 @@ const mascotRig = (function (G) {
     const canTheater = () => !disposed && !resting && !dozing && !parked && !isHostDetached() && !isDocHidden() && !isHostSleeping() && !isWindowBlurred() && !isPpOpen();
     const pickNextTheater = () => {
       if (disposed || isHostDetached() || parked) { theaterTimer = 0; return; }
-      if (!stageBusy() && !reducedMotion && canTheater()) {
+      if (!stroll && !stageBusy() && !reducedMotion && canTheater()) {
         const now = nowMs();
         const mains = activeMainActors();
         const allIdle = mains.every((a) => !a.overridePose || now >= a.overrideUntil);
@@ -3173,14 +3264,8 @@ const mascotRig = (function (G) {
             if (random() < 0.06) {
               startClip(target, EGGS[floor(random() * EGGS.length)], 3800);
             } else {
-              const clip = pickDaily(DAILY_POOL[target.kind] || DAILY_POOL.clawd);
+              const clip = options.dailyPose?.(target.kind) || pickDaily(DAILY_POOL[target.kind] || DAILY_POOL.clawd);
               startClip(target, clip, CLIP_MS[clip] || 3600, { patrolDir: random() < 0.5 ? -1 : 1 });
-              if (clip === 'walk') {
-                const walker = target;
-                const backOk = () => !stageBusy() && !reducedMotion && actors[walker.id] === walker && !walker.seq && walker.y === 0 && !isHostSleeping();
-                later(3700, () => { if (backOk()) startClip(walker, 'walk', 3600, { patrolDir: -walker.patrolDir }); });
-                later(7400, () => { if (backOk()) resetHomePositions(true); });
-              }
             }
             renderAllFrames(now);
           }
@@ -3331,8 +3416,8 @@ const mascotRig = (function (G) {
       const mini = isMiniEnt(ent), flightId = (ent.flying += 1);
       // 仅由当前持有弹道的循环在被作废时清除 ballisticActive，防止残留标记让落地兜底永久跳过
       ent.flightOwner = flightId;
-      const hasReboundTarget = !mini && typeof bopts.reboundTargetX === 'number' && isFin(bopts.reboundTargetX);
-      const vLim = mini ? 14 : 18, maxVx = hasReboundTarget ? 64 : vLim;
+      const reboundX = !mini && typeof bopts.reboundTargetX === 'number' && isFin(bopts.reboundTargetX) ? bopts.reboundTargetX : null;
+      const vLim = mini ? 14 : 18, maxVx = reboundX !== null ? 64 : vLim;
       let vx = clamp(vx0, -maxVx, maxVx), vy = clamp(vy0, -vLim, vLim), bounces = 0, scattered = false;
       rstEnt(ent, { keepFly: true, keepVel: true, keepBallistic: true });
       ent.ballisticActive = true;
@@ -3342,7 +3427,7 @@ const mascotRig = (function (G) {
       const step = (now) => {
         if (disposed || flightId !== ent.flying || ent.dragging) { if (disposed || ent.dragging || ent.flightOwner === flightId) ent.ballisticActive = false; return; }
         if (isDocHidden() || isHostSleeping() || parked) {
-          if (hasReboundTarget) ent.x = clampActorX(bopts.reboundTargetX);
+          if (reboundX !== null) ent.x = clampActorX(reboundX, false);
           if (!mini) ent.reboundNoBump = false;
           rstEnt(ent, { keepFly: true }); ent.y = 0; enforceGroundSeparation();
           if (!mini) applyActorTransform(ent, now); else syncTower(ent, now);
@@ -3352,21 +3437,17 @@ const mascotRig = (function (G) {
         const k = max(0.5, min(2.5, (now - prev) / 16.6667)); prev = now;
         vy += (mini ? 0.46 : 0.44) * k;
         const drag = Math.pow(mini ? 0.985 : 0.988, k); vx *= drag; vy *= drag;
-        const { lo: mainMinX, hi: mainMaxX } = entBounds(false);
+        const { minX, maxX } = stageBoundsX(0, false), mainMinX = minX - 26, mainMaxX = max(mainMinX, maxX - 70);
+        const clampBounceX = (x, lo, hi) => { if (x < lo || x > hi) vx *= -0.45; return clamp(x, lo, hi); };
         if (mini) {
-          const { minX, maxX } = stageBoundsX(), hw = entHalfW(ent);
-          let cx = entCx(ent) + vx * k;
-          if (cx < minX + hw) { cx = minX + hw; vx = -0.45 * vx; }
-          else if (cx > maxX - hw) { cx = maxX - hw; vx = -0.45 * vx; }
-          setCx(ent, cx); ent.y = max(-180, (ent.y || 0) + vy * k);
+          setCx(ent, clampBounceX(entCx(ent) + vx * k, minX + 13, maxX - 13)); ent.y = max(-180, (ent.y || 0) + vy * k);
         } else {
           ent.x += vx * k; ent.y += vy * k;
-          if (hasReboundTarget) {
-            const targetX = clamp(bopts.reboundTargetX, mainMinX, mainMaxX);
+          if (reboundX !== null) {
+            const targetX = clamp(reboundX, mainMinX, mainMaxX);
             if ((vx >= 0 && ent.x > targetX) || (vx < 0 && ent.x < targetX)) { ent.x = targetX; vx = 0; }
           }
-          if (ent.x < mainMinX) { ent.x = mainMinX; vx = -0.45 * vx; }
-          else if (ent.x > mainMaxX) { ent.x = mainMaxX; vx = -0.45 * vx; }
+          ent.x = clampBounceX(ent.x, mainMinX, mainMaxX);
           if (ent.y < -180) { ent.y = -180; vy = -0.45 * vy; }
         }
         ent.vx = vx; ent.vy = vy;
@@ -3376,7 +3457,7 @@ const mascotRig = (function (G) {
             if (other === ent) continue;
             if (!other.reboundNoBump && !other.dragging && !other.stackedOn && !ent.stackedOn && abs(ent.x - other.x) < 42 && abs(ent.y - other.y) < 22 && ((ent.x < other.x && vx > 0.35) || (ent.x >= other.x && vx < -0.35)) && canTriggerPair('ballistic', now, 650)) {
               const sign = ent.x < other.x ? -1 : 1, incomingVx = vx;
-              ent.x = clampActorX(other.x + sign * 42);
+              ent.x = clampActorX(other.x + sign * 42, false);
               vx = -incomingVx * 0.46; if (abs(vx) < 1.6) vx = sign * 1.8;
               ent.sym = 'sweat'; ent.symUntil = now + 750;
               startClip(other, 'wow', 800, { sym: 'bang', face: sign < 0 ? 'left' : 'right' });
@@ -3395,7 +3476,7 @@ const mascotRig = (function (G) {
             if (!mini) playSeq(ent, [['flat', 1, 2, 0]]);
           } else {
             const impact = abs(vy);
-            if (hasReboundTarget) ent.x = clamp(bopts.reboundTargetX, mainMinX, mainMaxX);
+            if (reboundX !== null) ent.x = clamp(reboundX, mainMinX, mainMaxX);
             if (!mini) ent.reboundNoBump = false;
             rstEnt(ent, { keepFly: true });
             if (!mini) {
@@ -3423,7 +3504,7 @@ const mascotRig = (function (G) {
       if (!mini && Math.hypot(vx0, vy0) > 2.2) dismountRidersSideHop(ent.id);
       if (reducedMotion) {
         rstEnt(ent, { keepPose: !mini && ent.overridePose !== 'dangle' });
-        if (!mini && typeof bopts.reboundTargetX === 'number' && isFin(bopts.reboundTargetX)) ent.x = clampActorX(bopts.reboundTargetX);
+        if (!mini && typeof bopts.reboundTargetX === 'number' && isFin(bopts.reboundTargetX)) ent.x = clampActorX(bopts.reboundTargetX, false);
         if (bopts.noSnap || !trySnapOntoTower(ent, nowMs())) {
           ent.y = 0; enforceGroundSeparation();
           if (!mini) applyActorTransform(ent); else syncTower(ent);
@@ -3534,7 +3615,7 @@ const mascotRig = (function (G) {
             const er = ent.el?.getBoundingClientRect?.(), hr = hostEl?.getBoundingClientRect?.();
             if (er && hr && isFin(er.left) && isFin(hr.left) && ((isFin(er.width) && er.width > 0) || (isFin(er.right) && er.right > er.left))) {
               if (mini) setCx(ent, er.left - hr.left + 20);
-              else ent.x = clampActorX(er.left - hr.left);
+              else ent.x = clampActorX(er.left - hr.left, false);
             }
           } catch {}
           for (const cid of mini ? [ent.id] : getTowerMembers(ent.id)) {
@@ -3546,7 +3627,7 @@ const mascotRig = (function (G) {
           if (!mini) syncTower(ent);
         }
         if (!mini) ent.reboundNoBump = false;
-        const b = entBounds(mini);
+        const b = entBounds(mini, 0, false);
         cachedA = b.lo; cachedB = b.hi; startX = mini ? entCx(ent) - 32 : ent.x;
         downX = evt.clientX; downY = evt.clientY;
         startY = ent.stackedOn ? footYOf(ent) : ent.y || 0;
@@ -3743,15 +3824,100 @@ const mascotRig = (function (G) {
     // Ecology hooks: wake, doze, camp handoff, notify
     const faceToward = (from, to) => (!from || !to || to.x >= from.x ? 'right' : 'left');
 
+    // A quiet reading clock arms one trip. Only the trip needs animation ticks.
+    const strollEnabled = () => quiet && !scrolling && !dozing && !reducedMotion && !isPerf() && canDrawNow();
+    const pathClear = now => !stageBusy() && !inTrans() && !isStageResizing() && !hostEl.hasAttribute('data-cp-hop') &&
+      now >= duetUntil && !hasDozeTransition(now) && !miniCrabs.some(m => m.act) &&
+      activeMainActors().every(a => actorFree(a, now));
+    let lastWalker = null;
+    function planStroll() {
+      const width = readStageWidth(), bounds = entBounds(false, width), homes = getRestPositions();
+      const world = hostEl.querySelector('.cp-pet-world');
+      const leftEdge = world ? world.offsetLeft + world.offsetWidth + 6 : 0;
+      const neighbors = allActiveEnts(), routes = [];
+      const radius = clamp(round(width * 0.25), 160, 220);
+      let totalWeight = 0;
+      for (const actor of activeMainActors()) {
+        const home = homes[actor.id], cx = entCx(actor);
+        // Stay in this pet's lane. Never push a neighbor or undo a manual drag.
+        let lo = max(bounds.lo, home - radius, leftEdge + entHalfW(actor) - 48);
+        let hi = min(bounds.hi, home + radius);
+        for (const other of neighbors) {
+          if (other === actor) continue;
+          const gap = entHalfW(actor) + entHalfW(other) + 6;
+          const x = entCx(other) - 48;
+          if (entCx(other) < cx) lo = max(lo, x + gap);
+          else hi = min(hi, x - gap);
+        }
+        if (actor.x < lo || actor.x > hi) continue;
+        for (const dir of [-1, 1]) {
+          const room = floor(min(96, dir < 0 ? actor.x - lo : hi - actor.x));
+          if (room < 24) continue;
+          totalWeight += room * (actor.id === lastWalker ? 0.25 : 1);
+          routes.push({actor, dir, room, totalWeight});
+        }
+      }
+      if (!routes.length) return null;
+      const pick = random() * totalWeight;
+      const {actor, dir, room} = routes.find(route => pick < route.totalWeight);
+      const distance = round(rand(24, room));
+      const ticks = Math.ceil(distance * 1000 / (rand(20, 36) * TICK)) + 2;
+      return {actor, width, dir, start:actor.x, x:actor.x, distance, ticks, tick:0, phase:'turn'};
+    }
+    function queueStroll(delay = rand(8000, 18000)) {
+      strollTimer = setTimeout(() => {
+        strollTimer = 0;
+        if (!strollEnabled()) return;
+        if (stageBusy() || hostEl.matches?.(':hover')) return queueStroll();
+        if (!pathClear(nowMs())) return queueStroll(3000);
+        stroll = planStroll();
+        if (!stroll) return queueStroll();
+        lastWalker = stroll.actor.id;
+        stroll.actor.el.setAttribute('data-cp-strolling', '');
+        syncHeartbeat();
+      }, delay);
+    }
+    function endStroll() {
+      stroll?.actor.el.removeAttribute('data-cp-strolling');
+      stroll = null;
+    }
+    function advanceStroll(now) {
+      const {actor, width, start, x, dir, ticks, distance} = stroll;
+      const clear = strollEnabled() && pathClear(now) && width === readStageWidth() &&
+        actors[actor.id] === actor && abs(actor.x - x) < 0.01;
+      const t = ++stroll.tick - 2;
+      if (clear && t <= ticks + 2) {
+        if (t <= 0) return actor;
+        stroll.phase = t > ticks ? 'stop' : 'move';
+        // Integrate two ticks of acceleration and braking around a constant cruise.
+        const remaining = max(0, ticks - t);
+        const travel = t < 2 ? t * t / 4 : remaining < 2 ? ticks - 2 - remaining * remaining / 4 : t - 1;
+        stroll.x = actor.x = round((start + dir * distance * travel / (ticks-2)) * 100) / 100;
+        return actor;
+      }
+      endStroll();
+      if (strollEnabled()) queueStroll();
+      return clear ? actor : null;
+    }
     const isQS = (now = nowMs()) => dozing && !stageBusy() && !hasDozeTransition(now) && dAt > 0 && now - dAt >= qMs;
-    const isHbPaused = (now = nowMs()) => (scrolling && !inTrans()) || (resting && !inTrans() && !hasDozeTransition(now)) || isHostDetached() || parked || isDocHidden() || isHostSleeping() || isPpOpen() || (isWindowBlurred() && !inTrans()) || (reducedMotion && !inTrans()) || (isQS(now) && !inTrans());
+    const isHbPaused = (now = nowMs()) => (scrolling && !inTrans()) || (resting && !stroll && !inTrans() && !hasDozeTransition(now)) || isHostDetached() || parked || isDocHidden() || isHostSleeping() || isPpOpen() || (isWindowBlurred() && !inTrans()) || (reducedMotion && !inTrans()) || (isQS(now) && !inTrans());
     const onHeartbeat = () => {
       if (disposed) return;
       const now = nowMs();
       if (isHbPaused(now)) { syncHeartbeat(now); if (isVramSleepState()) reclaimStageVram(); return; }
-      tickIdx += 1; updateBalance(); ecoTick(now); renderAllFrames(now); syncHeartbeat(now);
+      tickIdx += 1; updateBalance(); ecoTick(now);
+      const walker = stroll && advanceStroll(now);
+      renderAllFrames(now, resting ? walker : null);
+      syncHeartbeat(now);
     };
     function syncHeartbeat(now = nowMs()) {
+      if (!strollEnabled()) {
+        if (strollTimer) clearTimeout(strollTimer);
+        strollTimer = 0; endStroll();
+      } else if (!stroll && !strollTimer) {
+        // The pet idle clock already waited 4.8 seconds.
+        queueStroll(rand(200, 5200));
+      }
       let targetMs = TICK;
       if (disposed || isHbPaused(now)) targetMs = 0;
       else if (dozing && !stageBusy() && !hasDozeTransition(now)) targetMs = DOZE_TICK;
@@ -3803,7 +3969,7 @@ const mascotRig = (function (G) {
         startDoze(false);
         return;
       }
-      if (reducedMotion || dozing || now < duetUntil) return;
+      if (reducedMotion || dozing || stroll || now < duetUntil) return;
 
       const mains = activeMainActors();
       const freeG = (e) => !e.dragging && !e.ballisticActive && !e.stackedOn && !e.leap && e.y === 0;
@@ -4115,7 +4281,11 @@ const mascotRig = (function (G) {
         for (const a of activeMainActors()) if (!a.dragging && !a.seq) startClip(a, 'squash', 240);
       },
     };
-    const syncVis = () => { syncHeartbeat(); if (isVramSleepState()) reclaimStageVram(); else if (!isWindowBlurred()) renderAllFrames(); };
+    const syncVis = () => {
+      syncHeartbeat(); // Also frees the backing stores during sleep.
+      // Visibility can recover before focus when switching virtual desktops.
+      if (!isVramSleepState() && (vramReclaimed || !isWindowBlurred())) renderAllFrames();
+    };
     const handleNotify = (event, payload) => {
       if (disposed) return;
       const fn = hasOwn(NOTIFY, event) ? NOTIFY[event] : null;
@@ -4133,9 +4303,9 @@ const mascotRig = (function (G) {
     const onApproach = () => { if (yieldMode !== 'peek' && !sbYield && (dozing || nowMs() - lastActivityAt >= 1000)) markActivity(); };
     regEvs(hostEl, [['pointerenter', onApproach, { passive: true }], ['pointermove', onApproach, { passive: true }]]);
     const onSbPointer = (evt) => {
-      // A sidebar hit cannot be the conversation's scroll-to-bottom button.
-      if (scrolling && evt.type==='pointermove' && !sbYield && !hostEl.contains(evt.target) &&
-          !evt.target?.closest?.('[data-scroll-to-bottom],[data-thread-scroll-to-bottom]')) return;
+      // Hit testing already excluded the pet on ordinary page moves. Check
+      // underneath only while interacting with its hit area or yielding it.
+      if (!sbYield && !hostEl.contains(evt.target)) return;
       if (!disposed) setSbYield(!evt.target?.closest?.('[data-sidebar-navigation-root],[data-app-action-sidebar-scroll]') &&
         isPtOverScrollBottom(evt.clientX, evt.clientY));
     };
@@ -4478,6 +4648,13 @@ const mascotRig = (function (G) {
       },
       getDebugState() { const snap = this.getLayoutSnapshot(); return { ...snap, habitat: { ...snap.habitat, preview: habitatPreview } }; },
       // Leave drag physics, sleep deadlines and the current canvas intact.
+      setQuiet(on) {
+        if (disposed || quiet === on) return;
+        quiet = on;
+        const wasWalking = !!stroll;
+        syncHeartbeat();
+        if (wasWalking && !stroll && canDrawNow()) renderAllFrames();
+      },
       scrollHold(on) {
         if (disposed || scrolling === on) return;
         scrolling = on;
@@ -4515,7 +4692,7 @@ const mascotRig = (function (G) {
         currentTickMs = 0;
         for (const id of [dragRafId, typeRaf, resizeRaf]) if (id && cAF) try { cAF(id); } catch {}
         dragRafId = typeRaf = resizeRaf = 0; dragRafPending = false;
-        clearTimeout(restTimer); clearTimeout(pauseTimer); clearTimeout(theaterTimer);
+        clearTimeout(strollTimer); clearTimeout(restTimer); clearTimeout(pauseTimer); clearTimeout(theaterTimer);
         pendingTimers.forEach((t) => clearTimeout(t)); pendingTimers.clear();
         try { reducedMq?.removeEventListener?.('change', onReducedChange) ?? reducedMq?.removeListener?.(onReducedChange); } catch {}
         pairCooldowns.clear();

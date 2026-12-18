@@ -8,7 +8,7 @@ function petLineup(pet) {
   return [pet.species,...petKinds.filter(k=>k!==pet.species)];
 }
 function mountMascotCompanion() {
-  let stage, anchor, rig, sleepOnIdle, habitat, lastType = 0;
+  let stage, anchor, rig, world, sleepOnIdle, habitat, lastType = 0;
   let placementFrame, hopTimer, ghostTimer, ghostStage = null;
   let lastAnchorRect = null, lastRoofTop = null;
   let snowScene, snowAnchor, snowBox;
@@ -82,6 +82,7 @@ function mountMascotCompanion() {
     clearHop();
     clearGhost();
     preview=null; live='idle';station='';
+    world?.destroy(); world=null;
     rig?.dispose();
     stage?.remove();
     const prev = anchor;
@@ -117,6 +118,31 @@ function mountMascotCompanion() {
     } else {
       snowScene.update({ moving: moving(), dark: mode() === 'dark', paused: snowPaused() });
     }
+  }
+  function alignRail(rail) {
+    const parent = anchor || snowAnchor;
+    if (!parent) return false;
+    // The lower part of the rail is tucked behind the editor on desktop.
+    const rect = rail?.getBoundingClientRect();
+    const bounds = rect?.width && rect.height && rail.dataset.composerRailPlacement !== 'below'
+      ? parent.getBoundingClientRect() : null;
+    const rise = bounds ? Math.max(0, Math.ceil(bounds.top + parent.clientTop - rect.top)) : 0;
+    const left = rise ? rect.left - bounds.left - parent.clientLeft : 0;
+    for (const layer of [stage, snowScene?.canvas]) {
+      if (!layer) continue;
+      if (!rise && !layer.hasAttribute('data-cp-above-rail')) continue;
+      setAttr(layer, 'data-cp-above-rail', rise ? '1' : null);
+      if (rise) {
+        layer.style.setProperty('--cp-rail-rise', rise + 'px');
+        layer.style.setProperty('--cp-rail-left', left + 'px');
+        layer.style.setProperty('--cp-rail-width', rect.width + 'px');
+      } else {
+        layer.style.removeProperty('--cp-rail-rise');
+        layer.style.removeProperty('--cp-rail-left');
+        layer.style.removeProperty('--cp-rail-width');
+      }
+    }
+    return rise > 0;
   }
   function avoidDock() {
     if (!stage) return 0;
@@ -157,15 +183,22 @@ function mountMascotCompanion() {
     },2600);
     return true;
   }
-  let idle=false, scrolling=false;
+  let idle=false, scrolling=false, quiet=false, taskActive=false;
+  function syncStrolling() {
+    rig?.setQuiet(quiet && !scrolling && !taskActive && !preview && moving() && !perfActive());
+  }
   function scrollHold(value){
     scrolling=value;
+    syncStrolling();
+    value=value && config.adaptiveFps;
     if(!rig || !stage || stage.hasAttribute('data-cp-scroll-hold')===value)return;
     setAttr(stage,'data-cp-scroll-hold',value?'':null);
     rig.scrollHold(value);
   }
-  function rest(value) {
+  function rest(value,reading=quiet) {
     idle=value;
+    quiet=reading;
+    syncStrolling();
     snowScene?.setPaused(snowPaused());
     if (!stage || !rig) return;
     const hold=idle && !preview && live==='idle' && !station;
@@ -222,6 +255,7 @@ function mountMascotCompanion() {
         lastAnchorRect = curRect;
       }
     }
+    taskActive=task!=='idle';
     const nextTask=moving() && pet.taskReactions ? task : 'idle';
     if (live!==nextTask || !moving() || !pet.taskReactions) {
       clearTimeout(previewTimer); preview=null;
@@ -239,14 +273,22 @@ function mountMascotCompanion() {
       mascot: mascotRig.encodeMascotSpec(roster), camp: camps[lineup[0]],
       lineup:pet.customTeam ? lineup : [],
       winterPets:pet.winterPets,
-      reducedMotion: !moving(), winter: pet.winter, rightReserveWidth: 55, popoverRightWidth:avoidDock(),
+      reducedMotion: !moving(), winter: pet.winter, rightReserveWidth: 0, popoverRightWidth:avoidDock(),
       leftReserveWidth: 8, sleepOnIdle, streaming: preview ? preview==='working' : !!station || live==='working', streamTier:3, workbench:preview?'':station,
     };
     if (!rig) {
+      state.hasWorld = () => config.mascot.season !== 'off';
+      state.dailyPose = kind => petWorld.routine(world?.current(),kind,Math.random());
       rig = mascotRig.mountDualMascotStage(stage, state);
       scrollHold(scrolling);
     }
     else rig.setState(state);
+    if (pet.season==='off') {
+      world?.destroy(); world=null;
+    } else {
+      world ??= petWorld.mount(stage);
+      world?.update(pet.season,pet.daypart);
+    }
     rest(idle);
     if (!preview && stage.dataset.task!==live) react(live,demo);
     const next = [pet.habitat, mode(), spectrum()].join(',');
@@ -269,7 +311,7 @@ function mountMascotCompanion() {
     rig?.onUserType(punctuation ? mark : '');
     if (snowScene && snowAnchor) {
       const rect = doc.getSelection()?.rangeCount && doc.getSelection().getRangeAt(0).getBoundingClientRect();
-      const x = rect?.left ? rect.left - snowAnchor.getBoundingClientRect().left : NaN;
+      const x = rect ? rect.left - snowScene.canvas.getBoundingClientRect().left : NaN;
       snowScene.onType(x, punctuation);
     }
   }
@@ -280,14 +322,17 @@ function mountMascotCompanion() {
     if (!rig && snowScene && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && snowBox?.contains(ev.target)) snowScene.onBurst();
   }, { capture:true });
   for (const [t, ev] of [[doc, 'visibilitychange'], [win, 'blur'], [win, 'focus']]) {
-    listen(t, ev, () => snowScene?.setPaused(snowPaused()));
+    listen(t, ev, () => {
+      snowScene?.setPaused(snowPaused());
+      if (ev !== 'blur') world?.sync();
+    });
   }
   listen(doc, 'click', ev => {
     if (ev.target.closest?.('[data-markdown-copy]')) notify('code-copied');
     if (ev.target.closest?.('[data-model-picker-list] [role="menuitemradio"]:not([aria-checked="true"])')) notify('model-shift');
   }, { capture:true });
   return {
-    apply, rest, scrollHold, notify, avoidDock, previewTask, destroy: release,
+    apply, rest, scrollHold, notify, alignRail, avoidDock, previewTask, destroy: release,
     light: rim => rig?.setRimLight(rim),
     play(kind) {
       if (!rig) return false;

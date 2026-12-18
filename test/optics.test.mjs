@@ -2465,7 +2465,7 @@ test('context-vial bridges Codex React QueryCache rate-limit-status snapshots an
 
 test('context-vial reads data-above-composer-conversation-id, restores recent sessions in-memory, and reconnects QueryCache after deepSleep', () => {
   const src = fs.readFileSync(new URL('../src/runtime/context-vial.js', import.meta.url), 'utf8');
-  const daemonSrc = fs.readFileSync(new URL('../src/daemon/daemon.mjs', import.meta.url), 'utf8');
+  const daemonSrc = ['telemetry-push','binding-router'].map(name => fs.readFileSync(new URL('../src/daemon/'+name+'.mjs', import.meta.url), 'utf8')).join('\n');
   assert.match(daemonSrc, /async function pushTelemetry\(entry, force = false, deliver = false\)/);
   assert.match(daemonSrc, /if \(!force && !deliver && entry\.pushedTelemetrySig === payload\.sig\)/);
   assert.match(daemonSrc, /entry\.pendingTelemetry\s*=\s*true/);

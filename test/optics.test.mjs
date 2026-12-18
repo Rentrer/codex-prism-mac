@@ -1792,7 +1792,7 @@ test('Dynamic Task Island centers to main pane below titlebar, tracks live mcp s
   });
 
   vm.runInContext(src, ctx);
-  const tf = vm.runInContext('mountTaskFeedback()', ctx);
+  const tf = vm.runInContext("mountTaskFeedback(() => 't-1')", ctx);
 
   // 1. Mounts main-pane centered directly below titlebar: left = 260 + 1000/2 = 760px, top = 42 + 12 = 54px
   tf.apply(composer, pane, { phase: 'working', activity: 'working' });
@@ -1832,6 +1832,64 @@ test('Dynamic Task Island centers to main pane below titlebar, tracks live mcp s
   assert.equal(findAll(chip, (n) => n.className === 'cp-status-title')[0].textContent, '生成中');
   assert.match(findAll(chip, (n) => n.className === 'cp-status-tps')[0].textContent, /50\.0 tok\/s/);
 
+  const first = cls => findAll(chip,n=>n.className===cls)[0];
+  const orbit = first('cp-status-orbit'), rate = first('cp-status-tps');
+  const notify = (method,params={}) => emitMsg({source:win,origin:'app://-',data:{
+    type:'mcp-notification',method,params:{threadId:'t-1',turnId:'u-1',...params}
+  }});
+  notify('thread/tokenUsage/updated',{tokenUsage:{total:{inputTokens:90000,outputTokens:32,reasoningOutputTokens:17,totalTokens:90032}}});
+  assert.equal(first('cp-ti-stat-val').textContent,'+32 tok','never add input or reasoning twice');
+  assert.equal(first('cp-status-orbit'),orbit);
+  assert.equal(first('cp-status-tps'),rate);
+  const plan = ['completed','inProgress','pending'].map(status=>({status,get step(){throw Error('private step read');}}));
+  notify('turn/plan/updated',{plan});
+  assert.equal(first('cp-status-steps').textContent,'1/3 步');
+  for (const outside of [{threadId:'t-2'},{turnId:'u-2'}]) {
+    notify('turn/plan/updated',{...outside,plan:[{status:'completed'}]});
+    assert.equal(first('cp-status-steps').textContent,'1/3 步');
+  }
+  notify('turn/plan/updated',{plan:[{status:'unknown'}]});
+  assert.equal(first('cp-status-steps').textContent,'');
+  notify('turn/plan/updated',{plan:[plan[0],{status:'in_progress',get step(){throw Error('private step read');}}]});
+  assert.equal(first('cp-status-steps').textContent,'1/2 步');
+  notify('turn/plan/updated',{plan});
+  notify('turn/started',{turnId:'u-2'});
+  assert.equal(first('cp-status-steps').textContent,'');
+  notify('turn/plan/updated',{plan});
+  assert.equal(first('cp-status-steps').textContent,'','late old plan ignored');
+  now += 500;
+  notify('thread/tokenUsage/updated',{turnId:'u-2',tokenUsage:{total:{outputTokens:42,reasoningOutputTokens:17}}});
+  assert.equal(first('cp-status-tps').textContent,'20.0 tok/s','sample the new turn from its own start');
+  assert.equal(chip.dataset.phase,'generating','previous reasoning belongs to the old turn');
+  assert.equal(first('cp-ti-stat-val').textContent,'+10 tok');
+  notify('turn/plan/updated',{threadId:'local:t-1',turnId:'u-2',plan});
+  assert.equal(first('cp-status-steps').textContent,'1/3 步','host-prefixed ID accepted');
+  notify('turn/plan/updated',{threadId:'local:other-t-1',turnId:'u-2',plan:[]});
+  assert.equal(first('cp-status-steps').textContent,'1/3 步','reject partial matches');
+  notify('turn/started',{threadId:'t-2',turn:{id:'background',get body(){throw Error('private message read');}},turnId:undefined});
+  notify('turn/started',{threadId:'t-2',turnId:'background'});
+  assert.equal(first('cp-ti-background')?.textContent,'另有 1 个任务');
+  assert.equal(first('cp-status-steps').textContent,'1/3 步');
+  notify('turn/completed',{threadId:'t-2',turnId:'background'});
+  assert.equal(first('cp-ti-background').textContent,'');
+  notify('turn/started',{threadId:'t-2',turnId:'lost-end'});
+  notify('turn/started',{threadId:'t-2',turnId:'replacement'});
+  notify('turn/completed',{threadId:'t-2',turnId:'replacement'});
+  assert.equal(first('cp-ti-background').textContent,'','superseded turns must not stay running');
+  notify('turn/started',{threadId:'t-2',turnId:'missed'});
+  notify('thread/status/changed',{threadId:'t-2',status:{type:'idle'}});
+  assert.equal(first('cp-ti-background').textContent,'','idle thread status retires missing completions');
+  now += 500;
+  notify('thread/tokenUsage/updated',{turnId:'u-2',tokenUsage:{total:{outputTokens:62}}});
+  assert.equal(first('cp-status-tps').textContent,'29.0 tok/s');
+  now += 200;
+  notify('thread/tokenUsage/updated',{turnId:'u-2',tokenUsage:{total:{outputTokens:2000}}});
+  assert.equal(first('cp-status-tps').textContent,'29.0 tok/s','ignore batched speed outliers');
+  assert.equal(first('cp-ti-stat-val').textContent,'+1,968 tok','retain actual token count');
+  flushTimers(4100);
+  assert.equal(rate.textContent,'','idle speed expires on the existing clock');
+  assert.equal(findAll(chip,n=>n.className==='cp-ti-stat-val')[1].textContent,'—');
+
   // Explicit activity phases still take priority over generic stream stage
   tf.apply(composer, pane, { phase: 'working', activity: 'editing', files: 2 });
   assert.equal(chip.dataset.phase, 'editing');
@@ -1840,6 +1898,8 @@ test('Dynamic Task Island centers to main pane below titlebar, tracks live mcp s
   // 3. Hover expands detail drawer with model & read-only scrollToLatest button
   chip.dispatch('pointerenter');
   flushTimers(150);
+  assert.equal(chip.getAttribute('data-expanded'),null);
+  flushTimers(20);
   assert.equal(chip.getAttribute('data-expanded'), '1');
   assert.equal(findAll(chip, (n) => n.className === 'cp-ti-model')[0].textContent, '模型：GPT-5.3 Codex · High');
   const scrollBtn = findAll(chip, (n) => n.className === 'cp-ti-scroll-btn')[0];
@@ -1847,6 +1907,8 @@ test('Dynamic Task Island centers to main pane below titlebar, tracks live mcp s
   assert.equal(scrollBox.scrollTop, 2400);
   chip.dispatch('pointerleave');
   flushTimers(200);
+  assert.equal(chip.getAttribute('data-expanded'),'1');
+  flushTimers(30);
   assert.equal(chip.getAttribute('data-expanded'), null);
 
   // 4. Completion while window is hidden holds pendingReturn and shows return pulse when user returns
@@ -1862,10 +1924,54 @@ test('Dynamic Task Island centers to main pane below titlebar, tracks live mcp s
   assert.equal(returnedChip.dataset.phase, 'done');
   assert.equal(returnedChip.getAttribute('data-return-pulse'), '1');
 
-  // Return hold cleans up cleanly after 4.5s
-  flushTimers(4600);
+  returnedChip.dispatch('pointerenter');
+  flushTimers(170);
+  for (const fn of docListeners.get('keydown')) fn({key:'Escape'});
+  flushTimers(2500);
   assert.equal(body.children.find((n) => n.id === 'codex-prism-task-island'), undefined);
 
+  // Sleeping beyond the long-task threshold must not inflate a finished turn.
+  for (const [phase,status,seconds] of [['done','completed',2],['error','failed',0],['stopped','interrupted',3],['done','completed',25]]) {
+    tf.clear();
+    tf.apply(composer,pane,{phase:'working'});
+    notify('turn/started');
+    doc.hidden = true;
+    tf.suspend();
+    now += seconds * 1000;
+    notify('turn/completed',{turn:{id:'u-1',status}});
+    now += 30000;
+    doc.hidden = false;
+    tf.apply(composer,pane,{phase});
+    const finished = body.children.find(n=>n.id==='codex-prism-task-island');
+    assert.equal(findAll(finished,n=>n.className==='cp-status-clock')[0].textContent,'0:'+String(seconds).padStart(2,'0'));
+    assert.equal(finished.getAttribute('data-return-pulse'),seconds>=20?'1':null);
+    tf.apply(composer,pane,{phase:'idle'});
+    for (const fn of winListeners.get('focus')) fn();
+    assert.equal(body.children.find(n=>n.id==='codex-prism-task-island'),undefined,'a rendered terminal must not replay on focus');
+  }
+  tf.clear();
+  tf.apply(composer,pane,{phase:'done'});
+  assert.equal(findAll(body,n=>n.className==='cp-status-clock')[0].textContent,'0:00','missing start never uses epoch');
+  tf.clear();
+  tf.apply(composer,pane,{phase:'working'});
+  notify('turn/started');
+  notify('turn/plan/updated',{plan});
+  doc.hidden=true;
+  tf.suspend();
+  tf.apply(composer,pane,{phase:'done'});
+  doc.hidden=false;
+  tf.apply(composer,pane,{phase:'idle'});
+  tf.apply(composer,pane,{phase:'working'});
+  assert.equal(findAll(body,n=>n.className==='cp-status-steps')[0].textContent,'','a hidden DOM finish retires its plan');
+  tf.clear();
+  ctx.config.performanceMode=true;
+  tf.apply(composer,pane,{phase:'working'});
+  notify('turn/started');
+  for(const outputTokens of [0,10,40]){
+    now+=500;
+    notify('thread/tokenUsage/updated',{tokenUsage:{total:{outputTokens}}});
+  }
+  assert.equal(findAll(body,n=>n.className==='cp-status-tps')[0].textContent,'38.0 tok/s');
   tf.clear();
 });
 
@@ -2008,8 +2114,8 @@ test('task island syncs elapsed clock from host elapsed text and telemetry activ
   tf.setTelemetry({ session: { activeTaskStartedAt: nowEpoch - 125_000, turns: 3, turnSteps: 4, totalSteps: 9, matchedExact: true } });
   const chip3 = body.children.find(n => n.id === 'codex-prism-task-island');
   assert.equal(findAll(chip3, n => n.className === 'cp-status-clock')[0].textContent, '2:05');
-  assert.equal(findAll(chip3, n => n.className === 'cp-status-steps')[0].textContent, '第 3 轮 · 4 步');
-  assert.ok(findAll(chip3, n => n.className === 'cp-ti-stat-val').some(n => n.textContent.includes('4/9 步')));
+  assert.equal(findAll(chip3, n => n.className === 'cp-status-steps')[0].textContent, '4 次调用');
+  assert.ok(findAll(chip3, n => n.className === 'cp-ti-stat-val').some(n => n.textContent === '4'));
 
   tf.clear();
 });
@@ -3409,4 +3515,159 @@ test('Home Studio heatmap day drilldown records local hourly buckets and renders
   closeBtn.onclick();
   assert.equal(findAll(seatEl, (n) => n.hasAttribute('data-day-drilldown')).length, 0);
   studio.destroy();
+});
+
+test('context-vial mounts inside trailing flex container when thread composer uses single-line CSS grid', () => {
+  const vialSrc = fs.readFileSync(new URL('../src/runtime/context-vial.js', import.meta.url), 'utf8');
+  const convSrc = fs.readFileSync(new URL('../src/runtime/conversation.js', import.meta.url), 'utf8');
+  assert.match(convSrc, /'data-composer-layout','data-composer-rows'/);
+  const makeNode = (tag, { cls = '', display = 'block', attrs = {} } = {}) => {
+    const map = new Map(Object.entries(attrs));
+    const children = [];
+    const node = {
+      tagName: tag.toUpperCase(),
+      className: cls,
+      _display: display,
+      children,
+      dataset: {},
+      style: { setProperty() {}, removeProperty() {} },
+      isConnected: true,
+      clientWidth: 720,
+      setAttribute(k, v) { map.set(k, String(v)); },
+      getAttribute(k) { return map.get(k) ?? null; },
+      removeAttribute(k) { map.delete(k); },
+      append(...nodes) { for (const n of nodes) { if (!n) continue; n.parentElement = node; children.push(n); } },
+      insertBefore(n, ref) {
+        n.parentElement = node;
+        const i = children.indexOf(ref);
+        if (i >= 0) children.splice(i, 0, n);
+        else children.push(n);
+      },
+      remove() {
+        const p = node.parentElement;
+        if (p) { const i = p.children.indexOf(node); if (i >= 0) p.children.splice(i, 1); }
+        node.isConnected = false;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      getBoundingClientRect() { return { width: 720, height: 48, left: 0, top: 0, right: 720, bottom: 48 }; },
+      closest(sel) {
+        if (sel.includes('data-composer-placement="thread"') && map.get('data-composer-placement') === 'thread') return node;
+        return node.parentElement?.closest?.(sel) || null;
+      },
+      querySelector(sel) {
+        for (const c of children) {
+          if (sel === '[data-composer-trailing-controls]' && c.getAttribute('data-composer-trailing-controls') != null) return c;
+          if (sel === '[class*="FooterActions-"]' && String(c.className).includes('FooterActions-')) return c;
+          const hit = c.querySelector?.(sel);
+          if (hit) return hit;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (sel === 'div' && c.tagName === 'DIV') out.push(c);
+            walk(c);
+          }
+        };
+        walk(node);
+        return out;
+      },
+    };
+    Object.defineProperty(node, 'firstChild', { get: () => children[0] || null });
+    return node;
+  };
+
+  const doc = {
+    documentElement: makeNode('html'),
+    body: makeNode('body'),
+    hidden: false,
+    createElement: (tag) => makeNode(tag),
+    querySelector: () => null,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const win = {
+    getComputedStyle: (el) => ({ display: el?._display || 'block' }),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const ctx = vm.createContext({
+    win, doc, de: doc.documentElement,
+    config: { enabled: true, contextVial: true, contextWarning: 80, language: 'zh' },
+    disposed: false,
+    setAttr(el, k, v) { if (v == null) el.removeAttribute(k); else el.setAttribute(k, v); },
+    mode: () => 'dark',
+    palette: () => 'obsidian',
+    text: (zh) => zh,
+    sendHost() {},
+    listen() {},
+    ResizeObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    vialCore: { createVialController: () => ({ update() {}, destroy() {} }) },
+    requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    setTimeout, clearTimeout, Math, Date, Number, String, Array, Object, Map, Set, Boolean, RegExp, JSON,
+  });
+  vm.runInContext(vialSrc, ctx);
+  const vial = vm.runInContext('mountContextVial()', ctx);
+
+  // Build single-line grid thread composer (e.g. while Question/Approval card is open)
+  const composer = makeNode('div', { attrs: { 'data-composer-placement': 'thread', 'data-composer-layout': 'single-line' } });
+  const gridRow = makeNode('div', { display: 'grid' });
+  const leading = makeNode('div');
+  const input = makeNode('div');
+  const trailing = makeNode('div', { display: 'contents', attrs: { 'data-composer-trailing-controls': 'true' } });
+  const actions = makeNode('div', { cls: 'FooterActions-YmzKe5 flex', display: 'flex' });
+  const stopBtn = makeNode('button');
+  actions.append(stopBtn);
+  trailing.append(actions);
+  gridRow.append(leading, input, trailing);
+  composer.append(gridRow);
+
+  vial.update({ box: composer, home: false, streaming: true });
+  assert.equal(gridRow.children.length, 3, 'single-line grid must keep exactly 3 grid items (+ | input | trailing)');
+  assert.equal(actions.children[0].className, 'cp-pulse-bar', 'pulse bar must mount inside FooterActions before native buttons');
+  assert.equal(actions.children[1], stopBtn);
+
+  // Switching back to multiline flex row moves pulse bar back before trailing
+  composer.setAttribute('data-composer-layout', 'multiline');
+  gridRow._display = 'flex';
+  vial.update({ box: composer, home: false, streaming: false });
+  assert.equal(gridRow.children[2].className, 'cp-pulse-bar', 'multiline flex row mounts pulse bar before trailing');
+  assert.equal(gridRow.children[3], trailing);
+
+  // Quota exhaustion priority: 5h=0 + weekly>0 -> 5h 冷却中 / 5h 0%; weekly=0 -> 周额已耗尽 / 周 0%
+  const future = Date.now() + 3600_000;
+  vial.setTelemetry({
+    rateLimits: {
+      planType: 'plus',
+      sampledAt: Date.now(),
+      primary: { usedPercent: 100, remainingPercent: 0, windowMinutes: 300, resetsAt: future },
+      secondary: { usedPercent: 23, remainingPercent: 77, windowMinutes: 10080, resetsAt: future * 2 },
+    },
+  });
+  const pulseBar = gridRow.children[2];
+  const quotaChip = pulseBar.children[0];
+  assert.equal(quotaChip.children[0].textContent, '5h');
+  assert.equal(quotaChip.children[1].textContent, '0%');
+
+  vial.setTelemetry({
+    rateLimits: {
+      planType: 'plus',
+      sampledAt: Date.now() + 1000,
+      primary: { usedPercent: 100, remainingPercent: 0, windowMinutes: 300, resetsAt: future },
+      secondary: { usedPercent: 100, remainingPercent: 0, windowMinutes: 10080, resetsAt: future * 2 },
+    },
+  });
+  assert.equal(quotaChip.children[0].textContent, '周', 'weekly 0% must win over 5h 0% in inline bar');
+  assert.equal(quotaChip.children[1].textContent, '0%');
+
+  const hsSrc = fs.readFileSync(new URL('../src/runtime/home-studio.js', import.meta.url), 'utf8');
+  assert.match(vialSrc, /text\('周额已耗尽', 'Weekly Depleted'\)/);
+  assert.match(vialSrc, /text\('5h 冷却中', '5h Cooldown'\)/);
+  assert.match(hsSrc, /text\('周额已耗尽', 'Weekly Depleted'\)/);
+  assert.match(hsSrc, /text\('5h 冷却中', '5h Cooldown'\)/);
+  vial.destroy();
 });

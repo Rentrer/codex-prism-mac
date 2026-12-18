@@ -1048,7 +1048,8 @@ test('island layout keeps the clock, status and expanded details legible with lo
   const open=await islandLayout(island);
   assert.deepEqual(open.clipped,[],JSON.stringify(open));
   assert.equal(open.overflow,0);
-  assert.match(await island.locator('.cp-ti-stat-val').last().innerText(),/12345.*Failed.*12345\/23456/);
+  assert.match(await island.locator('.cp-ti-stats').innerText(),/12,345/);
+  assert.doesNotMatch(await island.innerText(),/23456/);
   await page.mouse.move(0,0);
   await page.waitForSelector('#codex-prism-task-island:not([data-expanded])');
   const closed=await islandLayout(island);
@@ -1058,6 +1059,501 @@ test('island layout keeps the clock, status and expanded details legible with lo
     const metric=n.getBoundingClientRect(),line=n.parentElement.getBoundingClientRect();
     return metric.width>0 && metric.bottom<=line.bottom && metric.right<=line.right;
   }),'test failure should stay on the visible line ahead of secondary counts');
+});
+
+test('island pins, ignores drag, closes on Escape and keeps the drawer reachable in a split pane',async t=>{
+  const page=await fixture(t,{language:'zh-CN'});
+  page.setDefaultTimeout(2500);
+  await taskStart(page);
+  const island=page.locator('#codex-prism-task-island'),row=island.locator('.cp-ti-row');
+  await island.waitFor();
+  await island.dispatchEvent('pointerenter',{buttons:1});
+  await page.waitForTimeout(200);
+  assert.equal(await island.getAttribute('data-expanded'),null);
+  await island.evaluate(n=>{
+    const dataTransfer=new DataTransfer();
+    dataTransfer.items.add(new File(['a'],'test.txt'));
+    n.dispatchEvent(new DragEvent('dragenter',{bubbles:true,dataTransfer}));
+    n.dispatchEvent(new PointerEvent('pointerenter',{buttons:0}));
+  });
+  await page.waitForTimeout(230);
+  assert.equal(await island.getAttribute('data-expanded'),null);
+  await page.evaluate(()=>window.dispatchEvent(new DragEvent('drop')));
+  await island.dispatchEvent('pointerenter',{buttons:0});
+  await page.waitForSelector('#codex-prism-task-island[data-expanded]');
+  await row.click();
+  await page.mouse.move(0,0);
+  await page.waitForTimeout(350);
+  assert.equal(await row.getAttribute('aria-pressed'),'true');
+  await island.locator('.cp-ti-scroll-btn').click();
+  assert.equal(await island.getAttribute('data-expanded'),'1');
+  await page.setViewportSize({width:488,height:212});
+  await page.waitForSelector('#codex-prism-task-island[data-compact]');
+  await islandLayout(island);
+  assert.ok(await island.evaluate(n=>n.getBoundingClientRect().bottom<=innerHeight-6));
+  await island.locator('.cp-ti-scroll-btn').click();
+  await page.keyboard.press('Escape');
+  assert.equal(await island.getAttribute('data-expanded'),null);
+  await row.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await row.getAttribute('aria-pressed'),'true');
+  await row.click();
+  assert.equal(await row.getAttribute('aria-pressed'),'false');
+});
+
+for (const exit of ['window exit','missing final dragleave']) {
+  test('island recovers hover after a file drag with '+exit,async t=>{
+    const page=await fixture(t,{language:'zh-CN'});
+    await taskStart(page);
+    const island=page.locator('#codex-prism-task-island');
+    await island.waitFor();
+    await island.evaluate(n=>{
+      const dataTransfer=new DataTransfer();
+      dataTransfer.items.add(new File(['a'],'test.txt'));
+      const drag=(node,type,relatedTarget=null)=>node.dispatchEvent(new DragEvent(type,{bubbles:true,dataTransfer,relatedTarget}));
+      const child=document.body.appendChild(document.createElement('div'));
+      drag(document.body,'dragenter');
+      drag(child,'dragenter',document.body);
+      drag(document.body,'dragleave',child);
+      child.remove(); // Its dragleave can no longer reach the window.
+      drag(n,'dragenter',child);
+      n.dispatchEvent(new PointerEvent('pointerenter',{buttons:0}));
+    });
+    await page.waitForTimeout(230);
+    assert.equal(await island.getAttribute('data-expanded'),null);
+    if (exit==='window exit') {
+      await island.dispatchEvent('dragleave',{relatedTarget:null});
+      await island.dispatchEvent('pointerenter',{buttons:0});
+    } else {
+      await island.hover();
+    }
+    await page.waitForSelector('#codex-prism-task-island[data-expanded]',{timeout:1200});
+  });
+}
+
+async function startIslandStream(t,settings={}) {
+  const page=await fixture(t,{language:'zh-CN',...settings});
+  page.setDefaultTimeout(3000);
+  await taskStart(page);
+  const island=page.locator('#codex-prism-task-island');
+  await island.waitFor();
+  await page.evaluate(()=>{
+    window.sendIsland=(method,params={})=>window.dispatchEvent(new MessageEvent('message',{
+      origin:location.origin,source:window,data:{type:'mcp-notification',method,params:{threadId:'fixture',turnId:'one',...params}}
+    }));
+    window.hideIsland=value=>{
+      Object.defineProperty(document,'hidden',{configurable:true,value});
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    sendIsland('turn/started');
+  });
+  return {page,island};
+}
+
+async function trackedIsland(t) {
+  const {page,island}=await startIslandStream(t);
+  await page.evaluate(()=>{
+    const row=document.createElement('div');
+    row.dataset.appActionSidebarThreadId='fixture';
+    row.dataset.appActionSidebarThreadSelected='true';
+    document.querySelector('aside').append(row);
+    document.querySelector('article').dataset.turnId='one';
+    document.querySelector('article').dataset.changedFileCount='1';
+    sendIsland('turn/plan/updated',{plan:[{status:'completed'},{status:'inProgress'}]});
+    sendIsland('thread/tokenUsage/updated',{tokenUsage:{total:{outputTokens:120},last:{outputTokens:20}}});
+  });
+  await page.waitForFunction(()=>document.querySelectorAll('.cp-ti-stat-val')[3]?.textContent==='1 文件');
+  return {page,island};
+}
+
+test('island keeps the foreground stream when sidebar and transcript IDs are absent',async t=>{
+  const {page,island}=await startIslandStream(t);
+  await page.evaluate(()=>{
+    sendIsland('turn/plan/updated',{plan:[{status:'pending'}]});
+    sendIsland('thread/tokenUsage/updated',{tokenUsage:{total:{outputTokens:100}}});
+    const other={threadId:'other',turnId:'two'};
+    sendIsland('turn/started',other);
+    sendIsland('thread/tokenUsage/updated',{...other,tokenUsage:{total:{outputTokens:999},last:{outputTokens:77}}});
+    sendIsland('thread/tokenUsage/updated',{tokenUsage:{total:{outputTokens:130}}});
+  });
+  assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+30 tok');
+  assert.equal(await island.locator('.cp-status-steps').textContent(),'0/1 步');
+  assert.equal(await island.locator('.cp-ti-background').textContent(),'另有 1 个任务');
+});
+
+test('island retains pin and metrics across a same-turn composer remount',async t=>{
+  const {page,island}=await trackedIsland(t);
+  await island.locator('.cp-ti-row').click();
+  await page.mouse.move(0,0);
+  await page.evaluate(()=>{
+    const box=document.querySelector('[data-composer-surface-variant]');
+    box.replaceWith(box.cloneNode(true));
+    document.querySelector('article').dataset.changedFileCount='2';
+  });
+  await page.waitForFunction(()=>document.querySelectorAll('.cp-ti-stat-val')[3]?.textContent==='2 文件');
+  assert.equal(await island.getAttribute('data-pinned'),'1');
+  assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+20 tok');
+  assert.equal(await island.locator('.cp-status-steps').textContent(),'1/2 步');
+});
+
+test('island follows the replacement frame when the detached sidebar changes',async t=>{
+  const {page,island}=await trackedIsland(t);
+  await island.locator('.cp-ti-row').click();
+  await page.mouse.move(0,0);
+  await page.evaluate(()=>{
+    const old=document.querySelector('[data-app-shell-frame]');
+    old.replaceWith(old.cloneNode(true));
+    old.querySelector('[data-app-action-sidebar-thread-id]').dataset.appActionSidebarThreadId='other';
+    document.querySelector('article').dataset.changedFileCount='2';
+  });
+  await page.waitForFunction(()=>document.querySelectorAll('.cp-ti-stat-val')[3]?.textContent==='2 文件');
+  assert.equal(await island.getAttribute('data-pinned'),'1');
+  assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+20 tok');
+});
+
+test('island uses the registered host start before the next transcript mounts',async t=>{
+  const {page,island}=await trackedIsland(t);
+  await page.evaluate(()=>sendIsland('turn/started',{turnId:'two',turn:{id:'two',startedAtMs:Date.now()-67000}}));
+  assert.equal(await island.locator('.cp-status-clock').textContent(),'1:07');
+  await page.evaluate(()=>{
+    document.querySelector('button[aria-label="停止"]').remove();
+    document.querySelector('article').dataset.turnStatus='completed';
+  });
+  await page.waitForSelector('#codex-prism-task-island[data-phase=done]');
+  await page.evaluate(()=>{
+    document.querySelector('[data-app-action-sidebar-thread-id]').dataset.appActionSidebarThreadId='another';
+    sendIsland('turn/started',{threadId:'another',turnId:'three'});
+  });
+  await taskStart(page);
+  await page.locator('article').last().evaluate(n=>n.dataset.turnId='three');
+  await page.waitForSelector('#codex-prism-task-island[data-phase=editing]');
+  assert.equal(await island.locator('.cp-ti-background').textContent(),'','DOM completion retires the registered record');
+});
+
+test('island accepts a new turn ahead of its transcript and retires old telemetry',async t=>{
+  const {page,island}=await trackedIsland(t);
+  await page.evaluate(()=>{
+    const old={session:{threadId:'fixture',turnSteps:9,activeTaskStartedAt:Date.now()-120000}};
+    window.__codexPrismTelemetry(old);
+    sendIsland('turn/started',{turnId:'two'});
+    sendIsland('turn/plan/updated',{turnId:'two',plan:[{status:'pending'}]});
+    sendIsland('thread/tokenUsage/updated',{turnId:'two',tokenUsage:{total:{outputTokens:150}}});
+    window.__codexPrismTelemetry(old);
+    document.querySelector('article').dataset.changedFileCount='2';
+  });
+  await page.waitForFunction(()=>document.querySelectorAll('.cp-ti-stat-val')[3]?.textContent==='2 文件');
+  await page.evaluate(()=>{
+    sendIsland('turn/plan/updated',{plan:[{status:'completed'}]});
+    document.querySelector('article').dataset.turnId='two';
+    document.querySelector('article').dataset.changedFileCount='3';
+  });
+  await page.waitForFunction(()=>document.querySelectorAll('.cp-ti-stat-val')[3]?.textContent==='3 文件');
+  assert.equal(await island.locator('.cp-status-steps').textContent(),'0/1 步');
+  assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+30 tok');
+  assert.equal(await island.locator('.cp-ti-stat-val').nth(4).textContent(),'—');
+  assert.match(await island.locator('.cp-status-clock').textContent(),/^0:0/);
+  await page.evaluate(()=>window.__codexPrismTelemetry({session:{threadId:'fixture',turnSteps:1,activeTaskStartedAt:Date.now()}}));
+  assert.equal(await island.locator('.cp-ti-stat-val').nth(4).textContent(),'1');
+});
+
+test('island accepts the first packet after completion before a new transcript mounts',async t=>{
+  const {page,island}=await trackedIsland(t);
+  await page.evaluate(()=>{
+    document.querySelector('button[aria-label="停止"]').remove();
+    document.querySelector('article').dataset.turnStatus='completed';
+    sendIsland('turn/completed',{turn:{id:'one',status:'completed'}});
+  });
+  await page.waitForSelector('#codex-prism-task-island[data-phase=done]');
+  await page.evaluate(()=>{
+    sendIsland('turn/started',{turnId:'two'});
+    sendIsland('turn/plan/updated',{turnId:'two',plan:[{status:'in_progress'}]});
+    sendIsland('thread/tokenUsage/updated',{turnId:'two',tokenUsage:{total:{outputTokens:150}}});
+  });
+  await taskStart(page);
+  await page.locator('article').last().evaluate(n=>n.dataset.turnId='two');
+  await page.waitForSelector('#codex-prism-task-island[data-phase=editing]');
+  assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+30 tok');
+  assert.equal(await island.locator('.cp-status-steps').textContent(),'0/1 步');
+});
+
+test('island restores elapsed time without transcript ID or telemetry',async t=>{
+  const {page,island}=await startIslandStream(t);
+  await page.waitForFunction(()=>document.querySelector('.cp-status-clock').textContent!=='0:00');
+  await page.evaluate(()=>hideIsland(true));
+  await page.waitForTimeout(1050);
+  await page.evaluate(()=>hideIsland(false));
+  await island.waitFor();
+  assert.ok(Number((await island.locator('.cp-status-clock').textContent()).split(':')[1])>=2);
+});
+
+for(const language of ['zh-CN','en'])test('island avoids partially clipped narrow metrics in '+language,async t=>{
+  const {page,island}=await startIslandStream(t,{language});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.evaluate(lang=>{
+    const turn=document.querySelector('article');
+    turn.dataset.testStatus='failed';
+    turn.dataset.approvalPending='true';
+    window.__codexPrismTelemetry({session:{turnSteps:123,activeTaskStartedAt:Date.now()-37800000}});
+    if(lang==='en')sendIsland('turn/plan/updated',{plan:Array.from({length:12},(_,i)=>({status:i<10?'completed':'pending'}))});
+  },language);
+  await page.waitForSelector('#codex-prism-task-island[data-phase=approval]');
+  await island.locator('.cp-ti-row').click();
+  await page.mouse.move(0,0);
+  for(const width of [466,488,550,560,580,628,650,960]){
+    await page.setViewportSize({width,height:840});
+    await page.waitForFunction(w=>document.querySelector('.cp-task-island').style.maxWidth===Math.min(416,w-292)+'px',width);
+    const layout=await islandLayout(island);
+    assert.deepEqual(layout.clipped,[],JSON.stringify({width,layout}));
+    assert.equal(layout.overflow,0);
+    assert.ok(await island.locator('.cp-fail').isVisible());
+    assert.ok(await island.locator('.cp-ti-pin').isVisible());
+    if(width<550)assert.ok(await island.evaluate(n=>{
+      const pin=n.querySelector('.cp-ti-pin').getBoundingClientRect();
+      const clock=n.querySelector('.cp-status-clock').getBoundingClientRect();
+      return pin.bottom<=clock.top;
+    }),'the compact pin stays above the clock');
+    assert.ok(await island.locator('.cp-status-meta').evaluate((meta,wide)=>{
+      const r=meta.getBoundingClientRect(),s=meta.firstElementChild.getBoundingClientRect();
+      return (!wide && (!s.width || s.top>=r.bottom)) || (s.width>0 && s.right<=r.right+0.5 && s.bottom<=r.bottom+0.5);
+    },width===960),'show the complete metric or omit it');
+  }
+});
+
+test('island credits the first nonzero response without counting historical tokens',async t=>{
+  const {page,island}=await startIslandStream(t);
+  await page.evaluate(()=>{
+    document.querySelector('[data-activity-text-slot]').textContent='Working';
+    sendIsland('thread/tokenUsage/updated',{tokenUsage:{
+      total:{outputTokens:925,reasoningOutputTokens:340},last:{outputTokens:25,reasoningOutputTokens:10}
+    }});
+  });
+  assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+25 tok');
+  await page.waitForSelector('#codex-prism-task-island[data-phase=generating]');
+});
+
+for(const deepSleep of [true,false])test('island preserves hidden usage, plan and completion with deep sleep '+deepSleep,async t=>{
+  const {page,island}=await startIslandStream(t,{deepSleep});
+  await page.evaluate(()=>{
+    sendIsland('thread/tokenUsage/updated',{tokenUsage:{total:{outputTokens:400}}});
+    hideIsland(true);
+    sendIsland('turn/plan/updated',{plan:[{status:'completed'},{status:'inProgress'}]});
+    sendIsland('thread/tokenUsage/updated',{tokenUsage:{total:{outputTokens:460}}});
+    sendIsland('turn/started',{threadId:'another',turnId:'other'});
+    sendIsland('thread/tokenUsage/updated',{threadId:'another',turnId:'other',tokenUsage:{total:{outputTokens:999}}});
+  });
+  assert.equal(await island.count(),0);
+  await page.evaluate(()=>hideIsland(false));
+  await island.waitFor();
+  assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+60 tok');
+  assert.equal(await island.locator('.cp-ti-fraction').textContent(),'1/2');
+  await page.evaluate(()=>{
+    hideIsland(true);
+    sendIsland('thread/tokenUsage/updated',{tokenUsage:{total:{outputTokens:478}}});
+    sendIsland('turn/completed',{turn:{id:'one',status:'completed'}});
+    document.querySelector('button[aria-label="停止"]').remove();
+    document.querySelector('article').dataset.turnStatus='completed';
+    hideIsland(false);
+  });
+  await page.waitForSelector('#codex-prism-task-island[data-phase=done]');
+  assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+78 tok');
+  assert.equal(await island.locator('.cp-ti-fraction').textContent(),'1/2');
+  assert.match(await island.locator('.cp-status-clock').textContent(),/^0:0\d$/);
+  await taskStart(page);
+  await page.waitForSelector('#codex-prism-task-island[data-phase=editing]');
+  assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'—');
+  assert.equal(await island.locator('.cp-status-steps').textContent(),'');
+});
+
+test('island never replays an already displayed return on a second wake',async t=>{
+  const {page,island}=await startIslandStream(t,{deepSleep:true});
+  await page.evaluate(()=>{
+    hideIsland(true);
+    sendIsland('turn/completed',{turn:{id:'one',status:'completed'}});
+    document.querySelector('button[aria-label="停止"]').remove();
+    document.querySelector('article').dataset.turnStatus='completed';
+    hideIsland(false);
+  });
+  await page.waitForSelector('#codex-prism-task-island[data-return-pulse]');
+  await page.evaluate(()=>{hideIsland(true);hideIsland(false);window.dispatchEvent(new Event('focus'));});
+  assert.equal(await island.count(),0);
+});
+
+for(const [status,phase] of [['completed','done'],['failed','error'],['interrupted','stopped']]){
+  test('island freezes the '+phase+' clock on wake before terminal status expires',async t=>{
+    const {page,island}=await startIslandStream(t,{deepSleep:false});
+    await page.evaluate(status=>{
+      window.__codexPrismTelemetry({session:{activeTaskStartedAt:Date.now()-2000}});
+      hideIsland(true);
+      sendIsland('turn/completed',{turn:{id:'one',status}});
+      document.querySelector('button[aria-label="停止"]').remove();
+      document.querySelector('article').dataset.turnStatus=status;
+      hideIsland(false);
+    },status);
+    await page.waitForSelector('#codex-prism-task-island[data-phase='+phase+']');
+    assert.equal(await island.locator('.cp-status-clock').textContent(),'0:02');
+    assert.equal(await island.getAttribute('data-return-pulse'),null);
+  });
+}
+
+test('island preserves a foreground finish across hiding without a completion notification',async t=>{
+  const {page,island}=await startIslandStream(t,{deepSleep:false});
+  await page.evaluate(()=>{
+    window.__codexPrismTelemetry({session:{activeTaskStartedAt:Date.now()-2000}});
+    document.querySelector('button[aria-label="停止"]').remove();
+    document.querySelector('article').dataset.turnStatus='completed';
+  });
+  await page.waitForSelector('#codex-prism-task-island[data-phase=done]');
+  await page.evaluate(()=>hideIsland(true));
+  await page.waitForTimeout(1100);
+  await page.evaluate(()=>hideIsland(false));
+  await island.waitFor();
+  assert.equal(await island.locator('.cp-status-clock').textContent(),'0:02');
+  assert.equal(await island.getAttribute('data-return-pulse'),null);
+});
+
+test('island follows a new turn during sleep and discards it when the selected thread changes',async t=>{
+  const {page,island}=await startIslandStream(t);
+  await page.evaluate(()=>{
+    const row=document.createElement('div');
+    row.dataset.appActionSidebarThreadId='fixture';
+    row.dataset.appActionSidebarThreadSelected='true';
+    document.querySelector('aside').append(row);
+    sendIsland('thread/tokenUsage/updated',{tokenUsage:{total:{outputTokens:100}}});
+    hideIsland(true);
+    sendIsland('turn/started',{turnId:'two'});
+    sendIsland('turn/plan/updated',{turnId:'two',plan:[{status:'pending'}]});
+    sendIsland('thread/tokenUsage/updated',{turnId:'two',tokenUsage:{total:{outputTokens:122}}});
+    sendIsland('turn/completed',{turn:{id:'one',status:'completed'}});
+    hideIsland(false);
+  });
+  await island.waitFor();
+  assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+22 tok');
+  assert.equal(await island.locator('.cp-ti-fraction').textContent(),'0/1');
+  await page.evaluate(()=>{
+    hideIsland(true);
+    document.querySelector('[data-app-action-sidebar-thread-id]').dataset.appActionSidebarThreadId='other';
+    hideIsland(false);
+  });
+  await island.waitFor();
+  assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'—');
+  assert.equal(await island.locator('.cp-ti-plan').isVisible(),false);
+});
+
+test('island translates a pinned drawer in place and fits wrapped details in tall panes',async t=>{
+  const {page,island}=await startIslandStream(t);
+  await page.evaluate(()=>{
+    const model=document.createElement('span');
+    model.dataset.modelSelectionLabel='';
+    model.textContent='GPT-5.3 Codex · Extra High';
+    document.querySelector('[data-composer-surface-variant]').append(model);
+    sendIsland('turn/plan/updated',{plan:[{status:'pending'}]});
+    sendIsland('turn/started',{threadId:'second',turnId:'two'});
+  });
+  await island.locator('.cp-ti-row').click();
+  await hostPatch(page,{language:'en',mascot:{enabled:false}});
+  await page.waitForFunction(()=>document.querySelector('.cp-status-title').textContent==='Editing');
+  assert.deepEqual(await island.locator('.cp-ti-stat-lbl').allTextContents(),['Output','Speed','Cache','Changes','Tool calls','Context']);
+  assert.equal(await island.locator('[role=progressbar]').getAttribute('aria-label'),'Task plan');
+  assert.equal(await island.locator('.cp-ti-row').getAttribute('title'),'Unpin');
+  assert.equal(await island.locator('.cp-ti-scroll-btn').textContent(),'Latest ↓');
+  assert.equal(await island.locator('.cp-ti-stat-lbl svg').count(),1);
+  await page.setViewportSize({width:488,height:900});
+  await page.waitForSelector('#codex-prism-task-island[data-tiny]');
+  await islandLayout(island);
+  const dimensions=await island.locator('.cp-ti-detail-inner').evaluate(n=>[n.clientHeight,n.scrollHeight]);
+  assert.ok(dimensions[1]>166 && dimensions[1]<=dimensions[0]+1,JSON.stringify(dimensions));
+});
+
+test('island refreshes the model on open and selection without scanning on token bursts',async t=>{
+  const {page,island}=await startIslandStream(t);
+  await page.evaluate(()=>{
+    const box=document.querySelector('[data-composer-surface-variant]');
+    const model=document.createElement('span');
+    model.dataset.modelSelectionLabel='';
+    model.textContent='GPT-5.3 Codex';
+    box.append(model);
+  });
+  await island.locator('.cp-ti-row').click();
+  assert.match(await island.locator('.cp-ti-model').textContent(),/GPT-5.3/);
+  await page.locator('[data-model-selection-label]').evaluate(n=>n.textContent='GPT-5.4');
+  await page.waitForFunction(()=>document.querySelector('.cp-ti-model').textContent.includes('GPT-5.4'));
+  const result=await page.evaluate(()=>{
+    const box=document.querySelector('[data-composer-surface-variant]'),select=box.querySelector.bind(box);
+    let scans=0;
+    box.querySelector=s=>{if(s.includes('data-model-selection-label'))scans++;return select(s);};
+    for(let outputTokens=0;outputTokens<=5;outputTokens++)
+      sendIsland('thread/tokenUsage/updated',{tokenUsage:{total:{outputTokens}}});
+    return [scans,document.querySelector('.cp-ti-stat-val').getAnimations().length];
+  });
+  assert.deepEqual(result,[0,0]);
+});
+
+test('island draws real plan and inline speed samples only with motion and power available',async t=>{
+  const page=await fixture(t,{language:'zh-CN'});
+  page.setDefaultTimeout(3000);
+  await taskStart(page);
+  const island=page.locator('#codex-prism-task-island');
+  await island.waitFor();
+  await page.evaluate(()=>{
+    window.notifyIsland=(method,params={})=>window.dispatchEvent(new MessageEvent('message',{
+      origin:location.origin,source:window,data:{type:'mcp-notification',method,params:{threadId:'fixture',turnId:'one',...params}}
+    }));
+    window.sampleIsland=outputTokens=>notifyIsland('thread/tokenUsage/updated',{tokenUsage:{
+      total:{outputTokens,inputTokens:10000},last:{inputTokens:100,cachedInputTokens:85,totalTokens:120},modelContextWindow:200
+    }});
+    notifyIsland('turn/started');
+    notifyIsland('turn/plan/updated',{plan:[{status:'completed'},{status:'inProgress'}]});
+    sampleIsland(0);
+  });
+  await island.locator('.cp-ti-row').click();
+  assert.equal(await island.locator('[role=progressbar]').getAttribute('aria-valuenow'),'1');
+  assert.equal(await island.locator('[role=progressbar]').getAttribute('aria-valuemax'),'2');
+  for(const value of [10,17,31]){
+    await page.waitForTimeout(215);
+    await page.evaluate(v=>sampleIsland(v),value);
+  }
+  await islandLayout(island);
+  const path=island.locator('.cp-ti-stat-lbl svg path');
+  assert.match(await path.getAttribute('d'),/L/);
+  const history=await path.getAttribute('d');
+  await page.waitForFunction(()=>document.querySelectorAll('.cp-ti-stat-val')[1].textContent==='—',null,{timeout:5200});
+  assert.equal(await path.getAttribute('d'),history);
+  assert.ok(await island.evaluate(n=>n.offsetHeight<=204));
+  assert.match(await island.innerText(),/60%/);
+  await page.evaluate(()=>sampleIsland(12860));
+  await page.waitForFunction(()=>document.querySelector('.cp-ti-stat-val').textContent==='+12,860 tok');
+  for(const width of [580,488]){
+    await page.setViewportSize({width,height:640});
+    await page.waitForFunction(w=>document.querySelector('.cp-task-island').offsetWidth===w-268-24,width);
+    await islandLayout(island);
+    const metrics=await island.locator('.cp-ti-detail-inner').evaluate(n=>({
+      full:n.scrollHeight<=n.clientHeight+1, height:n.closest('.cp-task-island').offsetHeight,
+      singleLine:n.querySelector('svg').parentElement.offsetHeight<=14
+    }));
+    assert.ok(metrics.full && metrics.singleLine && metrics.height<=200, JSON.stringify({width,metrics}));
+  }
+  await page.locator('article').evaluate(n=>{n.dataset.approvalPending='true';n.dataset.testStatus='failed';});
+  await page.waitForSelector('#codex-prism-task-island[data-phase=approval]');
+  assert.equal(await island.locator('.cp-ti-stat-val').nth(1).textContent(),'—');
+  assert.equal(await path.getAttribute('d'),null);
+  await page.setViewportSize({width:488,height:600});
+  await page.waitForSelector('#codex-prism-task-island[data-compact]');
+  assert.ok(await island.locator('.cp-fail').isVisible());
+  assert.ok(await island.evaluate(n=>n.getAnimations({subtree:true}).some(a=>a.animationName==='cp-ti-attention')));
+  await hostPatch(page,{performanceMode:true,mascot:{enabled:false}});
+  await page.waitForSelector('#codex-prism-task-island[data-still]');
+  await page.evaluate(()=>sampleIsland(48));
+  assert.equal(await path.getAttribute('d'),null);
+  assert.equal(await island.evaluate(n=>n.getAnimations({subtree:true}).length),0);
+  await page.evaluate(()=>{
+    window.power=Object.assign(new EventTarget(),{charging:false});
+    Object.defineProperty(navigator,'getBattery',{value:async()=>power});
+  });
+  await hostPatch(page,{batterySaver:true,mascot:{enabled:false}});
+  await page.waitForSelector('[data-codex-prism-battery-saving]',{state:'attached'});
+  await page.evaluate(()=>sampleIsland(58));
+  assert.equal(await path.getAttribute('d'),null);
+  assert.equal(await island.evaluate(n=>n.getAnimations({subtree:true}).length),0);
 });
 
 test('the island, a single perimeter sweep and workbench use live evidence and separate switches',async t=>{

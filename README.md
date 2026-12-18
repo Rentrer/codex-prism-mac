@@ -134,10 +134,12 @@ Open **`⌥ + ⇧ + P` → Motion**. Each of the seven switches below starts on 
 | Task feedback | Behavior |
 | --- | --- |
 | Task glow | A single sweep traces the composer on start. A confirmed final response brings a return sweep. Stopping or encountering an error skips it. |
-| Task island | A compact status above the conversation shows activity and elapsed time from first observation. File counts and test results appear only when the current UI explicitly reports them. It dismisses automatically. |
+| Task island | Hover for details. Click the status row to pin it, then click again or press Esc to close. Narrow panes prioritize status and time. Details scroll when space is tight. File counts and test results appear only when the current UI explicitly reports them. |
 | Pet workbench | The leader reacts to thinking, searching, reading, editing, running commands, testing, approval and reply generation. Teammates help with research and notes. Enable a pet first. Task reactions remain a separate choice. |
 
-Prism uses current-turn status markers, short activity and accessibility labels, and host turn-start and usage events. Missing details fall back to a general working state. Choose Smooth or Ultra for animation. Reduced motion keeps status feedback static.
+The island shows completed steps out of the plan total when Codex reports step statuses. Tool calls have their own counter. The count of other running conversations uses start and completion events observed by this window. Neither count reads plan text or message bodies. When Prism joins mid-turn, output counts start at the first reliable usage sample.
+
+Choose Smooth or Ultra for the inline speed graph, number transitions and amber approval pulse. These effects pause while the window is hidden or when performance mode, battery saving or reduced motion is active.
 
 | Rendering | Behavior |
 | --- | --- |

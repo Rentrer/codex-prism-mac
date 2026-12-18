@@ -2987,6 +2987,89 @@ test('home usage scope filters projects and supports a full year',async t=>{
   assert.equal(await page.locator('option[value=agent]').count(),0);
 });
 
+async function usagePair(t, host, deepSleep=true) {
+  const page=await fixture(t,{language:'zh-CN',contextVial:true,taskIsland:true,deepSleep});
+  page.setDefaultTimeout(3000);
+  await page.evaluate(host=>{
+    const threadId='12345678-1234-1234-1234-123456789abc';
+    const box=document.querySelector('[data-composer-surface-variant]');
+    box.dataset.threadId=threadId;
+    box.insertAdjacentHTML('beforeend','<div><span data-context-usage aria-label="Context usage 91%">91%</span><div data-composer-trailing-controls></div></div>');
+    const row=document.createElement('div');
+    row.dataset.appActionSidebarThreadId=threadId;
+    if (host) row.dataset.appActionSidebarThreadHostId=host;
+    row.dataset.appActionSidebarThreadSelected='true';
+    document.querySelector('aside').append(row);
+    window.notify=(method,turnId,params={})=>window.dispatchEvent(new MessageEvent('message',{
+      origin:location.origin,source:window,data:{type:'mcp-notification',method,params:{threadId,turnId,...params}}
+    }));
+    window.usage=(turnId,used)=>notify('thread/tokenUsage/updated',turnId,{tokenUsage:{
+      total:{inputTokens:90000,outputTokens:100},last:{totalTokens:used,outputTokens:100},modelContextWindow:100000
+    }});
+    window.sample=data=>window.__codexPrismTelemetry({session:{threadId,matchedExact:true,contextWindow:100000,...data}});
+    window.percentages=()=>[document.querySelector('.cp-pb-chip[data-role=ctx]').textContent,
+      document.querySelectorAll('.cp-ti-stat-val')[5].textContent];
+  },host);
+  await taskStart(page);
+  await page.waitForSelector('#codex-prism-task-island');
+  await page.locator('.cp-pb-chip[data-role=ctx]').waitFor({state:'attached'});
+  assert.deepEqual(await page.evaluate(()=>{
+    notify('turn/started','one');usage('one',90000);return percentages();
+  }),['90%','90%']);
+  return page;
+}
+
+test('shared usage invalidates both displays after compaction and accepts fresh telemetry',async t=>{
+  const page=await usagePair(t);
+  assert.deepEqual(await page.evaluate(()=>{
+    notify('thread/compacted','one');
+    const waiting=percentages();
+    sample({compacted:true,sampledAt:Date.now()});
+    sample({lastUsage:{totalTokens:13000},sampledAt:Date.now()+1000});
+    return [waiting,percentages()];
+  }),[['—','—'],['13%','13%']]);
+});
+
+test('shared usage ignores delayed packets from a retired turn',async t=>{
+  const page=await usagePair(t);
+  assert.deepEqual(await page.evaluate(()=>{
+    notify('turn/started','two');usage('two',13000);
+    usage('one',90000);
+    return percentages();
+  }),['13%','13%']);
+});
+
+test('shared usage avoids identity DOM lookups during deep sleep',async t=>{
+  const page=await usagePair(t);
+  assert.deepEqual(await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+    const queries=[],qs=document.querySelector;
+    document.querySelector=function(s){if(/thread-id|conversation-id/.test(s))queries.push(s);return qs.call(this,s)};
+    try {sample({lastUsage:{totalTokens:13000},sampledAt:Date.now()})} finally {document.querySelector=qs}
+    return queries;
+  }),[]);
+});
+
+test('island corrects the registered start while waiting for the first transcript',async t=>{
+  const page=await fixture(t,{language:'zh-CN'});
+  page.setDefaultTimeout(3000);
+  await page.evaluate(()=>{
+    const row=document.createElement('div');
+    row.dataset.appActionSidebarThreadId='fixture';row.dataset.appActionSidebarThreadSelected='true';
+    document.querySelector('aside').append(row);
+    window.start=at=>window.dispatchEvent(new MessageEvent('message',{origin:location.origin,source:window,
+      data:{type:'mcp-notification',method:'turn/started',params:{threadId:'fixture',turn:{id:'one',startedAtMs:at}}}}));
+    start();
+    const button=document.createElement('button');button.setAttribute('aria-label','停止');
+    document.querySelector('[data-composer-surface-variant]').append(button);
+  });
+  const clock=page.locator('.cp-status-clock');
+  await clock.waitFor();
+  await page.evaluate(()=>start(Date.now()-67000));
+  assert.equal(await clock.textContent(),'1:07');
+});
+
 test('home reuses aggregation during layout scans with unchanged filters',async t=>{
   const page=await homeAndDot(t);
   await page.waitForSelector('.cp-hs-heat',{state:'attached',timeout:3000});
@@ -3002,4 +3085,235 @@ test('home reuses aggregation during layout scans with unchanged filters',async 
     }
     return reads;
   }),0);
+});
+
+test('both context displays reject a delayed pre-compaction telemetry snapshot',async t=>{
+  const page=await usagePair(t);
+  assert.deepEqual(await page.evaluate(()=>{
+    const stale={lastUsage:{totalTokens:90000},sampledAt:Date.now()-1000};
+    sample(stale);
+    notify('thread/compacted','one');
+    sample(stale);
+    const waiting=percentages();
+    notify('thread/tokenUsage/updated','one',{tokenUsage:{
+      last_token_usage:{input_tokens:12000,output_tokens:1000},model_context_window:100000
+    }});
+    return [waiting,percentages()];
+  }),[['—','—'],['13%','13%']]);
+});
+
+test('shared usage keeps the live clock identity while sidebar and composer IDs are absent',async t=>{
+  const page=await usagePair(t);
+  const result=await page.evaluate(async()=>{
+    const settle=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    document.querySelector('article').dataset.contentSearchTurnKey='one';
+    document.querySelector('[data-app-action-sidebar-thread-selected]').remove();
+    delete document.querySelector('[data-composer-surface-variant]').dataset.threadId;
+    await settle();
+    usage('one',22000);
+    await settle();
+    sample({turnSteps:2,sampledAt:Date.now()});
+    sample({threadId:'22222222-1234-1234-1234-123456789abc',turnSteps:99,
+      activeTaskStartedAt:Date.now()-130000,sampledAt:Date.now()});
+    return [document.querySelectorAll('.cp-ti-stat-val')[4].textContent,document.querySelector('.cp-status-clock').textContent];
+  });
+  assert.equal(result[0],'2');
+  assert.doesNotMatch(result[1],/2:1/);
+});
+
+test('shared usage rejects pre-compaction snapshots even before the first disk sample',async t=>{
+  const page=await usagePair(t);
+  assert.deepEqual(await page.evaluate(()=>{
+    notify('thread/compacted','one');
+    sample({lastUsage:{totalTokens:96000},sampledAt:Date.now()-1000});
+    const waiting=percentages();
+    usage('one',14000);
+    return [waiting,percentages()];
+  }),[['—','—'],['14%','14%']]);
+});
+
+test('shared usage ignores replayed starts after switching turns',async t=>{
+  const page=await usagePair(t);
+  assert.deepEqual(await page.evaluate(()=>{
+    notify('turn/started','two');usage('two',13000);
+    notify('turn/started','one');usage('two',16000);
+    return percentages();
+  }),['16%','16%']);
+});
+
+test('shared usage handles nested envelopes and keeps remote host ownership',async t=>{
+  const page=await usagePair(t,'remote');
+  assert.deepEqual(await page.evaluate(()=>{
+    const threadId=document.querySelector('[data-composer-surface-variant]').dataset.threadId;
+    const send=data=>window.dispatchEvent(new MessageEvent('message',{origin:location.origin,source:window,
+      data:{type:'mcp-notification',...data}}));
+    send({hostId:'local',method:'thread/compacted',params:{threadId}});
+    const before=percentages();
+    send({message:{method:'thread/compacted'},params:{threadId}});
+    const waiting=percentages();
+    send({message:{method:'thread/tokenUsage/updated',params:{threadId,turnId:'one',
+      tokenUsage:{last:{totalTokens:13000},modelContextWindow:100000}}}});
+    return [before,waiting,percentages()];
+  }),[['90%','90%'],['—','—'],['13%','13%']]);
+});
+
+test('shared usage filters host-specific disk snapshots and preserves newer live counts',async t=>{
+  const page=await usagePair(t,'remote');
+  assert.deepEqual(await page.evaluate(()=>{
+    const calls=()=>document.querySelectorAll('.cp-ti-stat-val')[4].textContent;
+    const now=Date.now();
+    sample({hostId:'remote',turnSteps:4,sampledAt:now-1500});
+    sample({hostId:'local',turnSteps:99,compacted:true,sampledAt:now+100});
+    const before=[calls(),...percentages()];
+    notify('thread/compacted','one');
+    usage('one',14000);
+    sample({compacted:true,compactedAt:now-100,sampledAt:now+200});
+    return [before,percentages()];
+  }),[['4','90%','90%'],['14%','14%']]);
+});
+
+test('shared usage keeps the boundary when a marker has no compaction time',async t=>{
+  const page=await usagePair(t);
+  assert.deepEqual(await page.evaluate(()=>{
+    const now=Date.now();
+    sample({sampledAt:now-5000,lastUsage:{totalTokens:90000}});
+    notify('thread/compacted','one');
+    sample({compacted:true,sampledAt:now-1500});
+    sample({sampledAt:now-3000,lastUsage:{totalTokens:97000}});
+    const waiting=percentages();
+    sample({sampledAt:now+500,lastUsage:{totalTokens:12000}});
+    return [waiting,percentages()];
+  }),[['—','—'],['12%','12%']]);
+});
+
+test('shared usage pairs both compression notifications without discarding fresh samples',async t=>{
+  const page=await usagePair(t);
+  assert.deepEqual(await page.evaluate(()=>{
+    const now=Date.now();
+    const item=id=>notify('item/completed','one',{item:{type:'contextCompaction',id}});
+    item('c1');
+    const fresh={compactedAt:now-1500,sampledAt:now-500,lastUsage:{totalTokens:13000}};
+    sample(fresh);
+    notify('thread/compacted','one');
+    const after=percentages();
+    sample(fresh);
+    const replay=percentages();
+    item('c2');
+    const next=percentages();
+    usage('one',17000);
+    notify('thread/compacted','one');
+    return [after,replay,next,percentages()];
+  }),[['13%','13%'],['13%','13%'],['—','—'],['17%','17%']]);
+});
+
+test('shared usage upgrades provisional ownership and keeps the active plan and clock',async t=>{
+  const page=await usagePair(t);
+  await page.evaluate(()=>{document.querySelector('article').dataset.contentSearchTurnKey='one'});
+  assert.deepEqual(await page.evaluate(async()=>{
+    notify('turn/plan/updated','one',{plan:[{status:'completed'},{status:'pending'}]});
+    notify('turn/started','one',{turn:{id:'one',startedAtMs:Date.now()-65000}});
+    const row=document.querySelector('[data-app-action-sidebar-thread-selected]');
+    row.dataset.appActionSidebarThreadHostId='remote';
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    usage('one',19000);
+    const first=percentages();
+    notify('turn/started','one',{turn:{id:'one',startedAtMs:Date.now()-68000}});
+    usage('one',18000);
+    return [...first,...percentages(),document.querySelector('.cp-ti-fraction').textContent,
+      document.querySelector('.cp-ti-background').textContent,document.querySelector('.cp-status-clock').textContent.slice(0,2)];
+  }),['19%','19%','18%','18%','1/2','','1:']);
+});
+
+test('shared usage allows a confirmed new start for a completed retired ID only',async t=>{
+  const page=await usagePair(t);
+  assert.deepEqual(await page.evaluate(()=>{
+    const now=Date.now();
+    const start=(id,at)=>notify('turn/started',id,{turn:{id,startedAtMs:at}});
+    start('one',now-60000);
+    notify('turn/completed','one',{turn:{status:'completed'}});
+    start('two',now-30000);usage('two',12000);
+    start('one',now-60000);usage('one',94000);
+    const active=percentages();
+    notify('turn/completed','two',{turn:{status:'completed'}});
+    start('one',now-60000);usage('one',94000);
+    const stale=percentages();
+    start('one',now);usage('one',25000);
+    return [active,stale,percentages()];
+  }),[['12%','12%'],['12%','12%'],['25%','25%']]);
+});
+
+test('shared usage survives a composer gap across multiple scans',async t=>{
+  const page=await usagePair(t);
+  await page.evaluate(()=>{
+    document.querySelector('article').dataset.turnId='one';
+    notify('turn/plan/updated','one',{plan:[{status:'completed'},{status:'pending'}]});
+    sample({turnSteps:7,sampledAt:Date.now()});
+    const box=document.querySelector('[data-composer-surface-variant]');
+    const parent=box.parentElement;
+    window.restore=()=>{ parent.append(box);window.dispatchEvent(new Event('resize')); };
+    box.remove();
+    window.dispatchEvent(new Event('resize'));
+  });
+  await page.waitForSelector('#codex-prism-task-island',{state:'detached'});
+  await page.evaluate(()=>{usage('one',23000);restore()});
+  await page.waitForSelector('#codex-prism-task-island');
+  assert.equal(await page.locator('.cp-pb-chip[data-role=ctx]').count(),1);
+  assert.deepEqual(await page.evaluate(()=>{
+    const values=document.querySelectorAll('.cp-ti-stat-val');
+    return [document.querySelector('.cp-ti-fraction').textContent,values[0].textContent,values[4].textContent,...percentages()];
+  }),['1/2','+100 tok','7','23%','23%']);
+});
+
+for(const deepSleep of [true,false])test('shared usage replays hidden counts on wake with deep sleep '+deepSleep,async t=>{
+  const page=await usagePair(t,undefined,deepSleep);
+  await page.evaluate(()=>{
+    const hide=window.setPrismHidden=value=>{
+      Object.defineProperty(document,'hidden',{configurable:true,value});
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    sample({turnSteps:7,sampledAt:Date.now()});
+    hide(true);
+    usage('one',14000);
+    hide(false);
+  });
+  await page.waitForSelector('#codex-prism-task-island');
+  assert.deepEqual(await page.evaluate(()=>[...percentages(),document.querySelectorAll('.cp-ti-stat-val')[4].textContent]),['14%','14%','7']);
+  await page.evaluate(()=>{
+    setPrismHidden(true);
+    notify('turn/started','two');
+    usage('two',35000);
+    setPrismHidden(false);
+  });
+  await page.waitForSelector('#codex-prism-task-island');
+  assert.deepEqual(await page.evaluate(()=>[...percentages(),document.querySelectorAll('.cp-ti-stat-val')[4].textContent]),['35%','35%','—']);
+});
+
+test('shared usage agrees on missing capacity, zero context and cache',async t=>{
+  const page=await usagePair(t);
+  assert.deepEqual(await page.evaluate(()=>{
+    const send=totalTokens=>notify('thread/tokenUsage/updated','one',{tokenUsage:{
+      last:{totalTokens,inputTokens:totalTokens,cachedInputTokens:totalTokens/2},total:{outputTokens:100}}});
+    send(23000);
+    const first=[...percentages(),document.querySelectorAll('.cp-ti-stat-val')[2].textContent,
+      document.querySelector('.cp-pb-chip[data-role=cache] .cp-pb-val').textContent];
+    send(0);return [first,percentages()];
+  }),[['23%','23%','50.0%','50.0%'],['0%','0%']]);
+});
+
+test('shared usage smooths and expires live speed on both surfaces',async t=>{
+  const page=await usagePair(t);
+  const rates=await page.evaluate(async()=>{
+    sample({latestTps:75,avgTps:80,sampledAt:Date.now()});
+    for(const outputTokens of [120,180]){
+      await new Promise(r=>setTimeout(r,340));
+      notify('thread/tokenUsage/updated','one',{tokenUsage:{
+        last:{totalTokens:10000,outputTokens:10},total:{outputTokens,inputTokens:10000},modelContextWindow:100000}});
+    }
+    return [document.querySelector('.cp-pb-chip[data-role=tps] .cp-pb-val').textContent,
+      document.querySelectorAll('.cp-ti-stat-val')[1].textContent];
+  });
+  assert.ok(Number(rates[0])>0);
+  assert.equal(rates[1],rates[0]+' tok/s');
+  await page.waitForFunction(()=>document.querySelector('.cp-pb-chip[data-role=tps]').hidden &&
+    document.querySelectorAll('.cp-ti-stat-val')[1].textContent==='—',null,{timeout:4500});
 });

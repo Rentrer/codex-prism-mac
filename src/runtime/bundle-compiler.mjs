@@ -7,6 +7,31 @@ import { Script } from 'node:vm';
 import { SPECTRUM, readSpectrumAsset, spectrumPoster } from '../config/spectrum.mjs';
 import { createDefaultConfig, normalizeConfig, PERFORMANCE_PRESETS, SCENES, HABITATS, MAX_LIBRARY } from '../config/schema.mjs';
 
+export const usageParts = ['telemetry/thread-identity.js','telemetry/usage-metrics.js','telemetry/usage-stream.js'];
+export const taskParts = [
+  'task/state.js', 'task/clocks.js', 'task/composer-flow.js', 'task/stream.js', 'task/island-interaction.js',
+  'task/island-view.js', 'task/lifecycle.js', 'task-feedback.js',
+];
+export const vialParts = [
+  'vial/format.js', 'vial/rate-limits.js', 'vial/query-cache-bridge.js', 'vial/context-state.js',
+  'vial/inline-bar.js', 'vial/compact-command.js', 'vial/block-order.js', 'vial/popover.js',
+  'vial/canvas.js', 'vial/metrics.js', 'vial/interaction.js', 'context-vial.js',
+];
+export const homeParts = [
+  'home/aggregate.js',
+  'home/charts.js',
+  'home/heatmap.js',
+  'home/quotas.js',
+  'home/layout.js',
+  'home-studio.js',
+];
+export const conversationParts = [
+  'conversation/surface-resolver.js',
+  'conversation/visual-scheduler.js',
+  'conversation/activity-budget.js',
+  'conversation/observer.js',
+  'conversation.js',
+];
 export const rippleParts = [
   'optics/ripple/spectrum.js',
   'optics/ripple/wave-field.js',
@@ -52,23 +77,15 @@ export const dockParts = [
   'dock/updates.js',
   'dock-views.js',
 ];
-export const homeParts = [
-  'home/aggregate.js',
-  'home/charts.js',
-  'home/heatmap.js',
-  'home/quotas.js',
-  'home/layout.js',
-  'home-studio.js',
-];
 const scripts = [
   'optics/spring.js', ...rippleParts, 'optics/conv-aura.js', 'optics/rim.js', 'optics/caret.js',
   'optics/bond.js', 'optics/winter.js', ...rigParts, 'optics/pet-world.js', 'optics/snow-scene.js', 'optics/vial-core.js',
   'optics/color.js', 'optics/glass.js', 'scenes.js', 'spectrum-loop.js', 'reading-frame.js', 'wallpaper-engine.js', 'smooth-caret.js', 'mascot-companion.js',
-  'battery-guard.js', 'scheduling.js', 'task-signals.js', 'task-feedback.js', 'context-vial.js', ...homeParts, 'composer-controls.js', 'conversation.js', 'native-theme.js', ...dockParts, 'prism-dock.js', 'runtime-entry.js',
+  'battery-guard.js', 'scheduling.js', 'task-signals.js', ...usageParts, ...taskParts, ...vialParts, ...homeParts, 'composer-controls.js', ...conversationParts, 'native-theme.js', ...dockParts, 'prism-dock.js', 'runtime-entry.js',
 ];
 const styles = ['theme-styles.css','composer-controls.css','context-vial.css','home-studio.css','task-feedback.css'];
 const dock = ['optics/dock-tokens.css', 'optics/dock-layout.css', 'dock.css'];
-export const UI_PARTS = Object.freeze([...scripts,...styles,...dock]);
+export const UI_PARTS = Object.freeze([...scripts,...styles,...dock,'vial/popover.css']);
 export const BASE_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json',import.meta.url),'utf8')).version;
 export const UPDATE_ACCESS = crypto.randomBytes(24).toString('hex');
 export const UI_INSTANCE=crypto.createHash('sha256').update(UPDATE_ACCESS).digest('hex').slice(0,16);
@@ -111,6 +128,7 @@ export function compileRuntimeBundle(initialConfig = createDefaultConfig(), { ch
           doc.getElementById('codex-prism-dock-host')) return;
       win.__codexPrismDispose?.();
       const STYLE_CSS = ${JSON.stringify(styles.map(readPart).join('\n'))};
+      const VIAL_POPOVER_CSS = ${JSON.stringify(readPart('vial/popover.css'))};
       const DOCK_CSS = ${JSON.stringify(dock.map(readPart).join('\n'))};
       const catalogs = ${data};
       const initial = __CONFIG__;

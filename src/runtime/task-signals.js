@@ -50,17 +50,7 @@ function readTaskDetails(turn,owner,busy) {
 function taskPage(box, pane) {
   return box?.closest?.('[data-app-shell-active-page="true"]') || pane;
 }
-const taskRow = '[data-app-action-sidebar-thread-selected="true"][data-app-action-sidebar-thread-id]';
 const taskUUID = id => /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id);
-function taskThread(host, id) {
-  if (!id) return '';
-  const prefix = (host || 'local') + ':';
-  return id.startsWith(prefix) ? id : prefix + id;
-}
-function selectedTaskRow(box) {
-  return (box?.closest?.('[data-app-shell-frame]') || doc)?.querySelector?.(taskRow);
-}
-const rowThread = row => taskThread(row?.dataset?.appActionSidebarThreadHostId, row?.dataset?.appActionSidebarThreadId);
 function latestTranscript(page, cached) {
   if (cached && page?.contains?.(cached) && !inactiveSurface(cached)) return cached;
   const turns = page?.querySelectorAll?.('[data-turn-transcript]') || [];

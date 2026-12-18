@@ -74,11 +74,11 @@ test('window polling backs off with no ready targets and regular restart never e
   assert.deepEqual(signals,[[11,'SIGTERM'],[11,'SIGKILL']]);
 });
 test('compact preserves drafts, clipboard and unrelated editors',()=>{
-  const code=files['context-vial.js'].split('function insertCompactCommand() {')[1].split('/*')[0];
+  const code=files['vial/compact-command.js'];
   const editor={tagName:'TEXTAREA',value:'draft',focus(){},dispatchEvent(){},isConnected:true};
   const ctx={composerEl:{isConnected:true,querySelector:()=>editor},compactBtn:null,Event,
     doc:{querySelector:()=>assert.fail('global search')},win:{navigator:{clipboard:{writeText:()=>assert.fail('clipboard')}}}};
-  const run=vm.runInNewContext('(function insertCompactCommand() {'+code+')',ctx);
+  const run=vm.runInNewContext(code+'; createVialCompactCommand',ctx)(ctx,ctx).insertCompactCommand;
   run();
   assert.equal(editor.value,'draft');
   editor.value='';
@@ -141,27 +141,25 @@ test('telemetry reads require a consumer and history requires Home Studio',()=>{
   assert.equal(daemon.wantsHomeStats({enabled:true,contextVial:true}),false);
 });
 test('calm vial schedules one timer and blur cancels both timer and frame',()=>{
-  const source=files['context-vial.js'];
-  const stop=source.slice(source.indexOf('function stopVialFrames'),source.indexOf('function unmountVialCanvas'));
-  const tick=source.slice(source.indexOf('function tickVial'),source.indexOf('function renderTelemetryLine'));
+  const source=files['vial/canvas.js'];
   const timers=new Map(),frames=new Map();
   const ctx={disposed:false,open:true,viewMode:'vial',doc:{hidden:false},windowBlurred:false,
     live:{streaming:false},dragging:false,hoveredSlice:-1,lastPointerAt:0,lastFrameAt:0,
     frameTimer:0,rafId:0,perfActive:()=>false,vial:{step(){},isSettled:()=>false},
     setTimeout:fn=>{timers.set(1,fn);return 1;},clearTimeout:id=>timers.delete(id),
     requestAnimationFrame:fn=>{frames.set(2,fn);return 2;},cancelAnimationFrame:id=>frames.delete(id)};
-  vm.runInNewContext(stop+tick,ctx);
-  ctx.tickVial(100);
-  ctx.wakeVial();
+  const canvas=vm.runInNewContext(source+'; createVialCanvas',ctx)({},ctx,ctx);
+  canvas.tickVial(100);
+  canvas.wakeVial();
   assert.deepEqual([timers.size,frames.size],[1,0]);
   ctx.windowBlurred=true;
-  ctx.wakeVial();
+  canvas.wakeVial();
   assert.deepEqual([timers.size,frames.size],[0,0]);
   ctx.windowBlurred=false;
   ctx.dragging=true;
-  ctx.tickVial(200);
+  canvas.tickVial(200);
   assert.deepEqual([timers.size,frames.size],[0,1]);
-  ctx.stopVialFrames();
+  canvas.stopVialFrames();
   assert.equal(frames.size,0);
 });
 test('semver comparison validates version format and orders releases',()=>{

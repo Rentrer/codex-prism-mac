@@ -1,0 +1,75 @@
+/* Codex Prism · GPL-3.0-only */
+function createConversationObserver(session, scene, activity, {
+  host, historyWindow, tasks, railSel, observed, animate, paused, endScroll, wake, scheduleScan, scheduleTaskScan,
+}) {
+  const liveBlock = '[data-live-response-surface] :is(p,li,pre,h1,h2,h3), [data-response-update-host]';
+  const watchFor = composerSel + ', ' + railSel + ', ' + titlebarSel + ', [data-user-message-bubble], [data-app-shell-main-surface], [data-live-response-surface], ' + taskMarkers;
+  const observer = new MutationObserver(changes => {
+    if (disposed || !config.enabled) return;
+    let count = 0;
+    for (const change of changes) {
+      // Virtualized navigation rows and Prism overlay nodes never contain a conversation surface.
+      if (change.target.closest?.(sidebarSurface + ',#codex-prism-home-studio-seat,#codex-prism-mascot-host,.cp-atmosphere,.cp-glass-light,.cp-task-flow')) continue;
+      // Cached pages reconcile when activated. Their background task traffic
+      // must not run the foreground layout or approval checks.
+      if (change.attributeName !== 'data-app-shell-active-page' &&
+          change.target.closest?.('[data-app-shell-active-page="false"]')) continue;
+      // One reconciliation after a burst of recycled turns. Don't walk each
+      // newly added subtree for markers that cannot be painted mid-scroll.
+      if (activity.scrolled && change.type === 'childList' && session.composer?.isConnected &&
+          change.target.closest?.('[data-app-action-timeline-scroll]') &&
+          !session.composer.contains(change.target) && !change.target.closest('[data-thread-scroll-footer]')) {
+        session.pendingScan = scene.rimDirty = true;
+        if (!session.taskTimer && tasks.affectsTask(change)) scheduleTaskScan();
+        if (config.longChat && !change.target.closest('[data-turn-transcript]')) historyWindow.dirty();
+        continue;
+      }
+      if (change.type === 'attributes') {
+        if (change.attributeName === 'data-composer-layout' || change.attributeName === 'data-composer-rows') {
+          scheduleScan();
+          continue;
+        }
+        if(change.attributeName==='data-app-shell-active-page'){
+          endScroll();
+          historyWindow.dirty();
+          dock?.schedulePosition();
+        }
+        // The last layout pass can predate a task started during auto-scroll.
+        // Follow that task even when a reused button leaves the control set.
+        if (change.attributeName !== 'aria-label' || (tasks.active && change.target.closest('[data-turn-summary-slot],[data-turn-disclosure-button]')) || (session.composer?.contains(change.target) &&
+            (change.target.matches(taskControls) || (tasks.active && change.target.matches('button'))))) scheduleTaskScan();
+        continue;
+      }
+      if (session.home && [...change.removedNodes].some(node=>observed.has(node) && node.matches(railSel))) scheduleScan();
+      if(config.longChat && session.pane && change.removedNodes.length && !change.target.closest?.('[data-turn-transcript],'+composerSel)) {
+        for(const node of change.removedNodes) if(node.nodeType===1 &&
+            (node.hasAttribute('data-turn-transcript') || node.querySelector('[data-turn-transcript]'))) {
+          historyWindow.dirty();scheduleScan();break;
+        }
+      }
+      if(session.streaming && (change.target.closest?.('[data-activity-text-slot]') ||
+        (change.removedNodes.length && [...change.removedNodes].some(n=>n.nodeType===1 && n.matches(taskDetails)))))scheduleTaskScan();
+      if (session.composer && (!session.composer.isConnected || (session.composer.contains(change.target) &&
+          [...change.removedNodes].some(node=>node.nodeType===1 && (node.matches(taskControls) || node.querySelector(taskControls)))))) scheduleTaskScan();
+      for (const el of change.addedNodes) {
+        if (el.nodeType !== 1 || el.matches('canvas,.cp-smooth-caret,.cp-atmosphere,#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-mini-vial,.cp-pulse-bar') || el.closest('#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-pulse-bar')) continue;
+        if (el.matches(watchFor) || el.querySelector(watchFor)) {
+          if (el.matches(titlebarSel) || el.querySelector(titlebarSel)) dock?.schedulePosition();
+          if(config.longChat && (el.hasAttribute('data-turn-transcript') || el.querySelector('[data-turn-transcript]')))historyWindow.dirty();
+          if(el.matches('[data-user-message-bubble]') || el.querySelector('[data-user-message-bubble]')) scene.rimDirty=true;
+          if(activity.scrolled && (session.composer?.contains(el) || tasks.affectsTask(change)))scheduleTaskScan();else scheduleScan();
+        }
+        if (moving() && !config.reduceCodexMotion && !paused() && session.streaming && count < 4 && el.matches(liveBlock) && session.pane?.contains(el) && !el.closest('[data-app-shell-active-page="false"]')) {
+          animate(el,[{opacity:.35,translate:'0 3px'},{opacity:1,translate:'0 0'}],
+            { duration:motion()==='ultra'?300:190, delay:count++ * 22, easing:'cubic-bezier(.22,1,.36,1)' });
+          wake(480);
+        }
+      }
+    }
+  });
+  const observe=()=>observer.observe(host, {childList:true,subtree:true,attributes:true,
+    attributeFilter:['data-app-shell-active-page','data-rail-home-surface','aria-label','data-composer-placement','data-composer-layout','data-composer-rows','data-composer-rail-placement','data-stop-response','data-turn-status',
+      'data-final-response','data-turn-error','data-response-error','data-tool-kind','data-test-status','data-changed-file-count',
+      'data-approval-pending','data-approval-request','data-approval-prompt','data-content-search-turn-key','data-turn-id']});
+  return { observer, observe };
+}

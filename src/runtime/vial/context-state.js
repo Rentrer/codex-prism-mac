@@ -23,28 +23,55 @@ function createVialContext(model, anchor, {
   }
 
   function ownsStream(ref) {
-    if (!ref?.node?.isConnected || ref.node.closest('[data-app-shell-active-page="false"]')) return false;
-    if (ref.key) return ref.node.dataset.contentSearchTurnKey === ref.key;
+    if (!ref?.node?.isConnected || isHiddenSurface(ref.node)) return false;
+    const page = anchor.composerEl?.closest?.('[data-app-shell-active-page],main') || anchor.composerEl?.parentElement;
+    if (ref.page && page && ref.page !== page) return false;
+    const visible = latestVisibleTurn(page);
+    if (visible?.uuid && ref.scope && visible.key !== ref.turnKey && usageStream.belongsToOtherThread?.(visible.key, ref.scope)) {
+      return false;
+    }
+    if (ref.key) {
+      if (page?.contains && !page.contains(ref.node)) return false;
+      return turnKeyOf(ref.node) === ref.key;
+    }
     return ref.node.matches(STREAM_SELECTED_SEL) && ref.node.dataset.appActionSidebarThreadId === ref.thread &&
       ref.node.dataset.appActionSidebarThreadHostId === ref.host;
   }
 
-  function resolveStreamOwner(hostId, id, turnKey) {
+  function resolveStreamOwner(hostId, id, turnKey, restoring = false) {
     if (!anchor.composerEl?.isConnected) return null;
     const page = anchor.composerEl.closest('[data-app-shell-active-page],main') || anchor.composerEl.parentElement;
-    if (!page || page.closest('[data-app-shell-active-page="false"]')) return null;
+    if (!page || page.getAttribute?.('data-app-shell-active-page') === 'false' || isHiddenSurface(page)) return null;
+    const pageId = readPageThreadId(anchor.composerEl);
+    if (pageId && id && pageId !== id) return null;
     const row = selectedThreadRow(anchor.composerEl);
     const thread = row?.dataset?.appActionSidebarThreadId;
     const host = row?.dataset.appActionSidebarThreadHostId;
     const selected = rowIdentity(row);
+    const scope = (hostId || 'local') + ':' + id;
+    const visible = latestVisibleTurn(page);
+    // Prefer a matching visible turn on the active page even when the sidebar lags or is absent.
+    if (visible && visible.key === turnKey) {
+      if (visible.uuid) return { page, node: visible.node, key: turnKey, uuid: true, scope, turnKey };
+      if (selected && (selected.id !== id || ((host || thread.includes(':')) && selected.host !== hostId))) return null;
+      return { page, node: visible.node, key: turnKey, uuid: false, scope, turnKey };
+    }
+    // Never bind or restore a lagging sidebar row when the active page already shows another thread's UUID turn.
+    if (visible?.uuid) {
+      if (usageStream.belongsToOtherThread?.(visible.key, scope)) return null;
+      if (restoring && !usageStream.ownsTurn?.({ scope }, visible.key)) return null;
+    }
     if (selected?.id === id) {
       if ((host || thread.includes(':')) && selected.host !== hostId) return null;
-      return { node: row, thread, host };
+      return { page, node: row, thread, host, scope, turnKey };
     }
-    try {
-      const node = page.querySelector('[data-content-search-turn-key="' + CSS.escape(turnKey) + '"]');
-      if (node && !node.closest('[data-app-shell-active-page="false"]')) return { node, key: turnKey };
-    } catch {}
+    if (turnKey) {
+      try {
+        const esc = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(turnKey) : turnKey;
+        const node = page.querySelector('[data-content-search-turn-key="' + esc + '"],[data-turn-id="' + esc + '"]');
+        if (node && !isHiddenSurface(node)) return { page, node, key: turnKey, uuid: isTurnUUID(turnKey), scope, turnKey };
+      } catch {}
+    }
     return null;
   }
 
@@ -111,13 +138,13 @@ function createVialContext(model, anchor, {
 
     const same = model.streamSample === metrics && streamOwner && ownsStream(streamOwner);
     if (!same) {
-      const ref = resolveStreamOwner(thread.host, id, key);
+      const ref = resolveStreamOwner(thread.host, id, key, restoring);
       if (!ref) return;
       streamIdentity.disconnect();
       streamOwner = ref;
       streamIdentity.observe(ref.node, {
         attributes:true,
-        attributeFilter:['data-app-action-sidebar-thread-id','data-app-action-sidebar-thread-selected','data-app-action-sidebar-thread-host-id','data-content-search-turn-key'],
+        attributeFilter:['data-app-action-sidebar-thread-id','data-app-action-sidebar-thread-selected','data-app-action-sidebar-thread-host-id','data-content-search-turn-key','data-turn-id'],
       });
       model.streamSample = metrics;
     }
@@ -132,14 +159,50 @@ function createVialContext(model, anchor, {
   // Rebind to numeric data only after checking the selected host and turn.
   function restoreStream() {
     if (doc.hidden || !config.contextVial || !anchor.composerEl?.isConnected) return;
+    const page = anchor.composerEl.closest('[data-app-shell-active-page],main') || anchor.composerEl.parentElement;
+    const visible = latestVisibleTurn(page);
+    const rowOwner = rowIdentity(selectedThreadRow(anchor.composerEl));
+    // Detached windows without a sidebar can recover retained metrics from a visible UUID turn.
+    if (!rowOwner && visible?.uuid) {
+      const byTurn = usageStream.findByTurn?.(visible.key);
+      if (byTurn?.thread && byTurn.metrics) {
+        if (model.streamSample === byTurn.metrics && ownsStream(streamOwner)) return;
+        onUsageStream({ method: 'thread/tokenUsage/updated', thread: byTurn.thread, key: visible.key, metrics: byTurn.metrics }, true);
+        return;
+      }
+    }
     // Without a sidebar, resolveStreamOwner still requires a matching
     // transcript in the active page before binding the cached metrics.
-    const thread = rowIdentity(selectedThreadRow(anchor.composerEl)) ||
+    const thread = rowOwner ||
       usageStream.selectedOwner() || taskIdentity(model.lastThreadId);
     if (!thread || (model.lastThreadId && model.lastThreadId !== thread.id)) return;
+    if (visible?.uuid && !usageStream.ownsTurn?.(thread, visible.key)) {
+      if (streamOwner && !ownsStream(streamOwner)) resetStream();
+      return;
+    }
     const metrics = usageStream.current(thread);
     if (!metrics || (model.streamSample === metrics && ownsStream(streamOwner))) return;
     onUsageStream({method:'thread/tokenUsage/updated',thread,key:metrics.turnId,metrics}, true);
+  }
+
+  function checkView() {
+    if (streamOwner && !ownsStream(streamOwner)) {
+      resetStream();
+      refreshUsage();
+    }
+  }
+
+  function onTurnChange() {
+    if (doc.hidden || !config.enabled || !config.contextVial || !anchor.composerEl?.isConnected || anchor.isHome) return;
+    const prev = model.streamSample;
+    if (streamOwner && !ownsStream(streamOwner)) resetStream();
+    const tid = extractCurrentThreadId();
+    if (tid && tid !== model.lastThreadId) {
+      changeThread(tid);
+      requestFreshTelemetry(false);
+    }
+    restoreStream();
+    if (model.streamSample !== prev) refreshUsage();
   }
 
   function findModelSpec(candidateName) {
@@ -402,5 +465,5 @@ function createVialContext(model, anchor, {
     recentSessions.clear();
     resetStream();
   }
-  return { extractCurrentThreadId, changeThread, requestFreshTelemetry, computeResolvedState, setTelemetry, clearContext, restoreStream };
+  return { extractCurrentThreadId, changeThread, requestFreshTelemetry, computeResolvedState, setTelemetry, clearContext, restoreStream, checkView, onTurnChange };
 }

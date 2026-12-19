@@ -139,6 +139,18 @@ html[data-codex-prism-enabled="1"] [data-cp-context] {
   & svg circle { stroke:currentColor!important; }
   & svg circle[stroke-dasharray] { opacity:1; transition:stroke-dashoffset var(--cp-fly) ease; }
 }
+/* Hide the native context ring independently while preserving it in DOM for live aria-label and tooltip parsing. */
+html[data-codex-prism-enabled="1"] [data-cp-context][data-cp-context-source="prism"] {
+  position:absolute!important;
+  width:1px!important;
+  height:1px!important;
+  opacity:0!important;
+  overflow:hidden!important;
+  visibility:hidden!important;
+  margin:0!important;
+  padding:0!important;
+  &, & * { pointer-events:none!important; }
+}
 html[data-codex-prism-enabled="1"] [role="tooltip"][data-cp-context-panel] {
   background:var(--cp-float)!important; color:var(--cp-ink)!important;
   box-shadow:var(--cp-float-shadow)!important; border-radius:14px!important;

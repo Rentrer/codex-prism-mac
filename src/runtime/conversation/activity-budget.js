@@ -1,6 +1,6 @@
 /* Codex Prism · GPL-3.0-only */
 function createConversationBudget(session, scene, activity, {
-  feedback, controls, readingClock, glass, scheduleScan, visuals,
+  feedback, controls, readingClock, glass, scheduleScan, visuals, onTurnChange,
 }) {
   const { cancelDraw, syncRim, stopDrift, syncDrift, wake } = visuals;
   let holdUntil = 0, idleTimer = 0, inChat = false, composing = false, typeTimer = 0;
@@ -46,6 +46,7 @@ function createConversationBudget(session, scene, activity, {
       inChat=false;
       session.composer?.removeAttribute('data-cp-scrolling');
       scene.rim?.invalidateGeometry();
+      onTurnChange?.();
     }
     controls.scrollHold(false);
     mascot.scrollHold(false);

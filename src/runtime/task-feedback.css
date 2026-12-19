@@ -302,7 +302,8 @@ html[data-codex-prism-perf-mode="performance"] #codex-prism-task-island {
   border-color:color-mix(in srgb,var(--signal) 48%,var(--cp-line));
 }
 
-html:has([role="dialog"][aria-modal="true"]:not([hidden])) #codex-prism-task-island { visibility:hidden; }
+/* Scoped to direct-child modal portals on body so DOM/IME edits inside #root never invalidate root :has(). */
+body:has(> [role="dialog"][aria-modal="true"]:not([hidden]), > [data-radix-portal] [role="dialog"][aria-modal="true"]:not([hidden])) #codex-prism-task-island { visibility:hidden; }
 
 @media (prefers-reduced-motion:reduce) {
   #codex-prism-task-island,

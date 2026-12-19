@@ -294,6 +294,33 @@ function createUsageStream(getComposer = () => null) {
     prepareSession,
     acceptsSession(session) { return prepareSession(session).accepted; },
     current(thread) { return threads.get(thread?.scope)?.metrics; },
+    ownsTurn(thread, turnKey) {
+      if (!thread || !turnKey) return false;
+      const state = threads.get(thread.scope);
+      return Boolean(state && (state.turn === turnKey || state.retired.some(t => t.key === turnKey)));
+    },
+    belongsToOtherThread(turnKey, scope) {
+      if (!isTurnUUID(turnKey)) return false;
+      for (const [k, state] of threads.entries()) {
+        if (k === scope) continue;
+        if (state.turn === turnKey || state.retired.some(t => t.key === turnKey)) return true;
+      }
+      return false;
+    },
+    findByTurn(turnKey) {
+      if (!isTurnUUID(turnKey)) return null;
+      let match = null;
+      for (const state of threads.values()) {
+        if (!state?.metrics) continue;
+        if (state.turn !== turnKey && !state.retired.some(t => t.key === turnKey)) continue;
+        if (match) return null; // Ambiguous across hosts.
+        match = state.metrics;
+      }
+      if (!match) return null;
+      const sep = match.scope.indexOf(':');
+      const host = sep > 0 ? match.scope.slice(0, sep) : 'local';
+      return { thread: taskIdentity(match.threadId, host), metrics: match };
+    },
     selectedOwner,
     subscribeAccount(fn) { accountConsumers.push(fn); },
     onRateChange(fn) { rateConsumers.push(fn); },

@@ -153,20 +153,6 @@ html[data-codex-prism-enabled="1"][data-codex-prism-tint="1"][data-codex-prism-v
     linear-gradient(90deg, var(--codex-prism-tone-2, var(--cp-tint)), var(--codex-prism-tone-1, var(--cp-tint)), var(--codex-prism-tone-0, var(--cp-tint)));
 }
 
-/* When inline pulse bar is active inside the composer, hide the duplicate bare
-   native context ring visually while preserving it in DOM for live aria-label
-   and Radix tooltip parsing. */
-html[data-codex-prism-enabled="1"][data-codex-prism-vial="1"] [data-cp-vial-bar-host="1"] [data-cp-context] {
-  position: absolute !important;
-  width: 1px !important;
-  height: 1px !important;
-  opacity: 0 !important;
-  overflow: hidden !important;
-  pointer-events: none !important;
-  margin: 0 !important;
-  padding: 0 !important;
-}
-
 /* Fallback miniature vial styling when composer has no footer bar mount point */
 html[data-codex-prism-enabled="1"][data-codex-prism-vial="1"] [data-cp-context][data-cp-vial-trigger="1"] {
   cursor: pointer !important;

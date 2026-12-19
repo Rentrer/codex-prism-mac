@@ -37,6 +37,7 @@ function createVialInlineBar(ui, panel, anchor, {
   function isNonThreadComposer(box) {
     if (!box) return true;
     if (anchor.isHome || box.closest?.('[data-composer-placement="home"]')) return true;
+    if (box.closest?.('[data-dot-composer]') && !readThreadId(box) && !box.querySelector?.('[data-cp-context],[data-context-usage]')) return true;
     if (box.closest?.('[data-composer-placement="thread"],[data-thread-scroll-footer]')) return false;
     if (box.getAttribute?.('data-composer-layout') === 'single-line') return true;
     if (box.closest?.('.messaging-root,.conversation-footer,.reply-chain-host,main.thread-pane')) return true;

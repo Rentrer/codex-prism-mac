@@ -2,7 +2,7 @@
 function createSurfaceResolver() {
   function isHomeComposer(box) {
     if (!box) return false;
-    if (box.closest('[data-composer-placement="thread"],[data-thread-find-composer],[data-thread-scroll-footer],.messaging-root,.conversation-footer,.reply-chain-host,main.thread-pane')) {
+    if (box.closest('[data-composer-placement="thread"],[data-thread-find-composer],[data-thread-scroll-footer],[data-dot-composer],.messaging-root,.conversation-footer,.reply-chain-host,main.thread-pane')) {
       return false;
     }
     const placement = box.closest('[data-composer-placement]')?.getAttribute('data-composer-placement');

@@ -950,3 +950,146 @@ test('context-vial mounts inside trailing flex container when thread composer us
   assert.match(hsSrc, /text\('5h 冷却中', '5h Cooldown'\)/);
   vial.destroy();
 });
+
+test('P0: hideNativeRing is independent, task-feedback avoids root html:has, Dot is never Home, and UUID turns isolate detached/lagging chats', () => {
+  // 1. Config schema for independent hideNativeRing
+  assert.equal(normalizeConfig({}).hideNativeRing, true);
+  assert.equal(normalizeConfig({ hideNativeRing: false }).hideNativeRing, false);
+  assert.equal(normalizeConfig({ hideNativeRing: 'false' }).hideNativeRing, true);
+
+  // 2. task-feedback.css must not use unscoped root html:has(...)
+  const taskCss = fs.readFileSync(new URL('../../src/runtime/task-feedback.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(taskCss, /html:has\(/);
+  assert.match(taskCss, /body:has\(\s*>\s*\[role="dialog"\]\[aria-modal="true"\]:not\(\[hidden\]\)/);
+
+  // 3. Surface resolver excludes [data-dot-composer] from Home
+  const resolverSrc = fs.readFileSync(new URL('../../src/runtime/conversation/surface-resolver.js', import.meta.url), 'utf8');
+  const rCtx = vm.createContext({ config: { enabled: true }, composerSel: '[data-composer-surface-variant]', inactiveSurface: () => false, doc: {}, innerHeight: 900 });
+  const { isHomeComposer } = vm.runInContext(resolverSrc + '\ncreateSurfaceResolver()', rCtx);
+  const dotComposer = {
+    closest: (sel) => (sel.includes('[data-dot-composer]') || sel.includes('home-composer-layout')) ? {} : null,
+  };
+  assert.equal(isHomeComposer(dotComposer), false, 'Dot composer must never be treated as Home');
+
+  // 4. Detached window UUID recovery & lagging sidebar anti-cross-talk
+  const vialSrc = runtimeParts(vialParts);
+  const listeners = new Map();
+  const makeEl = (tag = 'div', attrsInit = {}) => {
+    const attrs = new Map(Object.entries(attrsInit));
+    const el = {
+      tagName: tag.toUpperCase(), className: '', textContent: '', title: '', hidden: false, isConnected: true,
+      clientWidth: 700, dataset: {}, children: [], parentElement: null,
+      style: { setProperty() {}, removeProperty() {}, getPropertyValue() { return ''; } },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      append(...nodes) { for (const n of nodes) { if (n && typeof n === 'object') { n.parentElement = el; n.isConnected = true; el.children.push(n); } } },
+      insertBefore(n, ref) { n.parentElement = el; n.isConnected = true; const i = el.children.indexOf(ref); if (i >= 0) el.children.splice(i, 0, n); else el.children.push(n); },
+      remove() { el.isConnected = false; if (el.parentElement) { const i = el.parentElement.children.indexOf(el); if (i >= 0) el.parentElement.children.splice(i, 1); } },
+      addEventListener() {}, removeEventListener() {},
+      getBoundingClientRect() { return { left: 0, top: 0, right: 700, bottom: 40, width: 700, height: 40 }; },
+      matches() { return false; },
+      closest() { return null; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+    };
+    return el;
+  };
+
+  const threadA = '11111111-1111-1111-1111-111111111111';
+  const threadB = '22222222-2222-2222-2222-222222222222';
+  const turnA = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const turnB = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+
+  let currentRow = null;
+  let visibleTurns = [];
+  const page = makeEl('main');
+  page.contains = (n) => visibleTurns.includes(n);
+  page.querySelectorAll = (sel) => sel.includes('data-turn-id') ? visibleTurns : [];
+  page.querySelector = (sel) => visibleTurns.find((n) => {
+    const k = n.getAttribute('data-turn-id') || n.getAttribute('data-content-search-turn-key') || '';
+    return k && sel.includes(k);
+  }) || null;
+
+  const trailing = makeEl('div');
+  const rowWrap = makeEl('div');
+  rowWrap.append(trailing);
+  const composer = makeEl('div');
+  composer.closest = (sel) => sel.includes('active-page') ? page : null;
+  composer.querySelector = (sel) => sel === '[data-composer-trailing-controls]' ? trailing : null;
+
+  const win = {
+    location: { origin: 'app://-', pathname: '/', search: '', hash: '' },
+    innerWidth: 1280, innerHeight: 800,
+    addEventListener(type, fn) { (listeners.get(type) || listeners.set(type, []).get(type)).push(fn); },
+    removeEventListener() {},
+  };
+  const doc = {
+    hidden: false,
+    documentElement: makeEl('html'),
+    createElement: (tag) => makeEl(tag),
+    querySelector: (sel) => sel.includes('data-app-action-sidebar-thread-selected') ? currentRow : null,
+  };
+  const ctx = vm.createContext({
+    win, doc, de: doc.documentElement, location: win.location, URLSearchParams,
+    config: { enabled: true, contextVial: true, hideNativeRing: true, contextWarning: 80, accent: 'follow', darkPalette: 'obsidian', lightPreset: 'crystal' },
+    disposed: false, editorSel: '.ProseMirror',
+    listen: (t, ev, fn) => { if (t === win) (listeners.get(ev) || listeners.set(ev, []).get(ev)).push(fn); },
+    setAttr: (el, k, v) => { if (v == null) el.removeAttribute(k); else el.setAttribute(k, v); },
+    text: (_zh, en) => en,
+    mode: () => 'dark', palette: () => 'obsidian', motion: () => 'smooth',
+    sendHost: () => true, vialCore: {}, performance: { now: () => 5000 }, CSS: { escape: (s) => s },
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    setTimeout, clearTimeout,
+  });
+  vm.runInContext(vialSrc, ctx);
+  const vial = vm.runInContext('mountContextVial()', ctx);
+  const emit = (data) => { for (const fn of listeners.get('message') || []) fn({ source: win, origin: 'app://-', data }); };
+
+  // Seed threadA & threadB live usage in memory
+  const rowA = makeEl('div');
+  rowA.dataset.appActionSidebarThreadId = threadA;
+  rowA.matches = (sel) => sel.includes('data-app-action-sidebar-thread-selected');
+  currentRow = rowA;
+  const turnNodeA = makeEl('article', { 'data-turn-id': turnA });
+  visibleTurns = [turnNodeA];
+  vial.update({ box: composer, home: false, streaming: false });
+  const ctxChip = rowWrap.children[0].children[3];
+
+  emit({ type: 'mcp-notification', method: 'turn/started', params: { threadId: threadA, turnId: turnA } });
+  emit({ type: 'mcp-notification', method: 'thread/tokenUsage/updated', params: {
+    threadId: threadA, turnId: turnA,
+    tokenUsage: { last: { inputTokens: 40000, cachedInputTokens: 20000, outputTokens: 200, totalTokens: 40200 }, modelContextWindow: 100000 },
+  } });
+  assert.equal(ctxChip.children[2].textContent, '40%');
+
+  // Record threadB in stream (background)
+  emit({ type: 'mcp-notification', method: 'turn/started', params: { threadId: threadB, turnId: turnB } });
+  emit({ type: 'mcp-notification', method: 'thread/tokenUsage/updated', params: {
+    threadId: threadB, turnId: turnB,
+    tokenUsage: { last: { inputTokens: 72000, cachedInputTokens: 30000, outputTokens: 300, totalTokens: 72300 }, modelContextWindow: 100000 },
+  } });
+  // Still on threadA -> must stay 40%
+  assert.equal(ctxChip.children[2].textContent, '40%');
+
+  // Switch active page to turnB while sidebar STILL lags on rowA -> must drop stale threadA reading, never show 40% for B
+  const turnNodeB = makeEl('article', { 'data-turn-id': turnB });
+  visibleTurns = [turnNodeB];
+  vial.onTurnChange();
+  assert.equal(ctxChip.hidden, true, 'contradictory visible UUID turn must reject lagging sidebar reading');
+
+  // Detached window (no sidebar row at all): visible UUID turnB recovers 72% directly
+  currentRow = null;
+  vial.onTurnChange();
+  assert.equal(ctxChip.hidden, false);
+  assert.equal(ctxChip.children[2].textContent, '72%', 'detached window must recover retained metrics from visible UUID turn');
+
+  // Ambiguous short turn key in detached window must NOT recover another chat's retained metrics
+  visibleTurns = [makeEl('article', { 'data-turn-id': 'short-1' })];
+  vial.onTurnChange();
+  assert.equal(ctxChip.hidden, true, 'short non-UUID turn key must not borrow retained history');
+
+  vial.destroy();
+});

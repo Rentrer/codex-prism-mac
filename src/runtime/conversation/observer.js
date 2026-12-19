@@ -1,13 +1,20 @@
 /* Codex Prism · GPL-3.0-only */
 function createConversationObserver(session, scene, activity, {
   host, historyWindow, tasks, railSel, observed, animate, paused, endScroll, wake, scheduleScan, scheduleTaskScan,
+  onTurnChange, checkView,
 }) {
   const liveBlock = '[data-live-response-surface] :is(p,li,pre,h1,h2,h3), [data-response-update-host]';
-  const watchFor = composerSel + ', ' + railSel + ', ' + titlebarSel + ', [data-user-message-bubble], [data-app-shell-main-surface], [data-live-response-surface], ' + taskMarkers;
+  const watchFor = composerSel + ', ' + railSel + ', ' + titlebarSel + ', [data-user-message-bubble], [data-app-shell-main-surface], [data-live-response-surface], ' + taskMarkers + ', ' + TURN_KEY_SEL;
   const observer = new MutationObserver(changes => {
     if (disposed || !config.enabled) return;
     let count = 0;
     for (const change of changes) {
+      if (change.attributeName === 'data-app-action-sidebar-thread-selected') {
+        onTurnChange?.();
+        continue;
+      }
+      // A recycled sidebar list can detach the selected row without mutating its attributes.
+      if (change.removedNodes.length) checkView?.();
       // Virtualized navigation rows and Prism overlay nodes never contain a conversation surface.
       if (change.target.closest?.(sidebarSurface + ',#codex-prism-home-studio-seat,#codex-prism-mascot-host,.cp-atmosphere,.cp-glass-light,.cp-task-flow')) continue;
       // Cached pages reconcile when activated. Their background task traffic
@@ -25,6 +32,9 @@ function createConversationObserver(session, scene, activity, {
         continue;
       }
       if (change.type === 'attributes') {
+        if (['data-content-search-turn-key', 'data-turn-id', 'data-app-shell-active-page'].includes(change.attributeName)) {
+          onTurnChange?.();
+        }
         if (change.attributeName === 'data-composer-layout' || change.attributeName === 'data-composer-rows') {
           scheduleScan();
           continue;
@@ -54,6 +64,7 @@ function createConversationObserver(session, scene, activity, {
       for (const el of change.addedNodes) {
         if (el.nodeType !== 1 || el.matches('canvas,.cp-smooth-caret,.cp-atmosphere,#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-mini-vial,.cp-pulse-bar') || el.closest('#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-pulse-bar')) continue;
         if (el.matches(watchFor) || el.querySelector(watchFor)) {
+          if (el.matches(TURN_KEY_SEL) || (!session.composer?.contains(el) && el.querySelector(TURN_KEY_SEL))) onTurnChange?.();
           if (el.matches(titlebarSel) || el.querySelector(titlebarSel)) dock?.schedulePosition();
           if(config.longChat && (el.hasAttribute('data-turn-transcript') || el.querySelector('[data-turn-transcript]')))historyWindow.dirty();
           if(el.matches('[data-user-message-bubble]') || el.querySelector('[data-user-message-bubble]')) scene.rimDirty=true;
@@ -68,7 +79,7 @@ function createConversationObserver(session, scene, activity, {
     }
   });
   const observe=()=>observer.observe(host, {childList:true,subtree:true,attributes:true,
-    attributeFilter:['data-app-shell-active-page','data-rail-home-surface','aria-label','data-composer-placement','data-composer-layout','data-composer-rows','data-composer-rail-placement','data-stop-response','data-turn-status',
+    attributeFilter:['data-app-action-sidebar-thread-selected','data-app-shell-active-page','data-rail-home-surface','aria-label','data-composer-placement','data-composer-layout','data-composer-rows','data-composer-rail-placement','data-stop-response','data-turn-status',
       'data-final-response','data-turn-error','data-response-error','data-tool-kind','data-test-status','data-changed-file-count',
       'data-approval-pending','data-approval-request','data-approval-prompt','data-content-search-turn-key','data-turn-id']});
   return { observer, observe };

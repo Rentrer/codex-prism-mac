@@ -8,6 +8,7 @@
   "liquidGlass": true,
   "glassStrength": 58,
   "contextVial": true,
+  "hideNativeRing": true,
   "contextWarning": 80,
   "effortGlow": false,
   "performanceRestore": null,

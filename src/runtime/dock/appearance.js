@@ -195,6 +195,7 @@ function appearanceView(ui) {
   const autoLabel=text('壁纸智能取色','Wallpaper colors');
   const glassLabel=text('液态玻璃','Liquid glass');
   const vialLabel=text('上下文玻璃瓶','Context vial');
+  const hideRingLabel=text('隐藏原生上下文圆环','Hide native context ring');
   const studioLabel=text('首页布局','Home layout');
   const autoOn=config.autoTint && config.accent==='follow';
   const tintStrip=el('div','tint-strip',...Array.from({length:4},()=>el('i')));
@@ -231,6 +232,8 @@ function appearanceView(ui) {
       config.liquidGlass && slider(text('折射强度','Refraction'),'glassStrength',100),
       line(vialLabel,toggle(vialLabel,config.contextVial,on=>patchConfig({contextVial:on}),
         text('在输入框下方显示液态上下文试管、缓存命中率与实时配额。','Show the liquid context vial, cache hit rate and live quotas beside the input box.'))),
+      line(hideRingLabel,toggle(hideRingLabel,config.hideNativeRing,on=>patchConfig({hideNativeRing:on}),
+        text('独立隐藏 Codex 自带的上下文圆环，与上下文玻璃瓶开关互不影响。','Hide the native Codex context ring independently of the context vial toggle.'))),
       config.contextVial && heading(text('上下文预警','Context warning')),
       config.contextVial && segments(text('上下文预警','Context warning'),[[0,text('关闭','Off')],...[75,80,85,90].map(n=>[n,n+'%'])],
         config.contextWarning,v=>patchConfig({contextWarning:v}),'wide'),

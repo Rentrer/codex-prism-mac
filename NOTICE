@@ -14,6 +14,13 @@ a derivative port of Obsidian Prism (`https://github.com/RMvdesi/obsidian-prism`
 It is NOT affiliated with, sponsored by, or endorsed by OpenAI LLC, XiGuaOhh, or
 RMvdesi.
 
+Notice of Modification (2026-12-19):
+  - Integrated upstream XiGuaOhh/codex-prism v0.3.7 conversation usage isolation
+    and independent native context ring toggle (crediting PR #10 by LHN-xiao-hai-tun).
+  - Fixed root `:has()` invalidation in task-feedback CSS and Dot composer
+    detection, drawing on huan646943/obsidian-prism-for-codex, GPL-3.0-only,
+    https://github.com/huan646943/obsidian-prism-for-codex/tree/codex-v0.2.28
+
 Notice of Modification (2026-12-18):
   - Context recovery, project configuration display, home layouts and conversation
     titlebar clipping draw on huan646943/obsidian-prism-for-codex, GPL-3.0-only,

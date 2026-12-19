@@ -42,7 +42,7 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits, usageStream = cr
   const { ingestLiveRateLimits, pickFresherRateLimits } = createVialLimits(model, onLiveRateLimits, refresh);
   const { ensureQueryCacheBridge, syncFromQueryCache, clearQueryCacheTimer, destroyBridge } =
     createVialQueryBridge(anchor, ingestLiveRateLimits);
-  const { extractCurrentThreadId, changeThread, requestFreshTelemetry, computeResolvedState, setTelemetry, clearContext, restoreStream } =
+  const { extractCurrentThreadId, changeThread, requestFreshTelemetry, computeResolvedState, setTelemetry, clearContext, restoreStream, checkView, onTurnChange } =
     createVialContext(model, anchor, {
       usageStream, refresh, refreshUsage, ingestLiveRateLimits, pickFresherRateLimits, format,
     });
@@ -206,5 +206,5 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits, usageStream = cr
 
   ensureQueryCacheBridge(true);
 
-  return { update, setTelemetry, applyTheme, destroy, currentThread: extractCurrentThreadId };
+  return { update, setTelemetry, applyTheme, destroy, currentThread: extractCurrentThreadId, checkView, onTurnChange };
 }

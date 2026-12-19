@@ -61,7 +61,9 @@ function mountConversation() {
   });
   const { releaseRim, syncRim, stopDrift, syncDrift, releaseSky, syncHomeLayout, syncSky, wake, onPointer, cancelDraw } = visuals;
   const { paused, focusBudget, hold, endScroll, resume, beginScroll, endTyping, releaseBudget } =
-    createConversationBudget(session, scene, activity, { feedback, controls, readingClock, glass, scheduleScan, visuals });
+    createConversationBudget(session, scene, activity, {
+      feedback, controls, readingClock, glass, scheduleScan, visuals, onTurnChange: vial.onTurnChange,
+    });
 
   function scan() {
     rescanId = 0;
@@ -139,6 +141,7 @@ function mountConversation() {
   }
   const { observer, observe } = createConversationObserver(session, scene, activity, {
     host, historyWindow, tasks, railSel, observed, animate, paused, endScroll, wake, scheduleScan, scheduleTaskScan,
+    onTurnChange: vial.onTurnChange, checkView: vial.checkView,
   });
   observe();
   listen(doc,'pointermove',onPointer,{passive:true});

@@ -3508,3 +3508,34 @@ test('usage sequence pauses a late start after the plan during approval',async t
       document.querySelector('.cp-pb-chip[data-role=tps]').hidden];
   }),[['0/1','+50 tok','30%','30%'],'—',true]);
 });
+
+test('hideNativeRing hides and restores the native context ring independently of contextVial',async t=>{
+  const page=await fixture(t,{language:'zh-CN',contextVial:true,hideNativeRing:true});
+  page.setDefaultTimeout(3000);
+  await page.evaluate(()=>{
+    const box=document.querySelector('[data-composer-surface-variant]');
+    box.dataset.composerPlacement='thread';
+    box.insertAdjacentHTML('beforeend','<div><span data-context-usage aria-label="Context usage 42%">42%</span><div data-composer-trailing-controls></div></div>');
+  });
+  await page.waitForSelector('[data-cp-context][data-cp-context-source="prism"]',{state:'attached'});
+  assert.equal(await page.locator('[data-cp-context]').evaluate(el=>getComputedStyle(el).visibility),'hidden');
+  assert.equal(await page.locator('[data-cp-context]').evaluate(el=>getComputedStyle(el).pointerEvents),'none');
+  await page.evaluate(cfg=>window.__codexPrismApplyHostState(cfg,false),normalizeConfig({language:'zh-CN',contextVial:true,hideNativeRing:false}));
+  await page.waitForFunction(()=>!document.querySelector('[data-cp-context]')?.hasAttribute('data-cp-context-source'));
+  assert.equal(await page.locator('[data-cp-context]').evaluate(el=>getComputedStyle(el).visibility),'visible');
+  await page.evaluate(cfg=>window.__codexPrismApplyHostState(cfg,false),normalizeConfig({language:'zh-CN',contextVial:false,hideNativeRing:true}));
+  await page.waitForSelector('[data-cp-context][data-cp-context-source="prism"]',{state:'attached'});
+  assert.equal(await page.locator('.cp-pulse-bar').count(),0);
+  assert.equal(await page.locator('[data-cp-context]').evaluate(el=>getComputedStyle(el).visibility),'hidden');
+});
+
+test('Dot composer with data-dot-composer never mounts Home Studio',async t=>{
+  const page=await homeAndDot(t);
+  await page.waitForSelector('#codex-prism-home-studio-seat',{state:'attached',timeout:3000});
+  await page.evaluate(()=>{
+    const active=document.querySelector('[data-composer-placement="home"] .ProseMirror');
+    active.closest('[data-composer-surface-variant]').setAttribute('data-dot-composer','1');
+    window.dispatchEvent(new Event('resize'));
+  });
+  await page.waitForFunction(()=>!document.querySelector('#codex-prism-home-studio-seat'),null,{timeout:3000});
+});

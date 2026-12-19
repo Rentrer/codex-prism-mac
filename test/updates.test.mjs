@@ -203,7 +203,12 @@ test('macOS launcher app installs atomically with ad-hoc codesign and refuses un
   const first=createLauncherAppBundle({appPath,nodeExe:'/usr/local/bin/node',cliPath:'/tmp/codex-prism.mjs',codexBundlePath:''});
   assert.equal(first.appPath,appPath);
   assert.equal(fs.existsSync(path.join(appPath,'Contents','MacOS','CodexPrismLauncher')),true);
-  assert.match(fs.readFileSync(path.join(appPath,'Contents','Info.plist'),'utf8'),new RegExp(LAUNCHER_BUNDLE_ID));
+  const plist=fs.readFileSync(path.join(appPath,'Contents','Info.plist'),'utf8');
+  assert.match(plist,new RegExp(LAUNCHER_BUNDLE_ID));
+  const {version}=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8'));
+  for (const key of ['CFBundleVersion','CFBundleShortVersionString']) {
+    assert.ok(plist.includes(`<key>${key}</key>\n  <string>${version}</string>`),key);
+  }
   const second=createLauncherAppBundle({appPath,nodeExe:'/usr/local/bin/node',cliPath:'/tmp/codex-prism.mjs',codexBundlePath:''});
   assert.equal(second.appPath,appPath);
   assert.deepEqual(fs.readdirSync(path.join(dir,'Applications')).filter(n=>n.startsWith('.codex-prism-stage-')),[]);

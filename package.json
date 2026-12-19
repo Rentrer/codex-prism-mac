@@ -1,6 +1,6 @@
 {
   "name": "codex-prism-mac",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "macOS port of Codex Prism — Optical UI, Prism Dock, static/video wallpaper studio & pixel companions for OpenAI Codex Desktop (GPL-3.0 unofficial port based on XiGuaOhh/codex-prism & RMvdesi/obsidian-prism).",
   "type": "module",
   "license": "GPL-3.0-only",

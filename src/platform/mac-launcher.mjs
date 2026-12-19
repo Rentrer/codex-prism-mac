@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appendLog, atomicWriteFileSync, ensureDataDirs, getPaths } from '../config/store.mjs';
 import { readExistingDaemonPid } from '../daemon/daemon.mjs';
+import { BASE_VERSION } from '../runtime/bundle-compiler.mjs';
 import { CODEX_BUNDLE_ID, launchCodexWithCdp, probeCodexPackageSync } from './codex-env.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -239,9 +240,9 @@ export function createLauncherAppBundle({ appPath, nodeExe, cliPath, codexBundle
   <key>CFBundleIdentifier</key>
   <string>${LAUNCHER_BUNDLE_ID}</string>
   <key>CFBundleVersion</key>
-  <string>0.2.3</string>
+  <string>${BASE_VERSION}</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.2.3</string>
+  <string>${BASE_VERSION}</string>
   <key>CFBundleExecutable</key>
   <string>CodexPrismLauncher</string>
   <key>CFBundlePackageType</key>

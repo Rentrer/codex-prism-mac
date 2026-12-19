@@ -1,4 +1,45 @@
-# Prism 界面包发布指南
+# Codex Prism (macOS) 升级指南 · Upgrading
+
+## v0.3.0
+
+[完整安装包 · Full ZIP](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/Codex-Prism-macOS-v0.3.0.zip) · [SHA256SUMS.txt](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/SHA256SUMS.txt) · [更新日志 · Changelog](./CHANGELOG.md)
+
+### 从旧版或 ZIP 升级
+
+v0.3.0 同时更新界面、后台和配置格式，旧版「界面热更新」不能安装本版。无需卸载，保留 `~/.codex-prism/` 中的配置和壁纸。请使用 macOS 版 Codex Desktop 和 Node.js 22 或以上版本。
+
+1. 下载上面的 ZIP 和校验文件，放在同一目录。在这个目录中运行下方命令，确认显示 `OK` 后解压。
+2. 将解压后的文件夹放在长期保留的位置，打开新版 `Codex-Prism-Manager.command`，选 **[1]**。也可在新版目录中运行 `npm run manage`。
+3. 如提示需要重启 Codex，先保存正在进行的工作。启动后按 **⌥ ⇧ P** 打开 Prism Dock。如有异常，在管理工具中选择 **[3]** 检查。
+
+```bash
+shasum -a 256 -c SHA256SUMS.txt
+```
+
+### Git 安装
+
+如已克隆本项目，先确认工作区干净、`origin` 指向 `Rentrer/codex-prism-mac` 且当前在 `main`。以下命令只获取这个版本并尝试快进。若本地已有同名上游标签或分支已分叉，请保留本地改动，改用独立目录安装完整包。
+
+```bash
+git fetch origin tag v0.3.0 && git merge --ff-only refs/tags/v0.3.0 && npm run manage
+```
+
+在管理工具中选择 **[1]** 更新启动器和后台。以后可在「系统 → 软件更新」检查正式版。Git 安装要求工作区干净，Homebrew 安装依赖相应配方已更新，ZIP 安装则下载新版完整包。
+
+### English
+
+The v0.3.0 release updates the UI, daemon and configuration together. Users of v0.2.x need the full release. Keep your settings and wallpapers in `~/.codex-prism/`. No uninstall or `npm install` is required.
+
+- **ZIP** — Download the ZIP and checksums into one folder. Run the checksum command above, check for `OK`, then extract to a permanent location. Open `Codex-Prism-Manager.command` or run `npm run manage` with Node.js 22+. Select **[1]**. Save your work before restarting Codex if prompted.
+- **Git** — In a clean `main` checkout with this macOS repository as `origin`, run the Git command above and choose **[1]**. If a tag conflicts or a fast-forward fails, keep your checkout intact and install the ZIP in a separate folder.
+- **After installation** — Press **⌥ ⇧ P** to open Prism Dock. Choose **[3]** in the manager for diagnostics. Future checks are available under **System → Software updates**.
+
+---
+
+<details>
+<summary>历史资料 · 上游 Windows 界面包发布流程（不适用于 macOS v0.3.0）</summary>
+
+## Prism 界面包发布指南
 
 ## 适用范围
 
@@ -20,3 +61,5 @@ v0.2.1 的完整包增加了可选配置字段。签名界面在 v0.2.0 上通�
 在旧版测试环境中手动检查、取消、确认、重启 Prism 和离线回退。验证主窗口、独立对话窗口、中文输入、壁纸和面板。旧安装仅接受严格递增的正式版本号、相同协议、完全匹配的文件清单和有效发布签名。传输限制为 3 MiB。缓存原子写入，保留上一代。若已发布版本出现问题，请暂停分发有问题的附件并发布更高版本的修复包，提醒用户使用面板回退或 `npm run update:reset`。
 
 检查使用 [GitHub 最新正式版接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，确认后通过 [GitHub 发布附件接口](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) 获取签名文件。签名覆盖 UTF-8 编码的原始 payload 字符串，使用 SHA-256 与 ECDSA P-256，编码为 IEEE P1363。
+
+</details>

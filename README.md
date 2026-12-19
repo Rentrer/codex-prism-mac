@@ -10,6 +10,8 @@
 [![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D%2022.0.0-16a34a?style=flat-square)](https://nodejs.org/)
 [![Platform: macOS](https://img.shields.io/badge/Platform-macOS-1e293b?style=flat-square)](#)
 
+[Download v0.3.0 for macOS](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/Codex-Prism-macOS-v0.3.0.zip) · [Changelog](./CHANGELOG.md) · [Upgrade guide](./UPDATES.md)
+
 </div>
 
 > **Non-Affiliation, Attribution & License Notice**
@@ -46,7 +48,7 @@ Built on top of [**XiGuaOhh/codex-prism**](https://github.com/XiGuaOhh/codex-pri
   - **Shallow-Water Context Vial**: physical sloshing glass vial with rising bubbles paired with local read-only Codex model/quota telemetry. The vial, task island and Home Studio read local rollouts containing conversations on demand. Statistics and caches contain usage and metadata such as project names, models and dates. Message bodies and tool arguments are neither retained nor uploaded.
   - **Home Studio Usage Dashboard**: Overview / Models / Quotas tabs, 6 metric cards, activity heatmap, and expand mode backed by local read-only rollout & SQLite aggregation.
   - **Dynamic Task Island**: main-pane centered below the titlebar, passively tracking live MCP stream state (thinking / generating tok/s / token delta), smooth hover-to-expand detail drawer (cache rate, model & jump-to-latest), and background completion return pulse.
-  - **Unified Full-Version Auto-Update & 120Hz ProMotion Optimization**: automatically detects Homebrew / Git / archive installs for one-click unified upgrades (daemon also auto-reloads on external `brew upgrade`); eliminates 120Hz idle rAF spinning so foreground idle GPU/renderer CPU stays under `< 0.5%`.
+  - **Full-version updates and power management** — Git and Homebrew installations can update the UI and daemon together. ZIP users get a link to the new archive. Idle rendering does less work on high-refresh displays.
   - **Pixel Companions & Bond System**: physical hop transitions, 18-entry Interaction Codex & 4-pet Bond UI, custom 1–4 lineup, winter wardrobe & typing snow.
   - **Optics & Power Upgrades**: dual-layer Prism/Aura user bubbles, Live Optical Specimen & Ultra/Focus/Eco presets, full-height Home horizon glow (`Dark Aura` intensity & `Prism / Neon` style, pointer skimmer, tide swell, liftoff burst & calm zones), and transient MacBook battery power guard.
 - **Native macOS Integration**: Spotlight-searchable `~/Applications/Codex (Prism).app`, user-level `LaunchAgent` (`com.codex-prism.daemon`), macOS titlebar trigger placement, `⌥ + ⇧ + P` shortcut hints, macOS font presets, and system symlink safety (`/var`, `/tmp`, `/etc`).
@@ -89,7 +91,7 @@ Imported copies and thumbnails stay under `~/.codex-prism/wallpapers`. Removing 
 
 Open **⌥⇧P → Look → Home layout**. **Studio** shows the dashboard. **Centered** keeps the glow and glyph effects around the composer. **Native** uses the Codex home layout and pauses both effects. Existing installations with the dashboard turned off start in Centered. Both alternatives stop requesting home statistics.
 
-Click the context percentage beside the composer. The current thread’s reported capacity takes priority over model estimates. The card shows configured capacity and the automatic compaction threshold separately. A tick marks an explicit threshold within the usable window. After compaction the percentage reads “—” until fresh usage arrives, then the water level settles at the new reading. Prism never triggers compaction automatically.
+Click the context percentage beside the composer. The current thread’s reported capacity takes priority over model estimates. The card shows configured capacity and the automatic compaction threshold separately. A tick marks an explicit threshold within the usable window. After compaction the composer retains the last valid percentage with a pending tooltip. The task island shows “—” until fresh usage arrives. Prism never triggers compaction automatically.
 
 In **Look → Context warning**, choose Off, 75%, 80% (default), 85% or 90%. Warnings use the smaller of the usable window and the known auto-compact limit. With a 100,000-token window and an 80,000-token limit, the default warning appears at 64,000 tokens while the vial reads 64%.
 
@@ -104,7 +106,7 @@ A background worker checks system, user and trusted project TOML settings and th
 ## Runtime
 
 - **Zero-Modification Architecture (Survives Codex Updates)**:
-  - Never touches `/Applications/ChatGPT.app` / `Codex.app`, `app.asar`, code signatures, auth credentials, or Codex internal SQLite databases.
+  - Leaves the official app bundle, `app.asar`, signatures and credentials unchanged. Local statistics access the Codex SQLite index in read-only mode.
   - Dynamically discovers the official macOS bundle (`CFBundleIdentifier == "com.openai.codex"`), launches with loopback CDP (`--remote-debugging-address=127.0.0.1 --remote-debugging-port=<port>`), and verifies port ownership via `lsof` + `ps`.
   - Installs a native Spotlight-searchable `~/Applications/Codex (Prism).app` launcher and a user-level `LaunchAgent` (`~/Library/LaunchAgents/com.codex-prism.daemon.plist`), while keeping an untouched fallback `~/.codex-prism/LaunchOfficialCodex.command`.
   - Automatically skips Codex's built-in `/avatar-overlay`, `pet`, and `extension` windows.

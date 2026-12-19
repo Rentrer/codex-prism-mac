@@ -1,5 +1,55 @@
 # 更新日志 · Changelog
 
+## [v0.3.0](https://github.com/Rentrer/codex-prism-mac/releases/tag/v0.3.0) · 2026-12-19
+
+**[下载 macOS 完整包](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/Codex-Prism-macOS-v0.3.0.zip)** · [SHA-256 校验文件](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/SHA256SUMS.txt) · [对比 v0.2.2](https://github.com/Rentrer/codex-prism-mac/compare/v0.2.2...v0.3.0)
+
+这次更新把用量信息放到了三个常用位置。打开首页，可以回看一天中哪些时段最忙。进入对话，可以看到还剩多少上下文。任务运行时，悬停在灵动岛上就能查看计划进度和输出速度。
+
+> **从 v0.2.1 或 v0.2.2 升级，请使用完整包。** 本次同步更新了界面、后台和配置格式，旧版「界面热更新」无法安装 v0.3.0。无需先卸载，原有设置和壁纸保存在 `~/.codex-prism/`。
+
+### 安装与升级
+
+1. 准备好 macOS 版 Codex Desktop 和 **Node.js 22 或更高版本**。无需运行 `npm install`。
+2. 解压完整包，把 `codex-prism-mac` 文件夹放到打算长期保留的位置。双击其中的 `Codex-Prism-Manager.command`，选择 **[1] 安装 / 更新并启动**。也可在该目录运行 `npm run manage`。
+3. 打开 Codex 后按 **⌥ ⇧ P** 进入 Prism Dock。若启动或显示异常，可在管理工具中选择 **[3] 体检**。
+
+### 首页看板、用量胶囊与任务灵动岛
+
+- **Home Studio** 新增看板、居中、原生三种首页布局。看板支持按项目、主会话和子代理筛选，热力图可切换 182 天或 365 天。点击具体日期可查看 24 小时分布和主会话、子代理各自的用量。
+- **上下文玻璃瓶与用量胶囊** 显示上下文占比、输出速度、首字耗时、缓存命中率和可用的 5 小时及每周配额。可分别查看本次请求和会话累计缓存命中率。缺失数据与真实的 0% 分开处理。
+- **上下文预警** 按可用窗口与已知自动压缩阈值中较小的一项计算。默认在 80% 提醒，可调整或关闭。卡片里的 `/compact` 只会填入空输入框，由你决定是否发送。要恢复 Codex 自带的圆环，可在「外观」关闭「隐藏原生上下文圆环」。
+- **切换会话与唤醒窗口** 时，按主机和会话分别恢复读数。压缩后，输入框保留上次有效百分比并提示等待更新，灵动岛等新数据到达再显示。数字区域预留宽度，减少流式输出时的跳动。
+- **任务灵动岛** 跟随当前对话，展示思考、生成、等待审批等状态。悬停展开，点击固定，按 Esc 收起。详情可查看计划进度、工具调用、文件变更、输出增量和速度曲线，也能跳到最新回复。修复切换窗口、休眠恢复和连续任务之间的计时与状态错位。
+
+### 伙伴、壁纸与输入体验
+
+- **伙伴小世界** 随本地时间和季节切换，也可固定时段。樱花、落叶、细雨、萤火、飘雪可独立显示或跟随小世界。伙伴会接花瓣、追萤火、在雪地留下脚印。开始输入或执行任务时会让出空闲互动。旧版飘雪偏好会迁移，冬装仍可单独设置。
+- **外观与动效** 增加实时预览、灵动 / 专注 / 省电预设、双层对话气泡和首页光晕。设置页、吸顶栏和菜单与壁纸衔接，弹窗保留实色背景。性能模式会关闭菜单模糊。
+- **输入框与 Dot** 修复首页和会话底部单行空输入框的光标过长、偏下问题，补齐单行布局中的用量胶囊，并避免在 Dot 输入区加载首页看板。
+
+### macOS 管理、性能与数据
+
+- **完整版本更新** 让界面和后台一起升级。Git 安装会先检查未提交改动，只允许快进更新。ZIP 安装可从「系统 → 软件更新」打开发布页下载新包。启动器版本与项目版本保持一致。
+- **长对话与节能** 减少重复扫描、样式重算和折叠灵动岛的刷新。首页统计按日志增量更新，后台工作线程负责读取和汇总。MacBook 可启用离电省电守护。新增 Chrome 性能回归测试，检查局部文字更新是否导致整段对话重新计算样式。
+- **本地数据** 用量功能按需只读访问本机 Codex 日志和索引。统计缓存包含用量、项目名、模型及日期等元数据，不保留或上传消息正文和工具参数。仅有数据库汇总时，看板会标明估算值。
+
+### English
+
+**Upgrading from v0.2.x?** Download the [full macOS ZIP](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/Codex-Prism-macOS-v0.3.0.zip). The UI, daemon and configuration changed together. The old UI updater cannot install this release. With Codex Desktop and Node.js 22+ installed, extract the folder to a permanent location, open `Codex-Prism-Manager.command` and choose **[1]**. Existing settings and wallpapers stay in `~/.codex-prism/`. Press **⌥ ⇧ P** to open Prism Dock.
+
+- **Home Studio** adds three home layouts, project and subagent filters, 182/365-day heatmaps and an hourly breakdown for a selected day.
+- **Context and quotas** include a glass vial, configurable warnings, time to first token, output speed, request and session cache rates, and quota windows. Readings stay separate across hosts and chats. After compaction, the composer marks the last reading as pending until a fresh sample arrives.
+- **Task Island** expands on hover and pins on click. Follow plan progress, tool calls, file changes and live speed, then jump to the latest response. Timing and task ownership recover across window switches and sleep.
+- **Companions and optics** gain seasonal scenes, five independent weather effects, live previews and power presets. Settings and menus blend with the wallpaper. Empty single-line composers now keep the caret centered.
+- **Maintenance** adds a Mac manager, diagnostics, full-version updates, incremental local statistics and a Chrome style regression check. Usage features read local logs on demand. Statistics retain metadata and counts without storing or uploading message bodies or tool arguments.
+
+[中文指南](https://github.com/Rentrer/codex-prism-mac/blob/v0.3.0/README.zh-CN.md) · [English guide](https://github.com/Rentrer/codex-prism-mac/blob/v0.3.0/README.md) · [Credits](https://github.com/Rentrer/codex-prism-mac/blob/v0.3.0/NOTICE)
+
+感谢 [XiGuaOhh/codex-prism](https://github.com/XiGuaOhh/codex-prism)、[RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism)、[huan646943/obsidian-prism-for-codex](https://github.com/huan646943/obsidian-prism-for-codex) 及各位贡献者。Codex Prism (macOS) 是非官方开源项目，采用 GPL-3.0-only 许可。
+
+---
+
 ## [v0.2.2](https://github.com/Rentrer/codex-prism-mac/releases/tag/v0.2.2) · 2026-12-15
 
 面向 **macOS 版 OpenAI Codex Desktop**（`com.openai.codex`）的光学背景、跨极性主题、壁纸清晰度与启动速度全面优化版本。需要 Node.js 22 或更高版本，无需 `npm install`。

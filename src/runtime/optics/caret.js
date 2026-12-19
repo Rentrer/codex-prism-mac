@@ -173,6 +173,17 @@ const caretCore = (function (G) {
       return false;
     };
 
+    function suspend() {
+      cAF();
+      bPend = pTyp = pRef = pScr = false;
+      if (tm) { clearTimeout(tm); tm = null; }
+      const node = lastAe && cN.get(lastAe.parentElement);
+      rmAttr(node, A_VIS);
+      rmAttr(node, A_TYP);
+      rmAttr(lastAe, A_CARET);
+      invalidateLayout();
+    }
+
     function teardown() {
       if (tm) { clearTimeout(tm); tm = null; }
       cAF(); bPend = false; blinkAt = scanAt = lastPruneAt = 0; lastAe = null; pTyp = pRef = pScr = false; eL = []; rE += 1; rC = newWM();
@@ -521,7 +532,7 @@ const caretCore = (function (G) {
       if (!raf) raf = rAF(() => { raf = 0; sync(...drain()); });
     }
 
-    return { teardown, bumpMetricsEpoch, invalidateSelection, invalidateLayout, measureSnapshot, applyMutations, sync, queue };
+    return { suspend, teardown, bumpMetricsEpoch, invalidateSelection, invalidateLayout, measureSnapshot, applyMutations, sync, queue };
   }
 
   return { createSmoothCaretController };

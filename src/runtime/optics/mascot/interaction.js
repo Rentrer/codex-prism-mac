@@ -86,6 +86,38 @@ function createMascotInteraction({
     const mini = isMiniEnt(ent), domNode = mini ? ent.canvas : ent.el, dragThreshold = mini ? 2.5 : 7;
     let downX = 0, downY = 0, startX = 0, startY = 0, cachedA = 0, cachedB = 680;
     let lastMoveT = 0, moved = false, petTimer = 0, petTriggered = false, pid = null, lastEv = null;
+    let rubX, rubStart, direction, reversals, nextRub = 0;
+    const resetRub = () => { rubX = undefined; };
+    const pet = () => {
+      markActivity();
+      startClip(ent, 'pet', 1100, { sym: 'heart' });
+      rb('pet', ent.kind);
+      renderAllFrames();
+    };
+    const onRub = (evt) => {
+      if (evt.pointerType !== 'mouse' || evt.buttons || lastMoveT || ent.dragging ||
+          power.disposed || power.parked || pointerState.sbYield || prefs.yieldMode === 'peek' ||
+          isDocHidden() || isHostSleeping()) return resetRub();
+      const now = nowMs(), x = evt.clientX;
+      if (now < nextRub) return;
+      if (rubX === undefined || now - rubStart > 900) {
+        rubX = x;
+        rubStart = now;
+        direction = reversals = 0;
+        return;
+      }
+      // Count reversals from the furthest point of each stroke, ignoring small jitter.
+      const dx = x - rubX;
+      if (direction * dx > 0) { rubX = x; return; }
+      if (abs(dx) < 6) return;
+      if (direction) reversals++;
+      direction = Math.sign(dx);
+      rubX = x;
+      if (reversals < 2) return;
+      resetRub();
+      nextRub = now + 1200;
+      pet();
+    };
     const bad = (e) => pid != null && e?.pointerId != null && e.pointerId !== pid;
     const endP = (p) => {
       const id = pid ?? p;
@@ -95,6 +127,7 @@ function createMascotInteraction({
       if (id != null) try { ent.el?.releasePointerCapture?.(id); } catch {}
     };
     const onDown = (evt) => {
+      resetRub();
       if (prefs.yieldMode === 'peek' || pointerState.sbYield || evt.button !== 0 || (mini && !prefs.miniPileEnabled)) return;
       if (isPtOverScrollBottom(evt.clientX, evt.clientY)) { setSbYield(true); return; }
       evt.preventDefault(); evt.stopPropagation();
@@ -135,7 +168,7 @@ function createMascotInteraction({
       markActivity(); rstEnt(ent);
       if (!mini) {
         clearTimeout(petTimer);
-        petTimer = setTimeout(() => { if (!moved && !power.disposed) { petTriggered = true; startClip(ent, 'pet', 1100, { sym: 'heart' }); rb('pet', ent.kind); renderAllFrames(); } }, 360);
+        petTimer = setTimeout(() => { if (!moved && !power.disposed) { petTriggered = true; pet(); } }, 360);
       }
     };
     const onMove = (evt) => {
@@ -210,7 +243,7 @@ function createMascotInteraction({
     dragReleaseHooks.push(onEnd);
     const onContextMenu = (evt) => { if (!mini && prefs.yieldMode !== 'peek') { evt.preventDefault(); evt.stopPropagation(); feedActor(ent, 'donut'); } };
     const ptrEvs = [['pointerdown', onDown], ...winEvs, ['lostpointercapture', onEnd]];
-    if (!mini) ptrEvs.push(['contextmenu', onContextMenu]);
+    if (!mini) ptrEvs.push(['contextmenu', onContextMenu], ['pointermove', onRub], ['pointerleave', resetRub], ['pointercancel', resetRub]);
     bindEvs(ent.el, ptrEvs, true);
     const unbind = () => {
       endP();

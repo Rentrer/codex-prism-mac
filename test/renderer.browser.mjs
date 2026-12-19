@@ -4291,3 +4291,163 @@ test('full-page settings panels clear opaque electron:bg-surface and sticky tabs
   assert.equal(result.dialogBg,'rgb(32, 31, 28)');
   assert.match(result.menuBlur,/blur\(18px\)/);
 });
+
+const afterLayout = page => page.evaluate(()=>new Promise(resolve=>
+  requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))));
+
+test('Mac regression: inline metrics leave room for editing and native controls as widths change',async t=>{
+  const markup=html.replace('data-composer-surface-variant="default"',
+    'data-composer-surface-variant="default" data-composer-layout="single-line"')
+    .replace('<div data-composer-input-layout','<button>+</button><div data-composer-input-layout')
+    .replace('</p></div></div>','</p></div></div><div data-composer-trailing-controls style="display:flex"><button id="model" style="width:112px">Model</button><button id="send" style="width:36px">↑</button></div>')
+    .replace('</style>',`[data-composer-surface-variant]{display:grid;grid-template-columns:36px minmax(0,1fr) auto;align-items:center}</style>`);
+  const page=await fixture(t,{intensity:0,language:'zh-CN'},undefined,markup);
+  await page.waitForSelector('.cp-pulse-bar',{timeout:2500});
+  const measure=async(width,modelWidth=112)=>{
+    await page.evaluate(([w,m])=>{
+      document.querySelector('[data-composer-surface-variant]').style.width=w+'px';
+      document.querySelector('#model').style.width=m+'px';
+    },[width,modelWidth]);
+    await afterLayout(page);
+    return page.evaluate(()=>{
+      const box=document.querySelector('[data-composer-surface-variant]');
+      const send=box.querySelector('#send'), r=send.getBoundingClientRect();
+      return {width:box.querySelector('.ProseMirror').clientWidth,overflow:box.scrollWidth-box.clientWidth,
+        clickable:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===send,
+        roles:[...box.querySelectorAll('.cp-pb-chip')].filter(el=>el.offsetWidth).map(el=>el.dataset.role)};
+    });
+  };
+  const wide=await measure(736);
+  assert.deepEqual(wide.roles,['tps','cache','ctx']);
+  for(const [w,m] of [[560,112],[560,220],[440,112],[400,112],[360,112]]){
+    const result=await measure(w,m);
+    assert.ok(result.width>=96 && result.overflow===0 && result.clickable && result.roles.includes('ctx'),
+      JSON.stringify({w,m,...result}));
+  }
+  await page.locator('.ProseMirror').fill('中文草稿');
+  await page.locator('.cp-pb-chip[data-role=ctx]').click({timeout:2000});
+  await page.locator('.pv-card.open').waitFor({timeout:2000});
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await measure(736),wide);
+  assert.equal(await page.locator('.ProseMirror').textContent(),'中文草稿');
+  // The footer moves below the input after wrapping. An elastic spacer must
+  // release space again when the window grows.
+  await page.evaluate(()=>{
+    const box=document.querySelector('[data-composer-surface-variant]');
+    box.dataset.composerLayout='multiline';
+    box.style.display='block';
+    const row=document.createElement('div');
+    row.style.cssText='display:flex;align-items:center;gap:4px';
+    row.append(box.firstElementChild);
+    row.insertAdjacentHTML('beforeend','<div style="flex:1"></div>');
+    row.append(box.querySelector('[data-composer-trailing-controls]'));
+    box.append(row);
+  });
+  await page.waitForFunction(()=>document.querySelector('.cp-pulse-bar')?.nextElementSibling?.hasAttribute('data-composer-trailing-controls'),null,{timeout:2000});
+  const narrow=await measure(360,220);
+  assert.ok(narrow.clickable && narrow.overflow===0 && narrow.roles.join()==='ctx',JSON.stringify(narrow));
+  assert.deepEqual((await measure(736)).roles,wide.roles);
+});
+
+test('Mac regression: transient toolbar, queue and sidebar blur reuse one caret',async t=>{
+  const page=await editor(t);
+  await page.keyboard.insertText('草稿');
+  await caret(page);
+  await page.evaluate(()=>{
+    document.querySelector('[data-composer-surface-variant]').insertAdjacentHTML('beforeend','<button id="model">Model</button>');
+    document.querySelector('aside').innerHTML='<button data-sidebar-destination>Home</button>';
+    window.initialCaret=document.querySelector('.cp-smooth-caret');
+  });
+  for(const selector of ['#model','[data-sidebar-destination]',null]){
+    await page.evaluate(sel=>{
+      if(sel)document.querySelector(sel).focus();
+      else document.querySelector('.ProseMirror').blur();
+      document.dispatchEvent(new Event('selectionchange'));
+    },selector);
+    await afterLayout(page);
+    assert.equal(await page.locator('[data-codex-prism-caret-visible]').count(),0);
+    assert.equal(await page.locator('[data-codex-prism-smooth-caret]').count(),0);
+    await page.locator('.ProseMirror').focus();
+    assert.ok((await caret(page)).visible);
+    assert.equal(await page.evaluate(()=>initialCaret===document.querySelector('[data-codex-prism-caret-visible]')),true);
+    assert.equal(await page.locator('.cp-smooth-caret').count(),1);
+  }
+  await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+  assert.equal(await page.locator('.cp-smooth-caret').count(),0);
+});
+
+test('Mac regression: petting accepts a deliberate rub and a hold, ignores jitter, leave and drags',async t=>{
+  const page=await fixture(t,workSettings);
+  const pet=page.locator('.cp-rig-mascot-actor').first();
+  await pet.waitFor({timeout:2500});
+  await page.evaluate(()=>{
+    window.pets=[];
+    window.addEventListener('codex-prism:mascot-bond-updated',({detail})=>{
+      if(detail.entryId==='pet')pets.push(detail.xpGained);
+    });
+  });
+  const swipe=(xs,buttons=0)=>pet.evaluate((el,{xs,buttons})=>{
+    const r=el.getBoundingClientRect();
+    for(const x of xs)el.dispatchEvent(new PointerEvent(x===null?'pointerleave':'pointermove',
+      {pointerType:'mouse',pointerId:1,clientX:r.left+15+x,clientY:r.bottom-15,buttons,bubbles:true}));
+  },{xs,buttons});
+  await swipe([0,1,2,1,0,12,24,null,24,12,0,null]);
+  await swipe([0,12,0,12],1);
+  assert.deepEqual(await page.evaluate(()=>pets),[]);
+  await swipe([0,12,0,12,0,12,0]);
+  assert.deepEqual(await page.evaluate(()=>pets),[6]);
+  await pet.dispatchEvent('pointerdown',{pointerType:'mouse',pointerId:1,button:0,buttons:1});
+  await page.waitForFunction(()=>pets.length===2,null,{timeout:1300});
+  await pet.dispatchEvent('pointerup',{pointerType:'mouse',pointerId:1,button:0});
+  assert.deepEqual(await page.evaluate(()=>pets),[6,0]);
+});
+
+for(const nativeLayout of [true,false])test('Mac regression: home attachments keep send accessible and restore Studio '+(nativeLayout?'flex':'fallback'),async t=>{
+  const page=await homeAndDot(t);
+  await page.setViewportSize({width:1040,height:600});
+  await page.evaluate(native=>{
+    document.querySelector('.composer-wrap').remove();
+    const root=document.querySelector('[data-composer-placement=home]');
+    root.style.marginTop='0';
+    root.setAttribute('data-codex-composer-root','');
+    const main=document.querySelector('main');
+    main.querySelector('[data-app-action-timeline-scroll]').remove();
+    if(native){
+      const layout=document.createElement('div');
+      layout.className='group/home-composer-layout';
+      layout.style.cssText='display:flex;flex-direction:column';
+      layout.innerHTML='<div class="Greeting-test">Home</div><div class="ComposerRegion-test"></div>';
+      main.append(layout);
+      layout.lastChild.append(root);
+    }
+    const box=root.querySelector('[data-composer-surface-variant]');
+    box.insertAdjacentHTML('beforeend','<div data-composer-trailing-controls><button id="home-send" style="height:36px">发送</button></div>');
+  },nativeLayout);
+  await hostPatch(page,{homeLayout:'studio',mascot:{enabled:true,group:'quad'}});
+  await page.locator('#codex-prism-home-studio-seat').waitFor({state:'attached',timeout:2500});
+  await page.evaluate(()=>window.__codexPrismHomeStats({records:[],generatedAt:Date.now()}));
+  const check=async()=>{
+    await afterLayout(page);
+    const m=await page.evaluate(()=>{
+      const btn=document.querySelector('#home-send'),r=btn.getBoundingClientRect();
+      const seat=document.querySelector('#codex-prism-home-studio-seat');
+      return {height:seat.offsetHeight,bottom:r.bottom,viewport:innerHeight,
+        clickable:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===btn};
+    });
+    assert.ok(m.clickable && m.bottom<=m.viewport,JSON.stringify(m));
+    return m.height;
+  };
+  const draft=page.locator('.ProseMirror');
+  await draft.fill('第一行\n第二行\n第三行\n第四行');
+  const before=await check();
+  assert.ok(before>0);
+  await page.locator('[data-composer-surface-variant]').evaluate(box=>
+    box.insertAdjacentHTML('afterbegin','<div data-composer-attachments style="height:132px"><button>附件</button></div>'));
+  assert.ok(await check()<before);
+  await page.setViewportSize({width:1040,height:520});
+  await check();
+  await page.locator('[data-composer-attachments]').evaluate(el=>el.remove());
+  await page.setViewportSize({width:1040,height:600});
+  assert.equal(await check(),before);
+  assert.match(await draft.innerText(),/第四行/);
+});

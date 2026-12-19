@@ -15,6 +15,11 @@ It is NOT affiliated with, sponsored by, or endorsed by OpenAI LLC, XiGuaOhh, or
 RMvdesi.
 
 Notice of Modification (2026-12-19):
+  - Adapted the transient-focus caret reuse approach from
+    huan646943/obsidian-prism-for-codex (7009f2c, f663add). Added responsive
+    inline metrics and Home Studio attachment layout tests informed by
+    XiGuaOhh/codex-prism issue #12. Mouse petting gestures draw on
+    RMvdesi/obsidian-prism PR #484.
   - Ported the single-line smooth caret height fix and adapted its renderer
     tests from XiGuaOhh/codex-prism v0.3.8 (1512b8f, issue #5).
   - Integrated upstream XiGuaOhh/codex-prism v0.3.7 conversation usage isolation

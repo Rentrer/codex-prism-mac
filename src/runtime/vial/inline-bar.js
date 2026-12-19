@@ -9,7 +9,11 @@ function createVialInlineBar(ui, panel, anchor, {
   let chipCache = null, chipCacheVal = null;
   let chipCtx = null, chipCtxRing = null, chipCtxBar = null, chipCtxVal = null;
   let barResizeObserver = null, barWidthTier = 3, barInlineCompact = false;
+  let fitFrame = 0, barRow = null, editorSlot = null;
   function unmountInlineBar() {
+    if (fitFrame) cancelAnimationFrame(fitFrame);
+    fitFrame = 0;
+    barRow = editorSlot = null;
     barResizeObserver?.disconnect();
     barResizeObserver = null;
     if (barHostEl) {
@@ -21,13 +25,48 @@ function createVialInlineBar(ui, panel, anchor, {
     chipCtx = chipCtxRing = chipCtxBar = chipCtxVal = null;
   }
 
+  function availableWidth(bar) {
+    if (!barRow?.clientWidth || !bar?.offsetWidth) return null;
+    if (barInlineCompact) {
+      if (!editorSlot) return null;
+      // Recover the shared space before the strip was inserted. Keep 96px for
+      // text plus the editor's padding, even when the model label grows.
+      const overflow = Math.max(0, barRow.scrollWidth - barRow.clientWidth);
+      return editorSlot.offsetWidth + bar.offsetWidth - overflow - 128;
+    }
+    const style = win.getComputedStyle(barRow);
+    if (!style.display.includes('flex') || !style.flexDirection.startsWith('row')) return null;
+    const px = value => parseFloat(value) || 0;
+    const gap = px(style.columnGap);
+    let space = barRow.clientWidth - px(style.paddingLeft) - px(style.paddingRight) - 8;
+    for (const el of barRow.children) {
+      if (el === bar) continue;
+      const css = win.getComputedStyle(el);
+      if (css.display === 'none' || css.position === 'absolute' || css.position === 'fixed') continue;
+      // An elastic spacer gives its spare width back to the strip when it expands.
+      const spacer = +css.flexGrow > 0 && !el.childElementCount && !el.textContent.trim();
+      space -= (spacer ? px(css.minWidth) : el.offsetWidth) + gap + px(css.marginLeft) + px(css.marginRight);
+    }
+    return space;
+  }
+
   function updateBarTier() {
     if (!anchor.composerEl) return;
     const w = anchor.composerEl.clientWidth || anchor.composerEl.getBoundingClientRect().width || 0;
     if (w <= 0) return;
-    const next = barInlineCompact
+    let next = barInlineCompact
       ? (w >= 680 ? 3 : w >= 560 ? 2 : w >= 440 ? 1 : 0)
       : (w >= 620 ? 3 : w >= 500 ? 2 : w >= 400 ? 1 : 0);
+    const bar = ui.barEl;
+    const budget = availableWidth(bar);
+    if (Number.isFinite(budget)) {
+      // Reserve the quota slot before its first reading. Leave a small margin on expansion.
+      const fits = (tier, width) => budget >= width + (barWidthTier < tier ? 8 : 0);
+      next = fits(3, 340) ? 3 : fits(2, 240) ? 2 : fits(1, 156) ? 1 : 0;
+    }
+    const iconOnly = budget != null && budget < 84;
+    setAttr(bar, 'data-icon-only', iconOnly ? '1' : null);
+    setAttr(chipCtx, 'aria-label', iconOnly ? text('查看用量详情', 'Show usage details') : null);
     if (next !== barWidthTier) {
       barWidthTier = next;
       renderInlineBar();
@@ -58,24 +97,24 @@ function createVialInlineBar(ui, panel, anchor, {
     const rowDisplay = readDisplay(row);
     const isGridRow = isSingleLine || rowDisplay === 'grid' || rowDisplay === 'inline-grid';
     if (!isGridRow) {
-      return { parent: row, before: trailing, inlineCompact: false };
+      return { row, parent: row, before: trailing, inlineCompact: false };
     }
     // In Codex's single-line grid footer (e.g. when a Question/Approval card is open above the
     // thread composer), `row` is a 3-column CSS Grid (`+ | input | trailing`). Inserting a sibling
     // before `trailing` steals column 3 and wraps the native buttons onto a broken second row.
     const trDisplay = readDisplay(trailing);
     if (trDisplay === 'flex' || trDisplay === 'inline-flex') {
-      return { parent: trailing, before: trailing.firstChild || null, inlineCompact: true };
+      return { row, parent: trailing, before: trailing.firstChild || null, inlineCompact: true };
     }
     const preferred = trailing.querySelector?.('[class*="FooterActions-"]');
     if (preferred) {
-      return { parent: preferred, before: preferred.firstChild || null, inlineCompact: true };
+      return { row, parent: preferred, before: preferred.firstChild || null, inlineCompact: true };
     }
     if (typeof trailing.querySelectorAll === 'function') {
       for (const el of trailing.querySelectorAll('div')) {
         const d = readDisplay(el);
         if (d === 'flex' || d === 'inline-flex') {
-          return { parent: el, before: el.firstChild || null, inlineCompact: true };
+          return { row, parent: el, before: el.firstChild || null, inlineCompact: true };
         }
       }
     }
@@ -96,15 +135,11 @@ function createVialInlineBar(ui, panel, anchor, {
       return;
     }
     barInlineCompact = Boolean(target.inlineCompact);
-    if (ui.barEl?.isConnected && ui.barEl.parentElement === target.parent) {
-      if (barHostEl !== anchor.composerEl) {
-        barHostEl?.removeAttribute('data-cp-vial-bar-host');
-        barHostEl = anchor.composerEl;
-        setAttr(barHostEl, 'data-cp-vial-bar-host', '1');
-      }
-      updateBarTier();
-      return;
-    }
+    const { row } = target;
+    const slot = barInlineCompact ? row.querySelector?.('[data-composer-input-layout]') : null;
+    // ResizeObserver handles live layout changes. Avoid measuring every telemetry packet.
+    if (ui.barEl?.isConnected && ui.barEl.parentElement === target.parent &&
+        barHostEl === anchor.composerEl && row === barRow && slot === editorSlot) return;
     unmountInlineBar();
 
     ui.barEl = doc.createElement('div');
@@ -162,8 +197,14 @@ function createVialInlineBar(ui, panel, anchor, {
 
     barHostEl = anchor.composerEl;
     setAttr(barHostEl, 'data-cp-vial-bar-host', '1');
-    barResizeObserver = new ResizeObserver(updateBarTier);
-    barResizeObserver.observe(anchor.composerEl);
+    barRow = row;
+    editorSlot = slot;
+    barResizeObserver = new ResizeObserver(() => {
+      if (!fitFrame) fitFrame = requestAnimationFrame(() => { fitFrame = 0; updateBarTier(); });
+    });
+    for (const el of new Set([barHostEl, barRow, editorSlot, target.parent, ...barRow.children])) {
+      if (el) barResizeObserver.observe(el);
+    }
     updateBarTier();
     if (ensureQueryCacheBridge(true)) syncFromQueryCache();
   }
@@ -213,6 +254,8 @@ function createVialInlineBar(ui, panel, anchor, {
     }
 
     // CSS reserves the number's width even before the first reading.
+    writeField(chipTps, 'hidden', barWidthTier < 2);
+    writeField(chipCache, 'hidden', barWidthTier < 3);
     writeField(chipTpsVal, 'textContent', s.inlineTps?.toFixed(1) ?? '');
 
     const { request, session } = s.inlineCache;

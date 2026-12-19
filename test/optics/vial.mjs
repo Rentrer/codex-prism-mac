@@ -45,6 +45,7 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
   const src=runtimeParts(vialParts);
   const listeners=new Map();
   let fakeNow=1000;
+  let resizeBar, fitFrame;
   const hostCalls=[];
   const makeEl=(tag='div')=>{
     const attrs=new Map(), styleMap=new Map();
@@ -120,8 +121,12 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
     performance:{now:()=>fakeNow},
     CSS:{escape:s=>s},
     MutationObserver:class { observe(){} disconnect(){} },
-    ResizeObserver:class { observe(){} disconnect(){} },
-    requestAnimationFrame:()=>1, cancelAnimationFrame:()=>{},
+    ResizeObserver:class {
+      constructor(fn){ this.notify=fn; }
+      observe(el){ if(el===toolbarRow)resizeBar=this.notify; }
+      disconnect(){}
+    },
+    requestAnimationFrame:fn=>{fitFrame=fn;return 1;}, cancelAnimationFrame:()=>{},
     setTimeout, clearTimeout,
   });
   vm.runInContext(src,ctx);
@@ -156,14 +161,16 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
   assert.equal(chipTps.hidden,false);
   assert.equal(chipTps.children[0].textContent,'50.0');
   composer.clientWidth=380;
-  vial.update({box:composer});
+  resizeBar();fitFrame();
   assert.equal(bar.dataset.tier,'0');
-  assert.equal(chipCache.hidden,false);
+  assert.equal(chipCache.hidden,true);
   assert.equal(chipCache.children[1].textContent,'80.0%');
-  assert.equal(chipTps.hidden,false);
+  assert.equal(chipTps.hidden,true);
   assert.equal(chipTps.children[0].textContent,'50.0');
   composer.clientWidth=700;
-  vial.update({box:composer});
+  resizeBar();fitFrame();
+  assert.equal(chipCache.hidden,false);
+  assert.equal(chipTps.hidden,false);
 
   // A new turn resets the request cache but retains the last speed until the next sample.
   const beforeTurn = chipCtx.children[2].textContent;

@@ -72,7 +72,8 @@ function createHomeLayout(ui, { onLayoutChange, isFn, mk, hideHeatTip, cancelReq
     const rawAvail = Math.floor(paneH - nonSeatH - baseSeatMargins - 8);
     const compact = rawAvail < 380;
     const seatMargins = compact && config.mascot?.enabled && !ui.petsAboveRail ? 32 : baseSeatMargins;
-    const availH = Math.max(132, Math.floor(paneH - nonSeatH - seatMargins - 8));
+    // Attachments and multiline drafts get priority over the statistics panel.
+    const availH = Math.max(0, Math.floor(paneH - nonSeatH - seatMargins - 8));
 
     setAttr(ui.seat, 'data-compact', compact ? '1' : null);
     ui.seat.style?.setProperty?.('--hs-max-h', availH + 'px');

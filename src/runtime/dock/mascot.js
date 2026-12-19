@@ -1,5 +1,11 @@
 /* Codex Prism Dock · GPL-3.0-only · 2026-12-14
  * Only trusted paths go into SVG. Filenames and labels are always text nodes. */
+function autoWeatherNote(pet, active = petWorld.weather(petWorld.resolve(Date.now(), pet.season, pet.daypart))) {
+  if (pet.season === 'off') return text('开启伙伴小世界后会自动联动天气。','Enable Little World to sync atmosphere weather automatically.');
+  const name = {sakura:text('樱花','Cherry blossoms'),leaves:text('落叶','Autumn leaves'),snow:text('飘雪','Snow'),rain:text('细雨','Light rain'),fireflies:text('萤火','Fireflies')}[active];
+  return text(`当前联动：${name}（春樱、夏雨、秋叶、冬雪，非冬季傍晚起有萤火）。`,
+    `Active: ${name} (Spring blossoms, summer rain, autumn leaves and winter snow. Fireflies from dusk except in winter).`);
+}
 function mascotView(ui) {
   const pet = config.mascot, update = obj => patchConfig({mascot:obj});
   const title = text('像素伙伴','Pixel companions');
@@ -7,7 +13,6 @@ function mascotView(ui) {
   const members=petLineup(pet), all=Object.keys(names);
   const custom=text('自由编队','Custom team');
   const winter=text('全员冬装','Winter wardrobe');
-  const snow=text('冬日雪景','Winter snow');
   const roster=el('div','roster pet-gallery');
   const outfitRow=el('div','outfit-picks');
   const pick=(kind)=>{
@@ -86,20 +91,35 @@ function mascotView(ui) {
     pet.customTeam && note(text('点头像增减成员，拖动名字排序。点名字设为领队。','Tap a portrait to add or remove. Drag names or use arrow keys to sort. Click a name to lead.')));
   const wardrobe=card(
     line(winter,toggle(winter,pet.winter,v=>update({winter:v,winterPets:pet.winterPets.length?pet.winterPets:all}),
-      text('为选中的桌宠穿上冬装。冬日雪景可单独开启。','Dress selected pets for winter. Winter snow is independent.'))),
-    pet.winter && outfitRow,
-    line(snow,toggle(snow,pet.snow,v=>update({snow:v}),
-      text('在输入框上方显示柔和积雪，打字或轻拂时会飘落雪雾，无需开启冬装。','Show soft snowdrift and snowfall above the input box, with or without winter outfits.'))),
-    note(text('输入框顶部的柔和积雪与飘雪，打字、发送或轻拂时会抖落雪雾与雪粒。','Soft snowdrift and snowfall along the input edge, shedding snowy mist and dust as you type, send or brush.')));
+      text('为选中的桌宠穿上冬装。氛围天气可在上方小世界卡片独立设置。','Dress selected pets for winter. Atmosphere weather is configured independently above.'))),
+    pet.winter && outfitRow);
   wardrobe.classList.toggle('winter-wardrobe',pet.winter);
-  function worldChoices(key,attr,choices) {
+  function worldChoices(key,attr,choices,onPick) {
+    const current = key === 'weather' ? (pet.weather || (pet.snow ? 'snow' : 'off')) : pet[key];
     return el('div','tricks',...choices.map(([value,zh,en])=>{
       const label=text(zh,en);
-      const choice=pressed(button('chip',label,()=>update({[key]:value}),label),pet[key]===value);
+      const choice=pressed(button('chip',label,()=>onPick?onPick(value):update({[key]:value}),label),current===value);
       choice.dataset[attr]=value;
       return choice;
     }));
   }
+  const weatherPref = pet.weather || (pet.snow ? 'snow' : 'off');
+  const weatherNote = weatherPref === 'auto'
+    ? autoWeatherNote(pet)
+    : weatherPref === 'sakura'
+      ? text('樱花瓣随风轻旋，轻拂输入框上沿会扬起花瓣。伙伴散步后偶尔会伸手接住一片。','Petals drift in the breeze. Brush the edge to lift them. Pets sometimes catch one after a walk.')
+    : weatherPref === 'leaves'
+      ? text('金黄与橙红的枫叶在空中翻转，打字时会卷起小片落叶。','Gold and amber maple leaves tumble in the breeze and swirl up as you type.')
+    : weatherPref === 'snow'
+      ? text('输入框顶部的柔和积雪与飘雪，打字、发送或轻拂时会抖落雪雾与雪粒。','Soft snowdrift and snowfall along the input edge, shedding snowy mist and dust as you type, send or brush.')
+    : weatherPref === 'rain'
+      ? text('斜落细雨在输入框顶边溅开微水花，打字或轻拂会激起细小水珠。','Slanted light rain splashing softly along the input edge, reacting gently as you type or brush.')
+    : weatherPref === 'fireflies'
+      ? text('暖金色的萤火在输入框上方缓缓漂浮，忽明忽暗。','Warm golden fireflies drift and pulse gently above the composer.')
+    : text('按本地时间和北半球季节换景，也可以固定喜欢的时刻。氛围天气与冬装均可独立设置。',
+        'Follow local time and northern seasons, or pin a favorite scene. Weather and winter outfits stay independent.');
+  const weatherHint=note(weatherNote);
+  if (weatherPref==='auto') weatherHint.dataset.autoWeather='';
   const world=card(heading(text('伙伴小世界','Little world')),
     worldChoices('season','seasonChoice',[
       ['auto','四季自动','Auto'],['spring','春樱','Spring'],['summer','盛夏','Summer'],
@@ -109,8 +129,13 @@ function mascotView(ui) {
       ['auto','跟随时间','Local time'],['dawn','清晨','Dawn'],['morning','上午','Morning'],
       ['noon','正午','Noon'],['afternoon','午后','Afternoon'],['dusk','黄昏','Dusk'],['night','夜晚','Night'],
     ]),
-    note(text('按本地时间和北半球季节换景，也可以固定喜欢的时刻。冬装和飘雪独立设置。',
-      'Follow local time and northern seasons, or pin a favorite scene. Outfits and snowfall stay independent.')));
+    heading(text('氛围天气','Atmosphere weather')),
+    worldChoices('weather','weatherChoice',[
+      ['off','关闭','Off'],['auto','跟随小世界','Follow world'],
+      ['sakura','樱花','Blossoms'],['leaves','落叶','Leaves'],
+      ['snow','飘雪','Snow'],['rain','细雨','Light rain'],['fireflies','萤火','Fireflies'],
+    ],v=>update({weather:v,snow:v==='snow'})),
+    weatherHint);
   const taskLabel=text('任务联动','Task reactions');
   const taskButtons=el('div','tricks task-previews');
   for(const [phase,label] of [['working',text('敲键盘','Typing')],['done',text('庆祝','Cheer')],['error',text('抱头','Oops')]]) {

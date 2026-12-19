@@ -30,7 +30,7 @@ function createMascotMotion({
       return actor.kind === 'cat' || actor.kind === 'whale' ? 'loaf' : 'sleep';
     }
     if (power.dozing) return 'sleep';
-    if (behavior.stroll?.actor === actor) return 'walk';
+    if (behavior.stroll?.actor === actor) return behavior.stroll.phase === 'weather' ? 'weather' : 'walk';
     if (!isWorker && !clickedAwake && (actor.kind === 'cat' || actor.kind === 'whale') && floor(now / 9000) % 2 === 1) return 'loaf';
     return actor.pose || 'idle';
   };

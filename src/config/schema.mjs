@@ -19,6 +19,7 @@ export const WALLPAPER_POSITIONS = Object.freeze(['center', 'top', 'bottom', 'le
 export const MASCOT_SPECIES = Object.freeze(['cat', 'clawd', 'whale', 'dragon']);
 export const SCENES = Object.freeze(['aurora', 'ember', 'moon', 'mist', 'dune', 'lagoon']);
 export const HABITATS = Object.freeze(['auto', 'lamp', 'lantern', 'candle', 'campfire', 'crystal', 'starjar', 'cactus', 'hourglass', 'coffee', 'books', 'vinyl']);
+export const WEATHER_MODES = Object.freeze(['off', 'auto', 'snow', 'rain', 'fireflies', 'sakura', 'leaves']);
 export const MAX_LIBRARY = 16;
 export const MASCOT_SIZES = Object.freeze(['sm', 'md']);
 
@@ -140,6 +141,7 @@ export function createDefaultConfig() {
       winter: false,
       winterPets: [...MASCOT_SPECIES],
       snow: false,
+      weather: 'off',
       habitat: 'auto',
       season: 'auto',
       daypart: 'auto',
@@ -292,7 +294,15 @@ export function normalizeConfig(raw) {
       winter: msSrc.winter === true,
       winterPets: useDefaultWardrobe ? def.mascot.winterPets : winterPets,
       // v0.2.0 stored the outfit and typing snow under a single switch.
-      snow: typeof msSrc.snow==='boolean' ? msSrc.snow : msSrc.winter===true,
+      snow: (() => {
+        const legacySnow = typeof msSrc.snow === 'boolean' ? msSrc.snow : msSrc.winter === true;
+        const weather = pickEnum(msSrc.weather, WEATHER_MODES, '');
+        return weather ? weather === 'snow' : legacySnow;
+      })(),
+      weather: (() => {
+        const legacySnow = typeof msSrc.snow === 'boolean' ? msSrc.snow : msSrc.winter === true;
+        return pickEnum(msSrc.weather, WEATHER_MODES, legacySnow ? 'snow' : 'off');
+      })(),
       season: pickEnum(msSrc.season, ['auto','spring','summer','autumn','winter','off'], def.mascot.season),
       daypart: pickEnum(msSrc.daypart, ['auto','dawn','morning','noon','afternoon','dusk','night'], def.mascot.daypart),
       habitat: pickEnum(msSrc.habitat, HABITATS, def.mascot.habitat),

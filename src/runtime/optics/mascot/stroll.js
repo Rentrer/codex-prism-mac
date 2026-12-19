@@ -14,7 +14,45 @@ function createMascotStroll({
   const pathClear = now => !stageBusy() && !inTrans() && !isStageResizing() && !hostEl.hasAttribute('data-cp-hop') &&
     now >= behavior.duetUntil && !hasDozeTransition(now) && !miniCrabs.some(m => m.act) &&
     activeMainActors().every(a => actorFree(a, now));
-  let lastWalker = null;
+  let lastWalker = null, lastWeather = '', nextReaction = 0;
+  // Fade a short trail on the same heartbeat as the walk. No animation timers.
+  const tracks = [];
+  function clearTracks() {
+    for (const mark of tracks) mark.remove();
+    tracks.length = 0;
+  }
+  function updateTracks(trip, now) {
+    if (hostEl.dataset?.weather !== 'snow' || trip.actor.kind === 'whale') return clearTracks();
+    if (trip.phase === 'move' && abs(trip.x - (trip.lastPrint ?? trip.start)) >= 10) {
+      trip.lastPrint = trip.x;
+      trip.leftFoot = !trip.leftFoot;
+      const mark = hostEl.ownerDocument.createElement('i');
+      mark.className = 'cp-snow-track';
+      mark.setAttribute('aria-hidden','true');
+      mark.style.left = round(trip.x + 46 - trip.dir * 14) + 'px';
+      mark.style.bottom = trip.leftFoot ? '10px' : '13px';
+      mark.born = now;
+      hostEl.append(mark);
+      tracks.push(mark);
+      if (tracks.length > 4) tracks.shift().remove();
+    }
+    while (tracks.length && now - tracks[0].born >= 1300) tracks.shift().remove();
+    for (const mark of tracks) mark.style.opacity = String(0.8 * (1 - (now - mark.born) / 1300));
+  }
+  // Use the existing quiet clock. One pet can react at the end of a trip,
+  // or in place if the available lane is too short to walk.
+  function beginReaction(trip, now) {
+    const weather = hostEl.dataset?.weather;
+    if (!weather || (weather === lastWeather && now < nextReaction)) return false;
+    lastWeather = weather;
+    nextReaction = now + rand(24000, 36000);
+    trip.phase = 'weather';
+    trip.weather = weather;
+    trip.reactionAt = now;
+    trip.actor.el.removeAttribute('data-cp-strolling');
+    trip.actor.el.setAttribute('data-cp-weather-reaction', weather);
+    return true;
+  }
   function planStroll() {
     const width = readStageWidth(), bounds = entBounds(false, width), homes = getRestPositions();
     const world = hostEl.querySelector('.cp-pet-world');
@@ -56,30 +94,47 @@ function createMascotStroll({
       if (stageBusy() || hostEl.matches?.(':hover')) return queueStroll();
       if (!pathClear(nowMs())) return queueStroll(3000);
       behavior.stroll = planStroll();
-      if (!behavior.stroll) return queueStroll();
-      lastWalker = behavior.stroll.actor.id;
-      behavior.stroll.actor.el.setAttribute('data-cp-strolling', '');
+      if (behavior.stroll) {
+        lastWalker = behavior.stroll.actor.id;
+        behavior.stroll.actor.el.setAttribute('data-cp-strolling', '');
+      } else {
+        const idle = activeMainActors();
+        const actor = idle[floor(random() * idle.length)];
+        if (!actor) return queueStroll();
+        const trip = {actor, width:readStageWidth(), x:actor.x};
+        if (!beginReaction(trip, nowMs())) return queueStroll();
+        behavior.stroll = trip;
+      }
       syncHeartbeat();
     }, delay);
   }
   function endStroll() {
-    behavior.stroll?.actor.el.removeAttribute('data-cp-strolling');
+    if (!behavior.stroll) return;
+    clearTracks();
+    const {actor, phase} = behavior.stroll;
+    actor.el.removeAttribute(phase === 'weather' ? 'data-cp-weather-reaction' : 'data-cp-strolling');
     behavior.stroll = null;
   }
   function advanceStroll(now) {
-    const {actor, width, start, x, dir, ticks, distance} = behavior.stroll;
+    const trip = behavior.stroll;
+    const {actor, width, start, x, dir, ticks, distance} = trip;
     const clear = strollEnabled() && pathClear(now) && width === readStageWidth() &&
       actors[actor.id] === actor && abs(actor.x - x) < 0.01;
-    const t = ++behavior.stroll.tick - 2;
-    if (clear && t <= ticks + 2) {
+    if (trip.phase === 'weather') {
+      if (tracks.length) updateTracks(trip, now);
+      if (clear && hostEl.dataset.weather === trip.weather && now - trip.reactionAt < 18*TICK) return actor;
+    } else if (clear && ++trip.tick <= ticks + 4) {
+      const t = trip.tick - 2;
       if (t <= 0) return actor;
-      behavior.stroll.phase = t > ticks ? 'stop' : 'move';
+      trip.phase = t > ticks ? 'stop' : 'move';
       // Integrate two ticks of acceleration and braking around a constant cruise.
       const remaining = max(0, ticks - t);
       const travel = t < 2 ? t * t / 4 : remaining < 2 ? ticks - 2 - remaining * remaining / 4 : t - 1;
-      behavior.stroll.x = actor.x = round((start + dir * distance * travel / (ticks-2)) * 100) / 100;
+      trip.x = actor.x = round((start + dir * distance * travel / (ticks-2)) * 100) / 100;
+      updateTracks(trip, now);
       return actor;
     }
+    if (clear && trip.phase === 'stop' && beginReaction(trip, now)) return actor;
     endStroll();
     if (strollEnabled()) queueStroll();
     return clear ? actor : null;

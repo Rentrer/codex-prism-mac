@@ -8,10 +8,12 @@ function petLineup(pet) {
   return [pet.species,...petKinds.filter(k=>k!==pet.species)];
 }
 function mountMascotCompanion() {
+  const weatherPacer = createFramePacer();
   let stage, anchor, rig, world, sleepOnIdle, habitat, lastType = 0;
   let placementFrame, hopTimer, ghostTimer, ghostStage = null;
   let lastAnchorRect = null, lastRoofTop = null;
-  let snowScene, snowAnchor, snowBox;
+  let snowScene, snowAnchor, snowBox, weatherTimer = 0, brushTimer = 0;
+  let weatherFrame = 0, typingEditor = null, strongType = false, pointer = null;
   let previewTimer, preview, live='idle', station='';
   const species = { cat: 'k', clawd: 'c', whale: 'w', dragon: 'd' };
   const camps = { cat: 'gemini', clawd: 'claude', whale: 'deepseek', dragon: 'gpt' };
@@ -90,7 +92,21 @@ function mountMascotCompanion() {
     if (!keepLastRect) { lastAnchorRect = null; lastRoofTop = null; }
     clearStageParent(prev);
   }
+  function resolveWeather(pet) {
+    const pref = pet.weather || (pet.snow ? 'snow' : 'off');
+    if (pref === 'off') return 'off';
+    if (pref === 'auto') {
+      const scene = world?.current() ?? petWorld.resolve(Date.now(), pet.season, pet.daypart);
+      return petWorld.weather(scene);
+    }
+    return snowSceneCore.supports(pref) ? pref : 'off';
+  }
   function releaseSnow() {
+    cancelWeatherInput();
+    clearTimeout(brushTimer);
+    brushTimer = 0;
+    clearTimeout(weatherTimer);
+    weatherTimer = 0;
     snowScene?.destroy();
     const prev = snowAnchor;
     snowScene = snowAnchor = snowBox = null;
@@ -101,22 +117,47 @@ function mountMascotCompanion() {
     releaseSnow();
   }
   function snowPaused() {
-    const hold = idle && !preview && live === 'idle' && !station;
+    // Foreground weather keeps moving while the pets rest, except in performance mode.
+    const hold = idle && perfActive() && !brushTimer && !preview && live === 'idle' && !station;
     return doc.hidden || (config.blurSaver && !doc.hasFocus()) || hold;
   }
+  function wakeWeather() {
+    if (!idle || !perfActive() || doc.hidden || (config.blurSaver && !doc.hasFocus())) return;
+    const asleep = snowPaused();
+    clearTimeout(brushTimer);
+    brushTimer = setTimeout(() => {
+      brushTimer = 0;
+      snowScene?.setPaused(snowPaused());
+    }, 1500);
+    if (asleep) snowScene?.setPaused(false);
+  }
   function syncSnow(composer) {
+    clearTimeout(weatherTimer);
+    weatherTimer = 0;
     const target = composer?.parentElement;
-    if (!config.enabled || !config.mascot.snow || !target) return releaseSnow();
+    const active = config.enabled && target ? resolveWeather(config.mascot) : 'off';
+    if (active !== 'off' && config.mascot.weather === 'auto' && active !== snowScene?.canvas.dataset.weather) {
+      dock?.syncWeather(active);
+    }
+    if (active === 'off' || !target) return releaseSnow();
     if (snowAnchor !== target || snowBox !== composer || !snowScene?.canvas?.isConnected) {
       releaseSnow();
       snowAnchor = target;
       snowBox = composer;
       if (getComputedStyle(snowAnchor).position === 'static') snowAnchor.setAttribute('data-cp-stage-parent', '');
       snowScene = snowSceneCore.createSnowScene(snowAnchor, composer, {
-        win, doc, moving: moving(), dark: mode() === 'dark', paused: snowPaused(),
+        win, doc, moving: moving(), dark: mode() === 'dark', paused: snowPaused(), weather: active, onBrush: wakeWeather,
+        frameGap: now => perfActive() ? 32 : weatherPacer.gap(now, 'sky'),
       });
     } else {
-      snowScene.update({ moving: moving(), dark: mode() === 'dark', paused: snowPaused() });
+      snowScene.update({ moving: moving(), dark: mode() === 'dark', paused: snowPaused(), weather: active });
+    }
+    // When mascots are hidden and weather follows Little World, reschedule at the next local boundary.
+    if (!world && config.mascot.weather === 'auto' && !doc.hidden) {
+      const nextScene = petWorld.resolve(Date.now(), config.mascot.season, config.mascot.daypart);
+      if (nextScene && (config.mascot.season === 'auto' || config.mascot.daypart === 'auto')) {
+        weatherTimer = setTimeout(() => { if (snowBox?.isConnected) syncSnow(snowBox); }, Math.max(1000, nextScene.next - Date.now()));
+      }
     }
   }
   function alignRail(rail) {
@@ -124,10 +165,18 @@ function mountMascotCompanion() {
     if (!parent) return false;
     // The lower part of the rail is tucked behind the editor on desktop.
     const rect = rail?.getBoundingClientRect();
-    const bounds = rect?.width && rect.height && rail.dataset.composerRailPlacement !== 'below'
-      ? parent.getBoundingClientRect() : null;
-    const rise = bounds ? Math.max(0, Math.ceil(bounds.top + parent.clientTop - rect.top)) : 0;
+    const upper = rect?.width && rect.height && rail.dataset.composerRailPlacement !== 'below';
+    const bounds = upper || snowBox ? parent.getBoundingClientRect() : null;
+    const rise = upper ? Math.max(0, Math.ceil(bounds.top + parent.clientTop - rect.top)) : 0;
     const left = rise ? rect.left - bounds.left - parent.clientLeft : 0;
+    // The editor may be centered inside a much wider walking area.
+    if (!rise && snowBox && snowScene) {
+      const box = snowBox.getBoundingClientRect();
+      const style = snowScene.canvas.style;
+      style.setProperty('--cp-weather-left', (box.left - bounds.left - parent.clientLeft) + 'px');
+      style.setProperty('--cp-weather-top', (box.top - bounds.top - parent.clientTop) + 'px');
+      style.setProperty('--cp-weather-width', box.width + 'px');
+    }
     for (const layer of [stage, snowScene?.canvas]) {
       if (!layer) continue;
       if (!rise && !layer.hasAttribute('data-cp-above-rail')) continue;
@@ -161,7 +210,7 @@ function mountMascotCompanion() {
   function react(phase, demo=false) {
     const before=stage.dataset.task;
     stage.dataset.task=phase;
-    if (phase==='working' && !demo && before==='idle') { notify('send'); snowScene?.onBurst(); }
+    if (phase==='working' && !demo && before==='idle') notify('send');
     if (phase==='done') notify('task-finish',{preview:demo});
     if (phase==='error') notify('task-error');
     if (phase==='stopped') notify('task-stop');
@@ -209,8 +258,11 @@ function mountMascotCompanion() {
   function apply(composer, task, activity, demo=false) {
     const pet = config.mascot;
     const target = composer?.parentElement;
-    syncSnow(composer);
-    if (!config.enabled || !pet.enabled || !target) return releasePet();
+    if (!config.enabled || !pet.enabled || !target) {
+      releasePet();
+      syncSnow(composer);
+      return;
+    }
     let didTransfer = false, hopDir = 1;
     if (anchor !== target || sleepOnIdle !== pet.sleepOnIdle || !stage?.isConnected) {
       const prevAnchor = anchor;
@@ -267,8 +319,6 @@ function mountMascotCompanion() {
     const lineup=petLineup(pet);
     const roster = { minis:pet.minis };
     for(const kind of lineup)roster[species[kind]]=1;
-    const snow=pet.snow && moving();
-    setAttr(stage,'data-snow',snow?'1':null);
     const state = {
       mascot: mascotRig.encodeMascotSpec(roster), camp: camps[lineup[0]],
       lineup:pet.customTeam ? lineup : [],
@@ -278,7 +328,7 @@ function mountMascotCompanion() {
     };
     if (!rig) {
       state.hasWorld = () => config.mascot.season !== 'off';
-      state.dailyPose = kind => petWorld.routine(world?.current(),kind,Math.random());
+      state.dailyPose = kind => petWorld.routine(world?.current(),kind,Math.random(),stage.dataset.weather);
       rig = mascotRig.mountDualMascotStage(stage, state);
       scrollHold(scrolling);
     }
@@ -286,9 +336,20 @@ function mountMascotCompanion() {
     if (pet.season==='off') {
       world?.destroy(); world=null;
     } else {
-      world ??= petWorld.mount(stage);
+      world ??= petWorld.mount(stage, () => {
+        if (snowBox?.isConnected) syncSnow(snowBox);
+        if (stage) {
+          const w = resolveWeather(config.mascot);
+          setAttr(stage,'data-snow',w==='snow' && moving()?'1':null);
+          setAttr(stage,'data-weather',w!=='off' && moving()?w:null);
+        }
+      });
       world?.update(pet.season,pet.daypart);
     }
+    const activeW = resolveWeather(pet);
+    setAttr(stage,'data-snow',activeW==='snow' && moving()?'1':null);
+    setAttr(stage,'data-weather',activeW!=='off' && moving()?activeW:null);
+    syncSnow(composer);
     rest(idle);
     if (!preview && stage.dataset.task!==live) react(live,demo);
     const next = [pet.habitat, mode(), spectrum()].join(',');
@@ -300,6 +361,31 @@ function mountMascotCompanion() {
   function notify(event, data) {
     if (moving()) rig?.notify(event, data);
   }
+  // Read the committed selection once per frame, after the host has handled
+  // input and IME events. Never keep events, composed text or ranges alive.
+  function cancelWeatherInput() {
+    if (weatherFrame) cancelAnimationFrame(weatherFrame);
+    weatherFrame = 0;
+    typingEditor = pointer = null;
+    strongType = false;
+  }
+  function flushWeatherInput() {
+    const editor = typingEditor, strong = strongType, point = pointer;
+    weatherFrame = 0;
+    typingEditor = pointer = null;
+    strongType = false;
+    if (disposed || !moving() || doc.hidden || !snowScene?.canvas.isConnected || !snowBox?.isConnected) return;
+    if (editor && doc.activeElement === editor && snowBox.contains(editor) && !snowPaused()) {
+      const selection = doc.getSelection();
+      const range = selection?.rangeCount && editor.contains(selection.focusNode) ? selection.getRangeAt(0) : null;
+      const x = range ? range.getBoundingClientRect().left - snowScene.canvas.getBoundingClientRect().left : NaN;
+      snowScene.onType(x, strong);
+    }
+    if (point) snowScene.onPointer(point.x, point.y);
+  }
+  function scheduleWeatherInput() {
+    if (!weatherFrame) weatherFrame = requestAnimationFrame(flushWeatherInput);
+  }
   function type(ev) {
     const activeAnchor = anchor || snowAnchor;
     if ((!rig && !snowScene) || !moving() || ev.isComposing || !ev.target.matches?.(editorSel) || ev.target.parentElement?.closest(composerSel)?.parentElement !== activeAnchor) return;
@@ -310,21 +396,26 @@ function mountMascotCompanion() {
     lastType = now;
     rig?.onUserType(punctuation ? mark : '');
     if (snowScene && snowAnchor) {
-      const rect = doc.getSelection()?.rangeCount && doc.getSelection().getRangeAt(0).getBoundingClientRect();
-      const x = rect ? rect.left - snowScene.canvas.getBoundingClientRect().left : NaN;
-      snowScene.onType(x, punctuation);
+      typingEditor = ev.target;
+      strongType ||= punctuation;
+      scheduleWeatherInput();
     }
   }
   listen(doc, 'input', type, { capture:true });
   listen(doc, 'compositionend', type, { capture:true });
-  listen(doc, 'pointermove', ev => { if (snowScene) snowScene.onPointer(ev.clientX, ev.clientY); }, { passive:true });
-  listen(doc, 'keydown', ev => {
-    if (!rig && snowScene && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && snowBox?.contains(ev.target)) snowScene.onBurst();
-  }, { capture:true });
+  listen(doc, 'pointermove', ev => {
+    if (!snowScene || !moving() || doc.hidden) return;
+    pointer = { x: ev.clientX, y: ev.clientY };
+    scheduleWeatherInput();
+  }, { passive:true });
   for (const [t, ev] of [[doc, 'visibilitychange'], [win, 'blur'], [win, 'focus']]) {
     listen(t, ev, () => {
+      if (doc.hidden || ev === 'blur') cancelWeatherInput();
       snowScene?.setPaused(snowPaused());
-      if (ev !== 'blur') world?.sync();
+      if (ev !== 'blur') {
+        world?.sync();
+        if (!doc.hidden && snowBox?.isConnected) syncSnow(snowBox);
+      }
     });
   }
   listen(doc, 'click', ev => {
@@ -333,6 +424,7 @@ function mountMascotCompanion() {
   }, { capture:true });
   return {
     apply, rest, scrollHold, notify, alignRail, avoidDock, previewTask, destroy: release,
+    sendWeather() { snowScene?.onBurst(); },
     light: rim => rig?.setRimLight(rim),
     play(kind) {
       if (!rig) return false;

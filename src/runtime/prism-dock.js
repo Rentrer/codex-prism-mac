@@ -177,6 +177,11 @@ function mountPrismDock() {
     host.style.setProperty('--ag-dock-user-width',lastWidth+'px');
     syncDockSpace();
   }
+  function syncWeather(active) {
+    if (activeTab!=='mascot' || config.mascot.weather!=='auto') return;
+    const hint=main.querySelector('[data-auto-weather]');
+    if (hint) hint.textContent=autoWeatherNote(config.mascot,active);
+  }
   function setOpen(next,restore=true) {
     if (open===next) return;
     open=next;
@@ -190,6 +195,7 @@ function mountPrismDock() {
       schedulePosition();
       previous=doc.activeElement===host ? null : doc.activeElement;
       render(false);
+      syncWeather();
       panel.focus({preventScroll:true});
     } else {
       dismiss();
@@ -389,7 +395,7 @@ function mountPrismDock() {
     ? win.requestIdleCallback(() => { if (!disposed && !open) render(false, true); }, { timeout: 600 })
     : setTimeout(() => { if (!disposed && !open) render(false, true); }, 180);
   return {
-    apply, reposition: schedulePosition, schedulePosition, updateState, toast, offline:()=>mediaError('offline'),mediaError,
+    apply, syncWeather, reposition: schedulePosition, schedulePosition, updateState, toast, offline:()=>mediaError('offline'),mediaError,
     open(tab) { if (tab && views[tab]) show(tab); setOpen(true); },
     synced(media) {
       if (media && ui.busy) {

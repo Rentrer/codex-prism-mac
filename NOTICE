@@ -20,7 +20,8 @@ Notice of Modification (2026-12-19):
   - Integrated upstream XiGuaOhh/codex-prism v0.3.7 conversation usage isolation
     and independent native context ring toggle (crediting PR #10 by LHN-xiao-hai-tun).
   - Fixed root `:has()` invalidation in task-feedback CSS and Dot composer
-    detection, drawing on huan646943/obsidian-prism-for-codex, GPL-3.0-only,
+    detection, and added light rain & fireflies atmosphere weather scenes linked
+    with Little World, drawing on huan646943/obsidian-prism-for-codex, GPL-3.0-only,
     https://github.com/huan646943/obsidian-prism-for-codex/tree/codex-v0.2.28
 
 Notice of Modification (2026-12-18):

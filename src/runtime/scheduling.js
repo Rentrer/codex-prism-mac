@@ -188,7 +188,9 @@ function mountReadingClock(change,held,petChange) {
     const video=config.smartVideo && config.wallpaper.enabled && !config.wallpaper.scene && config.wallpaper.kind==='video';
     if (!config.enabled || doc.hidden || !(config.onDemand || video || config.mascot?.enabled)) return stop();
     scene.start();
-    if(config.mascot?.enabled) pets?.start();
+    // A weather-only scene still needs the quiet deadline when pets are hidden.
+    const weather=config.mascot?.weather;
+    if(config.mascot?.enabled || (config.onDemand && weather && weather!=='off')) pets?.start();
     else pets?.stop();
   }
   listen(doc,'pointermove',ev=>{

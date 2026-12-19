@@ -115,7 +115,8 @@ A background worker checks system, user and trusted project TOML settings and th
 
 - Enable **Look → Wallpaper colors** and choose a wallpaper in **Gallery**. The caret, composer rim, message bubbles and dock use its colors. Manual accents take priority. Turning sampling back on selects Theme. The theme supplies the accent when the wallpaper is off.
 - **Look → Liquid glass** adjusts optical refraction along the composer edge. Pointer highlights respect reduced motion. Reduced transparency disables the glass layer.
-- **Pets → Little world** adds a pixel cottage above the composer. It follows northern seasons and local time, changing at 05:00, 08:00, 12:00, 14:00, 17:00 and 20:00. Pin either setting or turn the scene off. Seasonal idle actions include catching petals, chasing bubbles, catching leaves and playing with snowflakes. Outfits, snowfall and desk ornaments remain independent.
+- **Pets → Little world** adds a pixel cottage above the composer. It follows northern seasons and local time, changing at 05:00, 08:00, 12:00, 14:00, 17:00 and 20:00. Pin either setting or turn the scene off. Seasonal idle actions include catching petals, chasing bubbles, catching leaves and playing with snowflakes. Outfits, weather and desk ornaments remain independent.
+- **Pets → Atmosphere weather** lets you choose blossoms, leaves, rain, fireflies or snow. Follow world brings spring blossoms, summer rain, autumn leaves and winter snow. Fireflies appear from dusk until dawn outside winter. Type or brush the composer edge to lift petals and leaves. Idle pets sometimes catch a petal, follow a firefly or shake off snow. Typing or starting a task interrupts the reaction. All five effects keep moving in the foreground, even with pets hidden. Weather pauses while idle when both performance mode and on-demand rendering are enabled.
 - **Pets → Task reactions** previews typing, cheering and a worried pose without sending a message. Smooth and Ultra react to the current turn. Only confirmed final responses trigger a celebration. Stopping gets a nod, recognized errors get a worried pose and unknown outcomes return to idle.
 - The smooth caret follows the editor font size. A 14px font uses a roughly 14px by 1.5px caret even beside attachments or tall placeholders.
 
@@ -154,7 +155,7 @@ Choose Smooth or Ultra for the inline speed graph, number transitions and amber 
 
 | Switch | Behavior |
 | --- | --- |
-| Render on demand | After about 4.8 seconds without interaction, rest idle pets and decorations in place. Pointer, keyboard or task activity wakes them. |
+| Render on demand | After about 4.8 seconds without interaction, pause idle pets and the glow. Weather continues outside performance mode. Pointer, keyboard or task activity wakes them. |
 | Adaptive video rate | Spectrum uses one 1080p player and switches between 30 fps for reading and 60 fps for interaction at one-second fragment boundaries. Playback speed stays constant. |
 | Freeze while scrolling | Hold the current video frame while scrolling through a thread. Scrolling inside the editor alone does not trigger this. |
 | Save power on blur | Pause video and decorations while the window is unfocused. Task status stays visible. To keep playing on blur, also turn off **Gallery → Pause video on blur**. |

@@ -26,7 +26,7 @@ function createMascotRender({
   stageState: { effects, timers, behavior, power, prefs, rim, perfStats },
   cast: { actors, miniCrabs, activeMainIds, activeMainActors },
   host: { isVramSleepState },
-  numbers: { max, min, round, abs, floor, sin, PI, clamp, nowMs, PX },
+  numbers: { max, min, round, abs, floor, sin, PI, clamp, nowMs, PX, TICK },
   choreography: { playSeq, seqStep, recordInteraction },
 }) {
   // Stage prism sparkles (0x0 reclaim when idle)
@@ -204,15 +204,18 @@ function createMascotRender({
       if (ek && rc.poseKey === effectivePose && rc.ek === ek && rc.cw === cw && rc.ch === ch) {
         perfStats.canvasSkips += 1; perfStats.evalSkips += 1; continue;
       }
+      const trip = behavior.stroll?.actor === a ? behavior.stroll : null;
       const layers = buildClipLayers(a.kind, effectivePose, localTick, {
-        clipTick: effects.inspectState || onDuty ? localTick : max(0, timers.tickIdx - a.clipStartTick),
+        weather: trip?.weather,
+        clipTick: trip?.phase === 'weather' ? round((now - trip.reactionAt) * 2 / TICK) / 2
+          : effects.inspectState || onDuty ? localTick : max(0, timers.tickIdx - a.clipStartTick),
         sym, blinkStage, breath, earTwitch, clawSnap,
         clipParam: a.clipParam, reduced: power.reducedMotion,
         crystal: crystalActive, crystalBob: cBob, eyeScan, noShadow: noSh,
         winter: dressed,
-        stride: behavior.stroll?.actor === a ? floor(abs(a.x - behavior.stroll.start) / (a.kind === 'whale' ? 7 : 5)) : undefined,
-        strollPhase: behavior.stroll?.actor === a ? behavior.stroll.phase : undefined,
-        dir: behavior.stroll?.actor === a ? (behavior.stroll.dir < 0 ? 'left' : 'right') : a.faceDir || (a.vx < 0 || a.patrolDir < 0 ? 'left' : 'right'),
+        stride: trip && trip.phase !== 'weather' ? floor(abs(a.x - trip.start) / (a.kind === 'whale' ? 7 : 5)) : undefined,
+        strollPhase: trip?.phase,
+        dir: trip ? (trip.dir < 0 ? 'left' : 'right') : a.faceDir || (a.vx < 0 || a.patrolDir < 0 ? 'left' : 'right'),
       });
 
       if (isChromaCat && !power.reducedMotion && (a.dragging || a.leap || a.y < -3 || st?.lift || (effectivePose === 'walk' && now < a.overrideUntil))) spawnChromaBurst(entCx(a), footYOf(a) - 6, 1, true);

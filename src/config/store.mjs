@@ -137,6 +137,12 @@ export function writeConfig(nextConfig, homeDir = os.homedir()) {
 export function updateConfigPatch(patch, homeDir = os.homedir()) {
   const cur = readConfig(homeDir);
   const src = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
+  const mascotPatch = src.mascot && typeof src.mascot === 'object' && !Array.isArray(src.mascot) ? { ...src.mascot } : {};
+  if (typeof mascotPatch.snow === 'boolean' && !Object.hasOwn(mascotPatch, 'weather')) {
+    mascotPatch.weather = mascotPatch.snow ? 'snow' : (cur.mascot?.weather === 'snow' ? 'off' : cur.mascot?.weather || 'off');
+  } else if (typeof mascotPatch.weather === 'string' && !Object.hasOwn(mascotPatch, 'snow')) {
+    mascotPatch.snow = mascotPatch.weather === 'snow';
+  }
   const merged = {
     ...cur,
     ...src,
@@ -146,7 +152,7 @@ export function updateConfigPatch(patch, homeDir = os.homedir()) {
     },
     mascot: {
       ...cur.mascot,
-      ...(src.mascot && typeof src.mascot === 'object' && !Array.isArray(src.mascot) ? src.mascot : {}),
+      ...mascotPatch,
     },
   };
   return writeConfig(merged, homeDir);

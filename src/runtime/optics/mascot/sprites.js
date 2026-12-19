@@ -232,6 +232,10 @@ function createMascotSprites({ max, min, round, abs, floor, sin, PI, isFin, isFn
   PROPS.bubble = F(['.bbb.','bWEAb','b..Ab','b.AAb','.bbb.'],0,0);
   PROPS.maple = F(['..Y..','Y.f.Y','fYfYf','.fff.','..n..'],0,0);
   PROPS.flake = F(['b.b.b','.WWW.','bWEWb','.WWW.','b.b.b'],0,0);
+  PROPS.drizzle = F(['..b.','..A.','.b..','.A..'],0,0);
+  PROPS.spray = F(['..b..','b...b','.A.A.'],0,0);
+  PROPS.glowBug = F(['.y.','yVy','.y.'],0,0);
+  PROPS.glowWings = F(['b...b','.yVy.','..y..'],0,0);
   const SYMS = _A.s;
   const MINI_SPRITES = _A.m;
   const MINI_ANIM_FRAMES = _A.ma;

@@ -77,10 +77,12 @@ function mountConversation() {
     session.home = isHomeComposer(session.composer);
     wasHome = session.home;
     syncHomeLayout();
-    const rail = session.home && (config.mascot.enabled || config.mascot.snow)
+    const hasWeather = (config.mascot.weather && config.mascot.weather !== 'off') || config.mascot.snow;
+    const rail = session.home && (config.mascot.enabled || hasWeather)
       ? session.composer.closest('[data-composer-placement="home"],[data-codex-composer-root],[class*="group/home-composer-layout"]')?.querySelector(railSel)
       : null;
     const targets = new Set([...candidates, ...(session.pane ? [session.pane] : [])]);
+    if (hasWeather && session.composer?.parentElement) targets.add(session.composer.parentElement);
     if (rail) targets.add(rail);
     for (const el of observed) if (!targets.has(el)) { resize.unobserve(el); observed.delete(el); }
     for (const el of targets) if (!observed.has(el)) { observed.add(el); resize.observe(el); }
@@ -178,6 +180,7 @@ function mountConversation() {
   }
   let lastRefreshSig = '';
   function refresh() {
+    if (!config.enabled) mascot.destroy();
     readingClock.apply();
     if (!config.enabled || !config.inputPriority) endTyping();
     focusBudget();

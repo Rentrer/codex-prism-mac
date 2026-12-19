@@ -17,6 +17,15 @@ function createMascotScheduler({
     timers.tickIdx += 1; updateBalance(); ecoTick(now);
     const walker = behavior.stroll && advanceStroll(now);
     renderAllFrames(now, power.resting ? walker : null);
+    // Only interpolate the reacting pet. Physics, walking and other pets stay
+    // on the normal clock. Never replay an overdue frame after an interruption.
+    const trip = behavior.stroll;
+    if (trip?.phase === 'weather') later(TICK / 2, () => {
+      const at = nowMs();
+      if (behavior.stroll === trip && at - now < TICK && strollEnabled() && !isHbPaused(at)) {
+        renderAllFrames(at, trip.actor);
+      }
+    });
     syncHeartbeat(now);
   };
   function syncHeartbeat(now = nowMs()) {

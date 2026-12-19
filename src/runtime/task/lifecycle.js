@@ -194,6 +194,8 @@ function createTaskLifecycle(task, view, drawer, {
     if (waking && state.phase === 'idle') triggerPendingReturn();
     syncRatePolicy();
     paint(task.demo || task.live, start);
+    // Only a confirmed transition should trigger weather, independent of pet reactions.
+    if (start && !task.demo) mascot.sendWeather?.();
   }
 
   function preview(activity) {

@@ -87,9 +87,17 @@ function runWithThemeTransition(fn) {
 let lastAppliedJson = '';
 function patchConfig(patch, save = true) {
   const prevTheme = mode(), prevSkin = palette();
+  const mascotPatch = patch.mascot ? { ...patch.mascot } : null;
+  if (mascotPatch) {
+    if (typeof mascotPatch.snow === 'boolean' && !Object.hasOwn(mascotPatch, 'weather')) {
+      mascotPatch.weather = mascotPatch.snow ? 'snow' : (config.mascot.weather === 'snow' ? 'off' : config.mascot.weather);
+    } else if (typeof mascotPatch.weather === 'string' && !Object.hasOwn(mascotPatch, 'snow')) {
+      mascotPatch.snow = mascotPatch.weather === 'snow';
+    }
+  }
   config = { ...config, ...patch,
     wallpaper: { ...config.wallpaper, ...patch.wallpaper },
-    mascot: { ...config.mascot, ...patch.mascot },
+    mascot: { ...config.mascot, ...mascotPatch },
   };
   if (!save && isSliderOnlyPatch(patch)) {
     lastAppliedJson = JSON.stringify(config);

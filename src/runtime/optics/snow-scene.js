@@ -1,8 +1,12 @@
-/* Codex Prism · GPL-3.0-only · 2026-12-14
- * Winter snow scene above the composer: smooth organic snowdrift hugging the
- * rounded input edge, soft glowing snowfall, and Obsidian Prism's 3-layer
- * powdery mist/dust/flake snow-shedding FX (adapted from RMvdesi/obsidian-prism). */
+/* Codex Prism · GPL-3.0-only · 2026-12-14 · Modified 2026-12-19
+ * Atmosphere weather stage above the composer:
+ * - snow: organic snowdrift hugging the rounded input edge, soft glowing snowfall,
+ *   and Obsidian Prism's 3-layer powdery mist/dust/flake snow-shedding FX
+ *   (adapted from RMvdesi/obsidian-prism).
+ * - rain & fireflies: slanted light rain with composer-edge micro splashes and
+ *   warm breathing fireflies (inspired by huan646943/obsidian-prism-for-codex, GPL-3.0-only). */
 const snowSceneCore = (() => {
+  const supports = mode => ['snow','rain','fireflies','sakura','leaves'].includes(mode);
   const SKY_H = 132;
   const FALL_H = 92;
   const CANVAS_H = SKY_H + FALL_H;
@@ -10,7 +14,31 @@ const snowSceneCore = (() => {
   const MAX_HEIGHT = 13;
   const MAX_EXTRA = 2.5;
   const MAX_PARTICLES = 128;
-  const FRAME_GAP_MS = 22;
+  const RAIN_SLANT = Math.tan(Math.PI / 18);
+  const RAIN_TABLE = [
+    [4, 1370, 276, 14, 0.79], [13, 1040, 655, 19, 0.62], [22, 1670, 830, 11, 0.74],
+    [33, 1210, 1031, 22, 0.90], [43, 1440, 51, 14, 0.75], [54, 1090, 508, 17, 0.88],
+    [65, 1490, 1028, 12, 0.69], [74, 1280, 382, 20, 0.86], [85, 1720, 613, 13, 0.68],
+    [94, 1190, 919, 16, 0.81],
+  ];
+  const FIREFLY_TABLE = [
+    [9, 64, 8200, 1320, 18, 0.82], [23, 37, 11000, 7820, -15, 0.64],
+    [31, 52, 10400, 4580, 16, 0.69], [37, 79, 9500, 5120, 13, 0.72],
+    [53, 48, 7600, 3040, -20, 0.86], [66, 68, 12000, 6740, 21, 0.72],
+    [73, 43, 9900, 5720, -16, 0.67], [81, 35, 8900, 2400, 14, 0.69],
+    [93, 60, 10200, 8190, -19, 0.80],
+  ];
+  const linear = k => k;
+  const easeInOut = k => k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+  const easeOut = k => 1 - (1 - k) * (1 - k);
+  function track(points, t, ease) {
+    let i = 1;
+    while (i < points.length - 1 && t > points[i][0]) i++;
+    const [from, ...start] = points[i - 1];
+    const [to, ...end] = points[i];
+    const k = ease(Math.max(0, Math.min(1, (t - from) / Math.max(1e-6, to - from))));
+    return start.map((v, idx) => v + (end[idx] - v) * k);
+  }
 
   function hash(n) {
     const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
@@ -89,18 +117,25 @@ const snowSceneCore = (() => {
     let back = new Float32Array(0);
     let heights = new Float32Array(0);
     let flakes = [];
+    let rainDrops = [];
+    let fireflies = [];
+    let foliage = [];
+    const falling = () => weather === 'sakura' || weather === 'leaves';
     const pool = [];
     let writeCursor = 0;
-    let spriteTheme = '', mistSprite = null, dustSprite = null;
+    let weather = supports(opts.weather) ? opts.weather : 'snow';
+    let spriteTheme = '', mistSprite = null, dustSprite = null, rainSprite = null, fireflySprite = null;
     let moving = opts.moving !== false;
     let dark = opts.dark !== false;
     let paused = !!opts.paused;
-    let frameId = 0, loopTimer = 0, lastPaint = 0, simTime = 0, lastBrush = 0, lastPointerX = null;
+    let frameId = 0, lastPaint = null, simTime = 0, clockMs = 0, lastBrush = 0, lastPointerCheck = 0, lastPointerX = null;
+    let cachedRect = null, cachedRectAt = 0;
     let destroyed = false;
+    canvas.setAttribute('data-weather', weather);
 
     function ensureSprites() {
       const key = dark ? 'dark' : 'light';
-      if (spriteTheme === key && mistSprite && dustSprite) return;
+      if (spriteTheme === key && mistSprite && dustSprite && rainSprite && fireflySprite) return;
       spriteTheme = key;
       mistSprite = bakeRadialSprite(d, 32, dark
         ? [[0, 'rgba(238,246,255,0.92)'], [0.28, 'rgba(220,236,255,0.58)'], [0.58, 'rgba(206,228,252,0.20)'], [0.82, 'rgba(196,222,250,0.05)'], [1, 'rgba(196,222,250,0)']]
@@ -108,6 +143,12 @@ const snowSceneCore = (() => {
       dustSprite = bakeRadialSprite(d, 12, dark
         ? [[0, 'rgba(255,255,255,0.98)'], [0.42, 'rgba(226,240,255,0.44)'], [1, 'rgba(220,236,255,0)']]
         : [[0, 'rgba(156,188,220,0.82)'], [0.42, 'rgba(176,204,232,0.34)'], [1, 'rgba(186,212,236,0)']]);
+      rainSprite = bakeRadialSprite(d, 12, dark
+        ? [[0, 'rgba(227,246,255,0.96)'], [0.45, 'rgba(165,203,229,0.52)'], [1, 'rgba(165,203,229,0)']]
+        : [[0, 'rgba(168,204,232,0.92)'], [0.45, 'rgba(79,129,177,0.46)'], [1, 'rgba(79,129,177,0)']]);
+      fireflySprite = bakeRadialSprite(d, 32, dark
+        ? [[0, 'rgba(255,244,200,0.98)'], [0.18, 'rgba(255,214,128,0.90)'], [0.42, 'rgba(255,214,128,0.46)'], [1, 'rgba(255,214,128,0)']]
+        : [[0, 'rgba(224,162,48,0.96)'], [0.22, 'rgba(182,122,24,0.80)'], [0.48, 'rgba(161,107,19,0.36)'], [1, 'rgba(161,107,19,0)']]);
     }
 
     function flakeCount(pxWidth) {
@@ -167,6 +208,8 @@ const snowSceneCore = (() => {
       width = nextW;
       dpr = nextDpr;
       radius = nextRadius;
+      cachedRect = null;
+      cachedRectAt = 0;
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(CANVAS_H * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -174,9 +217,83 @@ const snowSceneCore = (() => {
       base = buildSnowProfile(cols, radius, STEP, 2.3);
       back = buildSnowProfile(cols, radius, STEP, 5.1);
       heights = new Float32Array(base);
+      layoutFoliage();
       const target = flakeCount(width);
       flakes = Array.from({ length: target }, () => makeFlake(true));
+      rainDrops = RAIN_TABLE.map(([xPct, period, phase, size, intensity], i) => {
+        const x = (xPct / 100) * width;
+        const inset = i === 0 || i === RAIN_TABLE.length - 1 ? 4 : 0;
+        return [x, period, phase, size, intensity, inset];
+      });
+      fireflies = FIREFLY_TABLE.map(([xPct, yPct, period, phase, dist, intensity]) => [
+        (xPct / 100) * width, (yPct / 100) * SKY_H, period, phase, dist, intensity,
+      ]);
       return true;
+    }
+
+    // Stagger depth, wind and fall periods so nearby pieces do not move as a sheet.
+    function layoutFoliage() {
+      if (!falling()) { foliage = []; return; }
+      const leaf = weather === 'leaves';
+      const count = Math.max(5, Math.min(28, Math.round(width / (leaf ? 62 : 40))));
+      foliage = Array.from({length:count}, (_,i) => ({
+        x: width * (i + 0.5) / count,
+        phase: hash(i+12), spin: hash(i+40)*6.28,
+        frequency: (leaf ? 1.45 : 1.05) + hash(i+56)*0.65,
+        duration: (leaf ? 4.2 : 5.6) + hash(i+19)*3.4,
+        size: (leaf ? 9 : 6) + hash(i+7)*4,
+        swing: (leaf ? 26 : 14) + hash(i+32)*17,
+      }));
+    }
+
+    // A notched cherry petal or a lobed maple leaf, with a contrasting fold.
+    function drawFoliage(x,y,size,angle,tilt,tone) {
+      const leaf = weather === 'leaves';
+      ctx.save();
+      ctx.translate(x,y);
+      ctx.rotate(angle);
+      ctx.scale(size / 12, size / 12 * tilt);
+      ctx.fillStyle = leaf
+        ? (tone < 0.5 ? '#efa033' : '#df6234')
+        : (dark ? (tone < 0.5 ? '#ffb7ce' : '#ffe0eb') : (tone < 0.5 ? '#e86698' : '#ef8eac'));
+      ctx.beginPath();
+      if (leaf) {
+        ctx.moveTo(0,-7);
+        ctx.lineTo(2,-3); ctx.lineTo(4,-4); ctx.lineTo(3,0);
+        ctx.lineTo(6,-1); ctx.lineTo(5,2); ctx.lineTo(6,3);
+        ctx.lineTo(1,4); ctx.lineTo(-1,4);
+        ctx.lineTo(-6,3); ctx.lineTo(-5,2); ctx.lineTo(-6,-1);
+        ctx.lineTo(-3,0); ctx.lineTo(-4,-4); ctx.lineTo(-2,-3);
+      } else {
+        ctx.moveTo(0,6);
+        ctx.bezierCurveTo(-7,2,-6,-10,0,-4);
+        ctx.bezierCurveTo(5,-10,8,0,0,6);
+      }
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = leaf ? '#803511bb' : '#b5377380';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(0,leaf ? 7 : 5);
+      ctx.quadraticCurveTo(-1,2,0,leaf ? -4 : 0);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function paintFoliage() {
+      const leaf = weather === 'leaves';
+      const breeze = 13 * Math.sin(simTime*0.8);
+      for (const f of foliage) {
+        const t = (simTime / f.duration + f.phase) % 1;
+        const wave = simTime * f.frequency + f.spin;
+        const x = f.x + f.swing * Math.sin(wave) + breeze;
+        const y = -6 + t * (SKY_H+6) + 3 * Math.sin(2*wave);
+        const fade = Math.min(1,t*6,(1-t)*9,x/20,(width-x)/20);
+        if (fade <= 0) continue;
+        ctx.globalAlpha = fade * (0.58 + 0.34*f.phase);
+        drawFoliage(x,y,f.size,leaf ? 1.35*Math.sin(wave-0.35) : wave*0.8,
+          0.65 + 0.35*Math.cos(wave*1.74),f.phase);
+      }
+      ctx.globalAlpha = 1;
     }
 
     function ridgeAtX(px) {
@@ -280,13 +397,67 @@ const snowSceneCore = (() => {
       }
     }
 
+    function emitAtmosphereReact(cx, count, windBias = 0) {
+      if (!moving || !width) return;
+      const pad = Math.max(14, radius * 0.8);
+      const x0 = Math.max(pad, Math.min(width - pad, cx));
+      const baseY = SKY_H + cornerDropAt(x0) - 1;
+      const R = Math.random;
+      if (falling()) {
+        for (let i=0; i<Math.ceil(count/2); i++) {
+          pushParticle({
+            kind:5, x:x0+(R()-0.5)*18, y:baseY-4,
+            vx:windBias+(R()-0.5)*42, vy:-36-R()*26,
+            r:(weather==='leaves'?8:5)+R()*3, alpha:0.95,
+            age:0, life:0.8+R()*0.36, sway:18, freq:5, phase:R()*6.28, drag:0.8, g:76,
+          });
+        }
+      } else if (weather === 'rain') {
+        for (let i = 0; i < count; i++) {
+          pushParticle({
+            kind: 3,
+            x: x0 + (R() - 0.5) * 18,
+            y: baseY,
+            vx: windBias * 0.4 + (R() - 0.5) * 46,
+            vy: -(18 + R() * 26),
+            r: 0.9 + R() * 0.7,
+            alpha: 0.62 + R() * 0.25,
+            age: 0,
+            life: 0.28 + R() * 0.16,
+            sway: 0, freq: 0, phase: 0,
+            drag: 1.4, g: 135,
+          });
+        }
+      } else if (weather === 'fireflies') {
+        for (let i = 0; i < Math.max(1, Math.round(count * 0.5)); i++) {
+          pushParticle({
+            kind: 4,
+            x: x0 + (R() - 0.5) * 28,
+            y: baseY - 6 - R() * 14,
+            vx: windBias * 0.25 + (R() - 0.5) * 16,
+            vy: -(10 + R() * 14),
+            r: 2.6 + R() * 2.0,
+            alpha: 0.65 + R() * 0.25,
+            age: 0,
+            life: 0.72 + R() * 0.45,
+            sway: 8 + R() * 8, freq: 2.6 + R() * 1.8, phase: R() * 6.283,
+            drag: 1.1, g: -6,
+          });
+        }
+      }
+    }
+
     function onType(localX, strong = false) {
       if (destroyed || !moving || paused || !width) return;
       const pad = Math.max(16, radius);
       const x = Number.isFinite(localX) ? Math.max(pad, Math.min(width - pad, localX))
         : pad + Math.random() * Math.max(12, width - pad * 2);
-      dent(x, strong ? 1.8 : 1.0, strong ? 6 : 4);
-      emitShed(x, strong ? 7 : 4, strong ? 11 : 7, strong ? 3 : 1, strong ? 1.15 : 0.9, strong ? -12 : -4, 0);
+      if (weather === 'snow') {
+        dent(x, strong ? 1.8 : 1.0, strong ? 6 : 4);
+        emitShed(x, strong ? 7 : 4, strong ? 11 : 7, strong ? 3 : 1, strong ? 1.15 : 0.9, strong ? -12 : -4, 0);
+      } else {
+        emitAtmosphereReact(x, strong ? 6 : 3, 0);
+      }
       ensureLoop();
     }
 
@@ -294,20 +465,31 @@ const snowSceneCore = (() => {
       if (destroyed || !moving || paused || !width) return;
       const pad = Math.max(20, radius + 6);
       const usable = Math.max(20, width - pad * 2);
-      const stops = 7;
+      const stops = weather === 'snow' ? 7 : 5;
       for (let i = 0; i < stops; i++) {
         const x = pad + (usable * (i + 0.5)) / stops + (Math.random() - 0.5) * 20;
-        dent(x, 1.35, 5);
-        emitShed(x, 3, 5, 1, 1.1, -18, (Math.random() - 0.5) * 22);
+        if (weather === 'snow') {
+          dent(x, 1.35, 5);
+          emitShed(x, 3, 5, 1, 1.1, -18, (Math.random() - 0.5) * 22);
+        } else {
+          emitAtmosphereReact(x, 3, (Math.random() - 0.5) * 16);
+        }
       }
       ensureLoop();
     }
 
     function onPointer(clientX, clientY) {
-      if (destroyed || !moving || paused || !width) return;
+      if (destroyed || !moving || !width || (paused && !opts.onBrush)) return;
       const now = performance.now();
-      if (now - lastBrush < 45) return;
-      const rect = canvas.getBoundingClientRect();
+      if (now - lastBrush < 45 || now - lastPointerCheck < 32) return;
+      lastPointerCheck = now;
+      // Bound layout reads while waiting for a brush, even far from the editor.
+      if (paused) lastBrush = now;
+      if (!cachedRect || now - cachedRectAt > 350) {
+        cachedRect = canvas.getBoundingClientRect();
+        cachedRectAt = now;
+      }
+      const rect = cachedRect;
       if (!rect.width) return;
       const ly = clientY - rect.top;
       if (ly < SKY_H - 24 || ly > SKY_H + 10) {
@@ -315,33 +497,45 @@ const snowSceneCore = (() => {
         return;
       }
       const lx = clientX - rect.left;
-      if (lx < radius * 0.3 || lx > width - radius * 0.3) return;
+      if (lx < radius * 0.3 || lx > width - radius * 0.3) {
+        lastPointerX = null;
+        return;
+      }
       const dx = lastPointerX === null ? 0 : lx - lastPointerX;
       lastPointerX = lx;
+      if (paused || Math.abs(dx) >= 3) opts.onBrush?.();
+      if (paused) return;
       if (Math.abs(dx) < 3) return;
       lastBrush = now;
-      dent(lx, 0.8, 4);
-      emitShed(lx, 2, 4, 1, 0.85, -10, Math.max(-40, Math.min(40, dx * 1.6)));
+      if (weather === 'snow') {
+        dent(lx, 0.8, 4);
+        emitShed(lx, 2, 4, 1, 0.85, -10, Math.max(-40, Math.min(40, dx * 1.6)));
+      } else {
+        emitAtmosphereReact(lx, 2, Math.max(-30, Math.min(30, dx * 1.2)));
+      }
       ensureLoop();
     }
 
     function step(dt) {
       simTime += dt;
-      for (let i = 0; i < cols; i++) {
-        if (heights[i] < base[i]) heights[i] = Math.min(base[i], heights[i] + 0.45 * dt);
-      }
-      for (let i = 0; i < flakes.length; i++) {
-        const f = flakes[i];
-        f.y += f.vy * dt;
-        const sway = Math.cos(simTime * f.freq + f.phase) * f.amp * f.freq;
-        f.x += (f.vx + sway * 0.42) * dt;
-        if (f.x < 4) f.x = width - 4;
-        else if (f.x > width - 4) f.x = 4;
-        const col = Math.max(0, Math.min(cols - 1, Math.round(f.x / STEP)));
-        const surfaceY = SKY_H + cornerDropAt(f.x) - (heights[col] || 0);
-        if (f.y >= surfaceY) {
-          deposit(col, 0.22);
-          flakes[i] = makeFlake(false);
+      clockMs += dt * 1000;
+      if (weather === 'snow') {
+        for (let i = 0; i < cols; i++) {
+          if (heights[i] < base[i]) heights[i] = Math.min(base[i], heights[i] + 0.45 * dt);
+        }
+        for (let i = 0; i < flakes.length; i++) {
+          const f = flakes[i];
+          f.y += f.vy * dt;
+          const sway = Math.cos(simTime * f.freq + f.phase) * f.amp * f.freq;
+          f.x += (f.vx + sway * 0.42) * dt;
+          if (f.x < 4) f.x = width - 4;
+          else if (f.x > width - 4) f.x = 4;
+          const col = Math.max(0, Math.min(cols - 1, Math.round(f.x / STEP)));
+          const surfaceY = SKY_H + cornerDropAt(f.x) - (heights[col] || 0);
+          if (f.y >= surfaceY) {
+            deposit(col, 0.22);
+            flakes[i] = makeFlake(false);
+          }
         }
       }
       let writeIdx = 0;
@@ -400,90 +594,189 @@ const snowSceneCore = (() => {
       return { start, end, sx, ex, sy, ey };
     }
 
-    function paint() {
-      if (destroyed || !ctx || !width) return;
-      ensureSprites();
-      ctx.clearRect(0, 0, width, CANVAS_H);
-      const canDrawImg = typeof ctx.drawImage === 'function' && mistSprite && dustSprite;
-
-      // 1. Soft glowing falling snowflakes in the sky above the composer.
-      for (let i = 0; i < flakes.length; i++) {
-        const f = flakes[i];
-        if (f.y < -4 || f.y > SKY_H + 8) continue;
-        const topFade = Math.min(1, Math.max(0, (f.y + 4) / 38));
-        const sideFade = Math.min(1, Math.min(f.x, width - f.x) / 22);
-        const a = f.alpha * topFade * sideFade * (dark ? 0.94 : 0.62);
-        if (a <= 0.015) continue;
-        ctx.globalAlpha = a;
-        if (canDrawImg) {
-          const rad = f.r * 1.75;
-          ctx.drawImage(dustSprite, f.x - rad, f.y - rad, rad * 2, rad * 2);
-        } else if (typeof ctx.arc === 'function') {
-          ctx.fillStyle = dark ? '#eef6ff' : '#94b8dc';
+    function paintRain(canDrawImg) {
+      const rainRgb = dark ? '165,203,229' : '79,129,177';
+      const glintRgb = dark ? '227,246,255' : '168,204,232';
+      for (let i = 0; i < rainDrops.length; i++) {
+        const [x, period, phase, size, intensity, inset] = rainDrops[i];
+        const t = ((clockMs + phase) % period) / period;
+        const floor = SKY_H + cornerDropAt(x) - inset;
+        if (t > 0.17 && t < 0.68) {
+          const fall = Math.max(0, (0.67 - t) / 0.5);
+          const [alpha] = track([[0.17, 0], [0.29, intensity], [0.67, intensity], [0.68, 0]], t, linear);
+          const botX = x + 22 * fall;
+          const botY = floor - 124 * fall;
+          const topX = botX + RAIN_SLANT * size;
+          const topY = botY - size;
+          ctx.globalAlpha = alpha * (dark ? 0.92 : 0.78);
+          const grad = ctx.createLinearGradient(topX, topY, botX, botY);
+          grad.addColorStop(0, `rgba(${rainRgb},0)`);
+          grad.addColorStop(0.55, `rgba(${rainRgb},0.36)`);
+          grad.addColorStop(0.96, `rgba(${rainRgb},0.96)`);
+          grad.addColorStop(1, `rgba(${rainRgb},0)`);
+          ctx.strokeStyle = grad;
+          ctx.lineWidth = 1.65;
           ctx.beginPath();
-          ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+          ctx.moveTo(topX, topY);
+          ctx.lineTo(botX, botY);
+          ctx.stroke();
+          if (canDrawImg) {
+            ctx.globalAlpha = alpha * 0.75;
+            ctx.drawImage(rainSprite, botX - 2.2, botY - 3.6, 4.4, 4.4);
+          } else if (typeof ctx.arc === 'function') {
+            ctx.fillStyle = `rgba(${glintRgb},0.75)`;
+            ctx.beginPath();
+            ctx.arc(botX, botY - 1.5, 1.1, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        if (t > 0.67 && t < 0.87) {
+          const [alpha] = track([[0.67, 0], [0.70, intensity], [0.87, 0]], t, easeOut);
+          const [lift, sx, sy] = track([[0.67, 0, 0.1, 0.2], [0.76, -1, 0.65, 0.78], [0.87, 0, 1.05, 0.28]], t, easeOut);
+          const cy = floor + lift;
+          ctx.globalAlpha = alpha * (dark ? 0.92 : 0.78);
+          for (const [ox, oy, rad] of [[-8.1, -7.2, 1.35], [-3.3, -9.8, 1.5], [4.2, -8.1, 1.45], [8.4, -5.9, 1.3]]) {
+            const px = x + ox * sx;
+            const py = cy + oy * sy;
+            if (canDrawImg) {
+              ctx.drawImage(rainSprite, px - rad, py - rad, rad * 2, rad * 2);
+            } else if (typeof ctx.arc === 'function') {
+              ctx.fillStyle = `rgba(${rainRgb},0.9)`;
+              ctx.beginPath();
+              ctx.arc(px, py, rad * 0.7, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+          // Soft flat ripple along the composer edge
+          const rw = 8 * sx;
+          ctx.strokeStyle = `rgba(${rainRgb},0.7)`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(x - rw, cy);
+          ctx.lineTo(x + rw, cy);
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function paintFireflies(canDrawImg) {
+      for (let i = 0; i < fireflies.length; i++) {
+        const [x, y, period, phase, dist, intensity] = fireflies[i];
+        const t = ((clockMs + phase) % period) / period;
+        const [dx, dy, size] = track([[0, -5, 7, 7.2], [0.42, dist, -14, 12], [1, -5, 7, 7.2]], t, easeInOut);
+        const [alpha] = track([
+          [0, 0], [0.22, intensity * 0.55], [0.42, intensity], [0.61, 0.12], [0.74, intensity * 0.7], [1, 0],
+        ], t, easeInOut);
+        if (alpha <= 0.015) continue;
+        const cx = x + dx;
+        const cy = Math.max(8, Math.min(SKY_H - 6, y + dy));
+        const rad = size * 0.65;
+        ctx.globalAlpha = alpha * (dark ? 0.96 : 0.84);
+        if (canDrawImg) {
+          ctx.drawImage(fireflySprite, cx - rad, cy - rad, rad * 2, rad * 2);
+        } else if (typeof ctx.arc === 'function') {
+          ctx.fillStyle = dark ? '#ffd680' : '#a16b13';
+          ctx.beginPath();
+          ctx.arc(cx, cy, rad * 0.5, 0, Math.PI * 2);
           ctx.fill();
         }
       }
       ctx.globalAlpha = 1;
+    }
 
-      // 2. Plush, smooth organic snowdrift resting along the rounded top edge of the composer.
-      if (cols > 2) {
-        // Subtle distant back ridge on dark surfaces only (keeps light backgrounds crisp and ghost-free).
-        if (dark && traceSmoothRidge(back, -0.9, 0.82)) {
-          ctx.fillStyle = 'rgba(198,220,248,0.22)';
-          ctx.fill();
-        }
-        // Main snowbank body with soft volumetric ambient lift instead of a hard light-mode outline.
-        const span = traceSmoothRidge(heights, 0, 1);
-        if (span) {
-          const grad = ctx.createLinearGradient(0, SKY_H - 12, 0, SKY_H + 2);
-          if (dark) {
-            grad.addColorStop(0, '#ffffff');
-            grad.addColorStop(0.45, '#f2f7ff');
-            grad.addColorStop(0.82, '#dceaf9');
-            grad.addColorStop(1, '#c4d8f0');
-            ctx.shadowColor = 'rgba(180,214,255,0.24)';
-            ctx.shadowBlur = 5;
-            ctx.shadowOffsetX = 0;
-            ctx.shadowOffsetY = -0.5;
-          } else {
-            grad.addColorStop(0, '#ffffff');
-            grad.addColorStop(0.42, '#f4f8fe');
-            grad.addColorStop(0.82, '#e2edf9');
-            grad.addColorStop(1, '#d3e3f5');
-            ctx.shadowColor = 'rgba(104,142,188,0.28)';
-            ctx.shadowBlur = 6;
-            ctx.shadowOffsetX = 0;
-            ctx.shadowOffsetY = -0.5;
-          }
-          ctx.fillStyle = grad;
-          ctx.fill();
-          ctx.shadowBlur = 0;
-          ctx.shadowOffsetY = 0;
-          ctx.shadowColor = 'transparent';
+    function paint() {
+      if (destroyed || !ctx || !width) return;
+      ensureSprites();
+      ctx.clearRect(0, 0, width, CANVAS_H);
+      const canDrawImg = typeof ctx.drawImage === 'function' && mistSprite && dustSprite && rainSprite && fireflySprite;
 
-          // Delicate upper specular rim on dark surfaces; light mode relies on soft volume shadow.
-          if (dark) {
+      if (falling()) {
+        paintFoliage();
+      } else if (weather === 'rain') {
+        paintRain(canDrawImg);
+      } else if (weather === 'fireflies') {
+        paintFireflies(canDrawImg);
+      } else {
+        // 1. Soft glowing falling snowflakes in the sky above the composer.
+        for (let i = 0; i < flakes.length; i++) {
+          const f = flakes[i];
+          if (f.y < -4 || f.y > SKY_H + 8) continue;
+          const topFade = Math.min(1, Math.max(0, (f.y + 4) / 38));
+          const sideFade = Math.min(1, Math.min(f.x, width - f.x) / 22);
+          const a = f.alpha * topFade * sideFade * (dark ? 0.94 : 0.62);
+          if (a <= 0.015) continue;
+          ctx.globalAlpha = a;
+          if (canDrawImg) {
+            const rad = f.r * 1.75;
+            ctx.drawImage(dustSprite, f.x - rad, f.y - rad, rad * 2, rad * 2);
+          } else if (typeof ctx.arc === 'function') {
+            ctx.fillStyle = dark ? '#eef6ff' : '#94b8dc';
             ctx.beginPath();
-            ctx.moveTo(span.sx, span.sy);
-            let prevX = span.sx, prevY = span.sy;
-            for (let i = span.start; i <= span.end; i++) {
-              const x = Math.min(width, i * STEP);
-              const y = SKY_H + cornerDropAt(x) - heights[i];
-              ctx.quadraticCurveTo(prevX, prevY, (prevX + x) * 0.5, (prevY + y) * 0.5);
-              prevX = x;
-              prevY = y;
+            ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.globalAlpha = 1;
+
+        // 2. Plush, smooth organic snowdrift resting along the rounded top edge of the composer.
+        if (cols > 2) {
+          // Subtle distant back ridge on dark surfaces only (keeps light backgrounds crisp and ghost-free).
+          if (dark && traceSmoothRidge(back, -0.9, 0.82)) {
+            ctx.fillStyle = 'rgba(198,220,248,0.22)';
+            ctx.fill();
+          }
+          // Main snowbank body with soft volumetric ambient lift instead of a hard light-mode outline.
+          const span = traceSmoothRidge(heights, 0, 1);
+          if (span) {
+            const grad = ctx.createLinearGradient(0, SKY_H - 12, 0, SKY_H + 2);
+            if (dark) {
+              grad.addColorStop(0, '#ffffff');
+              grad.addColorStop(0.45, '#f2f7ff');
+              grad.addColorStop(0.82, '#dceaf9');
+              grad.addColorStop(1, '#c4d8f0');
+              ctx.shadowColor = 'rgba(180,214,255,0.24)';
+              ctx.shadowBlur = 5;
+              ctx.shadowOffsetX = 0;
+              ctx.shadowOffsetY = -0.5;
+            } else {
+              grad.addColorStop(0, '#ffffff');
+              grad.addColorStop(0.42, '#f4f8fe');
+              grad.addColorStop(0.82, '#e2edf9');
+              grad.addColorStop(1, '#d3e3f5');
+              ctx.shadowColor = 'rgba(104,142,188,0.28)';
+              ctx.shadowBlur = 6;
+              ctx.shadowOffsetX = 0;
+              ctx.shadowOffsetY = -0.5;
             }
-            ctx.quadraticCurveTo(prevX, prevY, span.ex, span.ey);
-            ctx.lineWidth = 0.85;
-            ctx.strokeStyle = 'rgba(255,255,255,0.68)';
-            ctx.stroke();
+            ctx.fillStyle = grad;
+            ctx.fill();
+            ctx.shadowBlur = 0;
+            ctx.shadowOffsetY = 0;
+            ctx.shadowColor = 'transparent';
+
+            // Delicate upper specular rim on dark surfaces; light mode relies on soft volume shadow.
+            if (dark) {
+              ctx.beginPath();
+              ctx.moveTo(span.sx, span.sy);
+              let prevX = span.sx, prevY = span.sy;
+              for (let i = span.start; i <= span.end; i++) {
+                const x = Math.min(width, i * STEP);
+                const y = SKY_H + cornerDropAt(x) - heights[i];
+                ctx.quadraticCurveTo(prevX, prevY, (prevX + x) * 0.5, (prevY + y) * 0.5);
+                prevX = x;
+                prevY = y;
+              }
+              ctx.quadraticCurveTo(prevX, prevY, span.ex, span.ey);
+              ctx.lineWidth = 0.85;
+              ctx.strokeStyle = 'rgba(255,255,255,0.68)';
+              ctx.stroke();
+            }
           }
         }
       }
 
-      // 3. Obsidian Prism 3-layer powdery snow-shedding FX (mist + dust + flakes).
+      // 3. Interactive reaction particles (snow mist/dust/flakes, rain splash droplets, firefly motes).
       for (let i = 0; i < pool.length; i++) {
         const p = pool[i];
         const progress = p.age / p.life;
@@ -493,12 +786,15 @@ const snowSceneCore = (() => {
         const a = p.alpha * fadeIn * rem * rem * bottomFade;
         if (a <= 0.005) continue;
         ctx.globalAlpha = a;
-        if (canDrawImg) {
+        if (p.kind === 5) {
+          drawFoliage(p.x,p.y,p.r,p.phase+p.age*4,0.4+0.6*Math.abs(Math.cos(p.age*5)),p.phase/6.28);
+        } else if (canDrawImg) {
           const isMist = p.kind === 0;
-          const rad = isMist ? p.r * (0.7 + 0.9 * progress) : p.r * (p.kind === 2 ? 2.1 : 1.9);
-          ctx.drawImage(isMist ? mistSprite : dustSprite, p.x - rad, p.y - rad, rad * 2, rad * 2);
+          const sprite = p.kind === 3 ? rainSprite : p.kind === 4 ? fireflySprite : (isMist ? mistSprite : dustSprite);
+          const rad = isMist ? p.r * (0.7 + 0.9 * progress) : p.kind === 4 ? p.r * (0.8 + 0.4 * progress) : p.r * (p.kind === 2 ? 2.1 : 1.9);
+          ctx.drawImage(sprite, p.x - rad, p.y - rad, rad * 2, rad * 2);
         } else if (typeof ctx.arc === 'function') {
-          ctx.fillStyle = dark ? '#dcecff' : '#94b8dc';
+          ctx.fillStyle = p.kind === 4 ? (dark ? '#ffd680' : '#a16b13') : (dark ? '#dcecff' : '#94b8dc');
           ctx.beginPath();
           ctx.arc(p.x, p.y, p.kind === 0 ? p.r * 0.4 : p.r, 0, Math.PI * 2);
           ctx.fill();
@@ -508,49 +804,31 @@ const snowSceneCore = (() => {
     }
 
     function stopLoop() {
-      if (loopTimer) {
-        w.clearTimeout?.(loopTimer);
-        loopTimer = 0;
-      }
+      lastPaint = null;
       if (frameId) {
         w.cancelAnimationFrame(frameId);
         frameId = 0;
       }
     }
 
-    function scheduleNext(delayMs) {
-      if (destroyed || paused || !moving || frameId || loopTimer) return;
-      if (delayMs > 12 && typeof w.setTimeout === 'function') {
-        loopTimer = w.setTimeout(() => {
-          loopTimer = 0;
-          if (!destroyed && !paused && moving && !frameId) {
-            frameId = w.requestAnimationFrame(loop);
-          }
-        }, delayMs);
-        return;
-      }
+    function ensureLoop() {
+      if (destroyed || paused || !moving || frameId) return;
       frameId = w.requestAnimationFrame(loop);
     }
 
     function loop(now) {
       frameId = 0;
       if (destroyed || paused || !moving) return;
-      const targetGap = pool.length > 0 ? Math.max(FRAME_GAP_MS, 33) : 55;
-      if (lastPaint && now - lastPaint < targetGap - 2) {
-        scheduleNext(Math.ceil(targetGap - (now - lastPaint)));
-        return;
-      }
-      const dt = lastPaint ? Math.min(0.08, Math.max(0.004, (now - lastPaint) / 1000)) : 0.033;
+      // Sample each vsync, even on skipped paints. A timeout before rAF adds
+      // another refresh interval and makes fast-moving particles jump.
+      const gap = opts.frameGap?.(now) ?? 16;
+      // Integer millisecond clocks can deliver two 60 Hz frames in 32 ms.
+      if (lastPaint !== null && now - lastPaint + 1 < gap) return ensureLoop();
+      const dt = lastPaint === null ? 1/60 : Math.min(0.05, (now - lastPaint) / 1000);
       lastPaint = now;
       step(dt);
       paint();
-      scheduleNext(pool.length > 0 ? Math.max(FRAME_GAP_MS, 33) : 55);
-    }
-
-    function ensureLoop() {
-      if (destroyed || paused || !moving || frameId || loopTimer) return;
-      lastPaint = 0;
-      frameId = w.requestAnimationFrame(loop);
+      ensureLoop();
     }
 
     function update(next = {}) {
@@ -558,18 +836,29 @@ const snowSceneCore = (() => {
       const nextMoving = next.moving !== undefined ? !!next.moving : moving;
       const nextDark = next.dark !== undefined ? !!next.dark : dark;
       const nextPaused = next.paused !== undefined ? !!next.paused : paused;
-      const visualChanged = nextDark !== dark || nextMoving !== moving;
+      const nextWeather = supports(next.weather) ? next.weather : weather;
+      const weatherChanged = nextWeather !== weather;
+      const visualChanged = nextDark !== dark || nextMoving !== moving || weatherChanged;
       moving = nextMoving;
       dark = nextDark;
       paused = nextPaused;
+      if (weatherChanged) {
+        weather = nextWeather;
+        layoutFoliage();
+        canvas.setAttribute('data-weather', weather);
+        pool.length = 0;
+        writeCursor = 0;
+      }
       const resized = resize();
+      cachedRect = null;
+      cachedRectAt = 0;
       if (!moving || paused) {
         stopLoop();
         if (!moving) {
           pool.length = 0;
           writeCursor = 0;
         }
-        if (resized || visualChanged || !lastPaint) paint();
+        if (resized || visualChanged) paint();
         return;
       }
       if (resized || visualChanged) paint();
@@ -591,11 +880,19 @@ const snowSceneCore = (() => {
       onType,
       onBurst,
       onPointer,
-      setPaused(value) { update({ paused: !!value }); },
+      // Waking from idle may run inside beforeinput. Geometry belongs to
+      // resize/config updates, not the pause/resume path.
+      setPaused(value) {
+        if (destroyed || paused === !!value) return;
+        paused = !!value;
+        cachedRect = null;
+        if (paused) stopLoop();
+        else ensureLoop();
+      },
       getStats: () => {
         let mist = 0, dust = 0;
         for (const p of pool) { if (p.kind === 0) mist++; else dust++; }
-        return { width, cols, flakes: flakes.length, shed: dust, puffs: mist, particles: pool.length, moving, paused, active: !!(frameId || loopTimer) };
+        return { weather, width, cols, flakes: flakes.length, drops: rainDrops.length, fireflies: fireflies.length, shed: dust, puffs: mist, particles: pool.length, moving, paused, active: !!frameId };
       },
       destroy() {
         if (destroyed) return;
@@ -603,11 +900,11 @@ const snowSceneCore = (() => {
         stopLoop();
         observer?.disconnect();
         pool.length = 0;
-        mistSprite = dustSprite = null;
+        mistSprite = dustSprite = rainSprite = fireflySprite = null;
         canvas.remove();
       },
     };
   }
 
-  return Object.freeze({ SKY_H, FALL_H, CANVAS_H, STEP, buildSnowProfile, createSnowScene });
+  return Object.freeze({ supports, SKY_H, FALL_H, CANVAS_H, STEP, buildSnowProfile, createSnowScene });
 })();

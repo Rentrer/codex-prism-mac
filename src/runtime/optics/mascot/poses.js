@@ -136,6 +136,54 @@ function createMascotPoses({ min, round, floor, sin, PI, hasOwn, recolorFrame, C
   const POSE_RECIPES = {
     catchPetal:catchProp('petal'), chaseBubble:catchProp('bubble',true),
     catchLeaf:catchProp('maple'), catchSnow:catchProp('flake'),
+    weather(s, {lt, opts, isCat, isDragon, isWhale, isFelineRig}) {
+      const weather = opts.weather;
+      if (!weather) return;
+      const t = min(1, lt/17);
+      const firefly = weather === 'fireflies', rain = weather === 'rain';
+      const snow = weather === 'snow', leaf = weather === 'leaves';
+      const reach = lt >= (rain ? 5 : 9) && lt < 15;
+      const flutter = lt % 4 < 2;
+      let x, y, prop;
+      if (firefly) {
+        x = round(7 + 10*sin(2*PI*t));
+        y = round(-7 + 2*sin(4*PI*t));
+        prop = flutter ? PROPS.glowWings : PROPS.glowBug;
+      } else if (rain) {
+        x = lt < 6 ? 10 - floor(lt/2) : 6;
+        y = lt < 6 ? -15 + 2*lt : -6 - round(3*sin((lt-6)*PI/5));
+        prop = lt < 6 ? PROPS.drizzle : PROPS.spray;
+      } else {
+        const fall = min(1, t*1.45);
+        x = round(5 + 8*fall + (leaf ? 6 : 3)*sin(2*PI*fall));
+        y = round(-15 + 12*fall*fall);
+        prop = snow ? PROPS.flake : leaf ? PROPS.maple : PROPS.petal;
+      }
+      if (lt < (rain ? 11 : 16)) s.prop1 = shiftFrame(prop,x,y);
+      s.eyes = x < 5 ? 'upL' : x > 9 ? 'upR' : 'up';
+      if (rain && lt >= 6 && lt <= 9) s.eyes = 'squint';
+      else if (lt >= 14) s.eyes = 'happy';
+      if (isFelineRig) {
+        s.tail = reach ? (flutter ? 'up' : 'puff') : 'sway';
+        if (isCat) {
+          s.ears = reach ? (flutter ? 'twitchL' : 'twitchR') : 'stand';
+          if (reach && !rain && !firefly) s.paws = 'upR';
+        } else if (isDragon) {
+          s.paws = reach ? (flutter ? 'up' : 'cheer') : 'none';
+          if (reach && snow) s.ears = flutter ? 'nod' : 'stand';
+        } else if (isWhale) {
+          s.sink = -round(2*sin(PI*t));
+          s.paws = reach && flutter ? 'flap' : 'none';
+          if (rain && lt >= 11 && lt < 16) s.prop1 = flutter ? 'whaleSpout0' : 'whaleSpout1';
+        }
+      } else if (reach) {
+        s.clawL = rain || x < 5 ? 'up' : 'open';
+        s.clawR = firefly && x < 5 ? 'open' : 'up';
+      }
+      if (snow && reach) {
+        s.prop2 = shiftFrame(PROPS.flake, 4 - round(lt-9), -6 + floor((lt-9)**2/4));
+      }
+    },
     idle: null,
     squash(s, { isFelineRig, isWhale, p }) {
       s.shadow = 'w14'; s.body = 'squash'; s.legs = isWhale ? null : 'crouch';

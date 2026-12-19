@@ -82,6 +82,7 @@
     "winter": false,
     "winterPets": ["cat", "clawd", "whale", "dragon"],
     "snow": false,
+    "weather": "off",
     "habitat": "auto",
     "season": "auto",
     "daypart": "auto"

@@ -49,6 +49,36 @@ test('seasonal props move across the canvas and daypart routines vary with local
   }
 });
 
+test('seasonal weather modes persist independently of winter wardrobe and legacy snow',()=>{
+  for(const weather of ['sakura','leaves']){
+    const cfg=normalizeConfig({mascot:{winter:true,snow:true,weather}});
+    assert.equal(cfg.mascot.weather,weather);
+    assert.equal(cfg.mascot.snow,false);
+    assert.equal(normalizeConfig(cfg).mascot.weather,weather);
+  }
+});
+
+test('seasonal weather reactions have distinct moving props and palette-safe frames for every pet',()=>{
+  const files=['winter','rig'].map(f=>f==='rig'?runtimeParts(rigParts):fs.readFileSync(new URL('../../src/runtime/optics/'+f+'.js',import.meta.url),'utf8'));
+  const art=vm.runInNewContext(files.join('\n')+'\nmascotRig.mascotArt',{window:{},performance});
+  for(const kind of ['cat','clawd','dragon','whale']){
+    const clips=new Set();
+    for(const weather of ['sakura','leaves','snow','rain','fireflies']){
+      const frames=new Set();
+      for(let clipTick=0;clipTick<18;clipTick+=0.5){
+        const layers=art.buildClipLayers(kind,'weather',0,{clipTick,weather,winter:true});
+        assert.ok(layers.every(layer=>Number.isInteger(layer.ox) && Number.isInteger(layer.oy)),kind+' '+weather+' '+clipTick);
+        for(const layer of layers) for(const row of layer.rows) for(const ch of row)
+          if(ch!=='.' && ch!==' ')assert.ok(art.PALETTES[kind][ch],kind+' '+weather+' '+ch);
+        frames.add(JSON.stringify(layers));
+      }
+      assert.ok(frames.size>=6,kind+' '+weather);
+      clips.add([...frames].join('|'));
+    }
+    assert.equal(clips.size,5,kind);
+  }
+});
+
 test('stroll poses face the route, plant feet on stop and animate by distance under winter outfits',()=>{
   const files=['winter','rig'].map(f=>f==='rig'?runtimeParts(rigParts):fs.readFileSync(new URL('../../src/runtime/optics/'+f+'.js',import.meta.url),'utf8'));
   const art=vm.runInNewContext(files.join('\n')+'\nmascotRig.mascotArt',{window:{},performance});
@@ -157,11 +187,14 @@ test('winter snow scene builds tapered snowdrifts, sheds mist/dust particles on 
   scene.onBurst();
   assert.ok(scene.getStats().particles>=30);
 
+  let widthReads=0;
+  Object.defineProperty(scene.canvas,'clientWidth',{get(){widthReads++;return 736;}});
   scene.setPaused(true);
   assert.equal(scene.getStats().active,false);
   assert.equal(rafs.size,0);
   scene.setPaused(false);
   assert.equal(scene.getStats().active,true);
+  assert.equal(widthReads,0,'resuming on input must not measure canvas layout');
 
   scene.update({moving:false});
   assert.equal(scene.getStats().active,false);
@@ -171,6 +204,122 @@ test('winter snow scene builds tapered snowdrifts, sheds mist/dust particles on 
   scene.destroy();
   assert.equal(scene.canvas.isConnected,false);
   assert.equal(host.children.length,1);
+});
+
+test('atmosphere weather links with Little World seasons/dayparts and supports rain, fireflies & legacy snow migration', () => {
+  // 1. Schema migration & backwards compatibility
+  assert.equal(normalizeConfig({}).mascot.weather, 'off');
+  assert.equal(normalizeConfig({ mascot: { snow: true } }).mascot.weather, 'snow');
+  assert.equal(normalizeConfig({ mascot: { winter: true } }).mascot.weather, 'snow');
+  assert.equal(normalizeConfig({ mascot: { winter: true, snow: false } }).mascot.weather, 'off');
+  assert.equal(normalizeConfig({ mascot: { weather: 'auto' } }).mascot.weather, 'auto');
+  assert.equal(normalizeConfig({ mascot: { weather: 'rain' } }).mascot.snow, false);
+  assert.equal(normalizeConfig({ mascot: { weather: 'fireflies' } }).mascot.weather, 'fireflies');
+  assert.equal(normalizeConfig({ mascot: { weather: 'snow' } }).mascot.snow, true);
+  assert.equal(normalizeConfig({ mascot: { weather: 'bogus' } }).mascot.weather, 'off');
+
+  // 2. Little World weather mapping
+  const worldSrc = fs.readFileSync(new URL('../../src/runtime/optics/pet-world.js', import.meta.url), 'utf8');
+  const world = vm.runInNewContext(worldSrc + '\npetWorld', {});
+  assert.equal(world.weather(null), 'off');
+  assert.equal(world.weather({ season: 'winter', period: 'noon' }), 'snow');
+  assert.equal(world.weather({ season: 'winter', period: 'night' }), 'snow');
+  assert.equal(world.weather({ season: 'spring', period: 'morning' }), 'sakura');
+  assert.equal(world.weather({ season: 'summer', period: 'afternoon' }), 'rain');
+  assert.equal(world.weather({ season: 'autumn', period: 'noon' }), 'leaves');
+  assert.equal(world.weather({ season: 'spring', period: 'dusk' }), 'fireflies');
+  assert.equal(world.weather({ season: 'summer', period: 'night' }), 'fireflies');
+  assert.equal(world.weather({ season: 'autumn', period: 'night' }), 'fireflies');
+
+  // 3. Multi-weather canvas engine (snow -> rain -> fireflies)
+  const src = fs.readFileSync(new URL('../../src/runtime/optics/snow-scene.js', import.meta.url), 'utf8');
+  let rafId = 0;
+  const rafs = new Map();
+  const fakeCtx = {
+    globalAlpha: 1, lineWidth: 1, fillStyle: '', strokeStyle: '',
+    setTransform() {}, clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+    save() {}, restore() {}, translate() {}, rotate() {}, scale() {}, bezierCurveTo() {},
+    quadraticCurveTo() {}, closePath() {}, arc() {}, fill() {}, stroke() {}, drawImage() {},
+    createLinearGradient() { return { addColorStop() {} }; },
+    createRadialGradient() { return { addColorStop() {} }; },
+  };
+  const makeNode = (tag, id = '') => ({
+    tag, id, className: '', attrs: {}, children: [], isConnected: true, clientWidth: 640,
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getContext() { return fakeCtx; },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 640, height: 224 }; },
+    querySelector() { return null; },
+    insertBefore(el) { this.children.push(el); el.parent = this; },
+    append(el) { this.children.push(el); el.parent = this; },
+    remove() { this.isConnected = false; },
+  });
+  const win = {
+    devicePixelRatio: 2,
+    getComputedStyle() { return { borderTopLeftRadius: '18px' }; },
+    requestAnimationFrame(fn) { const id = ++rafId; rafs.set(id, fn); return id; },
+    cancelAnimationFrame(id) { rafs.delete(id); },
+  };
+  const doc = { createElement: (tag) => makeNode(tag) };
+  const core = vm.runInNewContext(src + '\nsnowSceneCore', { window: win, document: doc, performance });
+  const host = makeNode('div');
+  const composer = makeNode('div');
+  const scene = core.createSnowScene(host, composer, { win, doc, moving: true, dark: true, paused: false, weather: 'rain' });
+  assert.equal(scene.canvas.attrs['data-weather'], 'rain');
+  assert.equal(scene.getStats().weather, 'rain');
+  assert.equal(scene.getStats().drops, 10);
+  scene.onType(180, true);
+  assert.ok(scene.getStats().particles >= 4);
+
+  scene.update({ weather: 'fireflies', dark: false });
+  assert.equal(scene.canvas.attrs['data-weather'], 'fireflies');
+  assert.equal(scene.getStats().weather, 'fireflies');
+  assert.equal(scene.getStats().fireflies, 9);
+  assert.equal(scene.getStats().particles, 0, 'switching weather clears old reaction pool');
+  scene.onBurst();
+  assert.ok(scene.getStats().particles >= 5);
+
+  for(const weather of ['sakura','leaves']){
+    scene.update({weather});
+    assert.equal(scene.getStats().particles,0);
+    scene.onType(220,true);
+    assert.ok(scene.getStats().particles>0);
+    for(let i=0;i<30;i++)scene.onBurst();
+    assert.equal(scene.getStats().particles,128);
+    scene.setPaused(true);
+    assert.equal(scene.getStats().active,false);
+    scene.setPaused(false);
+  }
+  scene.update({ moving: false });
+  assert.equal(scene.getStats().active, false);
+  assert.equal(scene.getStats().particles, 0);
+  scene.destroy();
+
+  // One second of vsyncs. Extra input must not start a second loop.
+  const pacing=fs.readFileSync(new URL('../../src/runtime/scheduling.js',import.meta.url),'utf8');
+  for(const hz of [60,120]){
+    const pacer=vm.runInNewContext(pacing+'\ncreateFramePacer()',{config:{highRefresh:true,adaptiveFps:true},motion:()=>'ultra'});
+    const paints=[];
+    let index=0;
+    fakeCtx.clearRect=()=>paints.push(index);
+    const sky=core.createSnowScene(host,composer,{win,doc,weather:'leaves',frameGap:now=>pacer.gap(now,'sky')});
+    paints.length=0;
+    for(;index<hz;index++){
+      if(index===8)sky.onType(220,true);
+      assert.equal(rafs.size,1);
+      const [[id,frame]]=rafs;
+      rafs.delete(id);
+      frame(index*1000/hz);
+    }
+    assert.equal(pacer.stats().hz,hz);
+    assert.deepEqual(paints,Array.from({length:60},(_,i)=>i*hz/60));
+    sky.setPaused(true);
+    assert.equal(rafs.size,0);
+    sky.update({moving:false});
+    const count=paints.length;
+    sky.update({moving:false});
+    assert.equal(paints.length,count);
+    sky.destroy();
+  }
 });
 
 test('mascot hop transition rules and compiled bundle include all four physics states and battery guard', () => {

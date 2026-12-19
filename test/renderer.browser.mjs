@@ -933,6 +933,390 @@ async function taskStart(page, {turnId, notifyStart}={}) {
     if(notifyStart)notify('turn/started',turnId);
   },{turnId,notifyStart});
 }
+async function weatherFixture(t,mascot={},settings={}) {
+  const page=await fixture(t,{onDemand:false,smartVideo:false},0.5);
+  await page.clock.install({time:new Date('2026-06-18T16:59:51')});
+  await page.evaluate(()=>{
+    const proto=CanvasRenderingContext2D.prototype, clear=proto.clearRect;
+    window.weatherPaints=0;
+    proto.clearRect=function(...args){
+      if(this.canvas.classList.contains('cp-snow-scene'))window.weatherPaints++;
+      return clear.apply(this,args);
+    };
+  });
+  await hostPatch(page,{onDemand:true,smartVideo:false,...settings,
+    mascot:{...workSettings.mascot,weather:'rain',season:'summer',daypart:'noon',...mascot}});
+  await page.clock.pauseAt(new Date('2026-06-18T16:59:52'));
+  await page.clock.runFor(500);
+  return page;
+}
+const weatherPaints=page=>page.evaluate(()=>window.weatherPaints);
+
+test('weather: active leaves follow display frames and respect performance mode',async t=>{
+  for(const [motionLevel,performanceMode] of [['ultra',false],['ultra',true],['smooth',false]]){
+    const page=await weatherFixture(t,{weather:'leaves'},{motionLevel,performanceMode});
+    const start=await weatherPaints(page);
+    await page.clock.runFor(1000);
+    const frames=await weatherPaints(page)-start;
+    const limited=performanceMode || motionLevel==='smooth';
+    assert.ok(limited ? frames>=29 && frames<=32 : frames>=60 && frames<=64, String(frames));
+    if(performanceMode){
+      await page.clock.runFor(4500);
+      const idle=await weatherPaints(page);
+      await page.clock.runFor(1000);
+      assert.equal(await weatherPaints(page),idle);
+    }
+  }
+});
+
+test('weather: master switch removes the scene and pets, then restores exactly one of each',async t=>{
+  const page=await weatherFixture(t);
+  const layers=page.locator('.cp-snow-scene,.cp-pet-world,#codex-prism-mascot-host');
+  assert.equal(await layers.count(),3);
+  await page.keyboard.press('Alt+Shift+p');
+  const toggle=async()=>{
+    await page.locator('.dock-head-actions [role=switch]').evaluate(el=>el.click());
+    await page.clock.runFor(250);
+  };
+  await toggle();
+  assert.equal(await layers.count(),0);
+  const stopped=await weatherPaints(page);
+  await page.clock.runFor(5500);
+  assert.equal(await weatherPaints(page),stopped);
+  await toggle();
+  assert.equal(await layers.count(),3);
+  assert.ok(await weatherPaints(page)>stopped);
+});
+
+for(const weather of ['sakura','leaves','rain','fireflies','snow']){
+  test('weather: standalone '+weather+' keeps moving after the idle deadline',async t=>{
+    const page=await weatherFixture(t,{enabled:false,weather});
+    const sky=page.locator('.cp-snow-scene');
+    await page.clock.runFor(5500);
+    const idle=await sky.evaluate(el=>el.toDataURL());
+    await page.clock.runFor(850);
+    assert.ok(await sky.evaluate((el,frame)=>el.toDataURL()!==frame,idle));
+  });
+}
+
+test('weather: coalesce IME commits and pointer samples outside event dispatch',async t=>{
+  const page=await fixture(t,{smoothCaret:false,inputPriority:true,mascot:{enabled:false,weather:'snow'}});
+  await page.waitForSelector('.cp-snow-scene');
+  await page.locator('.ProseMirror').focus();
+  const result=await page.evaluate(async()=>{
+    const editor=document.activeElement, canvas=document.querySelector('.cp-snow-scene');
+    const frame=()=>new Promise(requestAnimationFrame);
+    const rangeRect=Range.prototype.getBoundingClientRect, canvasRect=canvas.getBoundingClientRect;
+    const reads={range:0,canvas:0};
+    Range.prototype.getBoundingClientRect=function(){reads.range++;return rangeRect.call(this);};
+    canvas.getBoundingClientRect=function(){reads.canvas++;return canvasRect.call(this);};
+    try {
+      getSelection().collapse(editor.querySelector('p'),0);
+      editor.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true,data:'!'}));
+      await frame();
+      const composing={...reads};
+      editor.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'！'}));
+      for(let i=0;i<5;i++)editor.dispatchEvent(new InputEvent('input',{bubbles:true,data:'!'}));
+      const duringCommit={...reads};
+      await frame();
+      const afterCommit={...reads};
+      for(let i=0;i<5;i++)editor.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:100+i,clientY:5}));
+      const duringPointer=reads.canvas;
+      await frame();
+      const afterPointer=reads.canvas;
+      editor.dispatchEvent(new InputEvent('input',{bubbles:true,data:'!'}));
+      window.__codexPrismDispose();
+      await frame();
+      return {composing,duringCommit,afterCommit,duringPointer,afterPointer,afterDispose:reads.range};
+    } finally {
+      Range.prototype.getBoundingClientRect=rangeRect;
+      delete canvas.getBoundingClientRect;
+    }
+  });
+  assert.deepEqual(result,{composing:{range:0,canvas:0},duringCommit:{range:0,canvas:0},
+    afterCommit:{range:1,canvas:1},duringPointer:1,afterPointer:2,afterDispose:1});
+});
+
+test('weather: performance mode pauses standalone rain on idle and resumes on input',async t=>{
+  const page=await weatherFixture(t,{enabled:false},{performanceMode:true});
+  assert.equal(await page.locator('#codex-prism-mascot-host').count(),0);
+  await page.clock.runFor(5200);
+  const idle=await weatherPaints(page);
+  assert.ok(idle>0);
+  await page.clock.runFor(2200);
+  assert.equal(await weatherPaints(page),idle);
+  const box=await page.locator('[data-composer-surface-variant]').boundingBox();
+  await page.mouse.move(box.x+40,box.y-3);
+  await page.clock.runFor(2000);
+  const brushed=await weatherPaints(page);
+  assert.ok(brushed>idle);
+  await page.clock.runFor(300);
+  assert.equal(await weatherPaints(page),brushed);
+  await page.keyboard.press('Shift');
+  await page.clock.runFor(250);
+  assert.ok(await weatherPaints(page)>brushed);
+});
+
+test('weather: normal thread follows the centered editor and asymmetric resizes without moving pets',async t=>{
+  const page=await fixture(t,{mascot:{enabled:true,weather:'rain'}});
+  page.setDefaultTimeout(3000);
+  const bounds=()=>page.evaluate(()=>{
+    const canvas=document.querySelector('.cp-snow-scene'), c=canvas.getBoundingClientRect();
+    const b=document.querySelector('[data-composer-surface-variant]').getBoundingClientRect();
+    return [c.left-b.left,c.right-b.right,c.top+132-b.top,canvas.width-b.width];
+  });
+  const stage=page.locator('#codex-prism-mascot-host');
+  const w=(await stage.boundingBox()).width;
+  assert.ok(w>736);
+  await page.waitForFunction(()=>document.querySelector('.cp-snow-scene')?.width===736);
+  assert.deepEqual(await bounds(),[0,0,0,0]);
+  await page.locator('[data-composer-surface-variant]').evaluate(el=>{
+    el.style.cssText='width:512px;margin-inline:42px auto';
+    el.parentElement.style.paddingTop='10px';
+  });
+  await page.waitForFunction(()=>document.querySelector('.cp-snow-scene').width===512);
+  assert.deepEqual(await bounds(),[0,0,0,0]);
+  assert.equal((await stage.boundingBox()).width,w);
+});
+
+test('weather: brushing the edge keeps rain moving without interrupting a stroll',async t=>{
+  const page=await weatherFixture(t,{sleepOnIdle:false,season:'off'});
+  const box=await page.locator('[data-composer-surface-variant]').boundingBox();
+  await page.clock.runFor(6350);
+  const idle=await weatherPaints(page);
+  await page.mouse.move(box.x+20,box.y+30);
+  await page.clock.runFor(300);
+  assert.ok(await weatherPaints(page)>idle);
+  assert.equal(await page.locator('[data-cp-strolling]').count(),1);
+  const position=await petXs(page);
+  const beforeBrush=await weatherPaints(page);
+  for(let i=0;i<4;i++){
+    await page.mouse.move(box.x+20+i*10,box.y-3);
+    await page.clock.runFor(80);
+  }
+  assert.ok(await weatherPaints(page)>beforeBrush);
+  assert.notDeepEqual(await petXs(page),position);
+  assert.equal(await page.locator('#codex-prism-mascot-host[data-cp-resting]').count(),1);
+  // Rain continues past the 1.5s brush timeout, before the pet reaction.
+  await page.clock.runFor(1550);
+  const afterBrush=await weatherPaints(page);
+  await page.clock.runFor(200);
+  assert.equal(await page.locator('[data-cp-weather-reaction]').count(),0);
+  assert.ok(await weatherPaints(page)>afterBrush);
+});
+
+for(const enabled of [true,false]){
+  test('weather: open Dock follows dusk in place with pets '+enabled,async t=>{
+    const page=await weatherFixture(t,{enabled,weather:'auto',daypart:'auto'});
+    await page.keyboard.press('Alt+Shift+p');
+    await page.locator('[data-tab=mascot]').evaluate(el=>el.click());
+    const choice=page.locator('[data-weather-choice=auto]');
+    const read=()=>choice.evaluate(el=>el.parentElement.parentElement.textContent);
+    assert.match(await read(),/当前联动：细雨/);
+    await choice.evaluate(el=>window.originalChoice=el);
+    await page.clock.runFor(8100);
+    assert.equal(await page.locator('.cp-snow-scene').getAttribute('data-weather'),'fireflies');
+    assert.match(await read(),/当前联动：萤火/);
+    assert.ok(await choice.evaluate(el=>el===window.originalChoice));
+  });
+
+  test('weather: one snow burst per confirmed send with reactions off and pets '+enabled,async t=>{
+    const page=await weatherFixture(t,{enabled,weather:'snow',taskReactions:false});
+    await page.evaluate(()=>{
+      const proto=CanvasRenderingContext2D.prototype, draw=proto.drawImage;
+      window.mist=0;
+      proto.drawImage=function(sprite,...args){
+        if(this.canvas.classList.contains('cp-snow-scene') && sprite.width===32)window.mist++;
+        return draw.call(this,sprite,...args);
+      };
+    });
+    const mist=()=>page.evaluate(()=>window.mist);
+    if (enabled) {
+      await page.locator('[data-composer-surface-variant]').evaluate(box=>{
+        const send=document.createElement('button');
+        send.setAttribute('aria-label','Send');
+        box.append(send);
+        send.click();
+      });
+    } else {
+      await page.locator('.ProseMirror').dispatchEvent('keydown',{key:'Enter',bubbles:true});
+    }
+    await page.clock.runFor(200);
+    assert.equal(await mist(),0,'send intent alone should not emit particles');
+    await taskStart(page);
+    await page.clock.runFor(400);
+    assert.ok(await mist()>0,'a real task emits snow mist');
+    await page.clock.runFor(1200);
+    const settled=await mist();
+    await page.evaluate(()=>window.dispatchEvent(new Event('resize')));
+    await page.clock.runFor(300);
+    assert.equal(await mist(),settled,'rescans must not repeat a burst');
+  });
+}
+
+test('seasonal weather: Dock switches between pink petals and amber leaves, including automatic seasons',async t=>{
+  const page=await weatherFixture(t,{weather:'auto',season:'spring'});
+  await page.keyboard.press('Alt+Shift+p');
+  await page.locator('[data-tab=mascot]').evaluate(el=>el.click());
+  const canvas=page.locator('.cp-snow-scene');
+  const pick=async selector=>{
+    await page.locator(selector).evaluate(el=>el.click());
+    await page.clock.runFor(300);
+  };
+  const check=async mode=>{
+    assert.equal(await canvas.getAttribute('data-weather'),mode);
+    assert.equal(await page.locator('#codex-prism-mascot-host').getAttribute('data-weather'),mode);
+    const colors=await canvas.evaluate(c=>{
+      const data=c.getContext('2d').getImageData(0,0,c.width,132).data;
+      let pink=0,amber=0;
+      for(let i=0;i<data.length;i+=4){
+        const [r,g,b,a]=data.subarray(i,i+4);
+        if(a<50 || r<180)continue;
+        if(b>g+8) pink++;
+        if(g>b+30) amber++;
+      }
+      return {pink,amber};
+    });
+    assert.ok(mode==='sakura'?colors.pink>20:colors.amber>20,JSON.stringify(colors));
+    const frame=await canvas.evaluate(c=>c.toDataURL());
+    await page.clock.runFor(500);
+    assert.ok(await canvas.evaluate((c,prev)=>c.toDataURL()!==prev,frame));
+  };
+  await check('sakura');
+  await pick('[data-season-choice=autumn]');
+  await check('leaves');
+  await pick('[data-weather-choice=sakura]');
+  await pick('[data-season-choice=off]');
+  await check('sakura');
+  await pick('[data-weather-choice=leaves]');
+  await check('leaves');
+  await pick('[data-weather-choice=off]');
+  assert.equal(await canvas.count(),0);
+});
+
+for(const weather of ['sakura','leaves','rain','fireflies','snow']){
+  test('seasonal weather: '+weather+' reaction follows actual weather and yields to input',async t=>{
+    const page=await weatherFixture(t,{weather,season:'off',sleepOnIdle:false});
+    await page.clock.runFor(9000);
+    const pet=page.locator('[data-mascot-id][data-cp-weather-reaction]');
+    for(let i=0;i<20 && !await pet.count();i++)await page.clock.runFor(100);
+    assert.equal(await pet.count(),1);
+    assert.equal(await pet.getAttribute('data-cp-weather-reaction'),weather);
+    const start=await weatherPaints(page);
+    const frame=()=>pet.locator('canvas').evaluate(c=>c.toDataURL());
+    const before=await frame();
+    const frames=new Set([before]);
+    for(let i=0;i<10;i++){
+      await page.clock.runFor(50);
+      frames.add(await frame());
+    }
+    assert.ok(frames.size>=(weather==='fireflies' ? 9 : 3),String(frames.size));
+    assert.ok(await weatherPaints(page)>start,'weather moves while the pet reacts');
+    await page.locator('.ProseMirror').dispatchEvent('beforeinput',{data:'x'});
+    assert.equal(await pet.count(),0);
+  });
+}
+
+test('seasonal weather: snow tracks fade after walking and are cleared on task start',async t=>{
+  const page=await weatherFixture(t,{weather:'snow',season:'off',sleepOnIdle:false});
+  const tracks=page.locator('.cp-snow-track');
+  await page.clock.runFor(8000);
+  const count=await tracks.count();
+  assert.ok(count>0 && count<=4);
+  const first=await tracks.first().evaluate(el=>{ window.track=el;return +el.style.opacity; });
+  await page.clock.runFor(300);
+  assert.ok(await page.evaluate(prev=>!window.track.isConnected || +window.track.style.opacity<prev,first));
+  await taskStart(page);
+  await page.clock.runFor(300);
+  assert.equal(await tracks.count(),0);
+  assert.equal(await page.locator('[data-cp-weather-reaction]').count(),0);
+});
+
+test('weather: leaves keep drifting through rest and after the pet reaction, but stop on blur',async t=>{
+  const page=await weatherFixture(t,{weather:'leaves',sleepOnIdle:false},{blurSaver:true});
+  await page.addStyleTag({content:'#codex-prism-mascot-host { width:160px }'});
+  const sky=page.locator('.cp-snow-scene');
+  const snapshot=()=>sky.evaluate(el=>el.toDataURL());
+  await page.clock.runFor(5200);
+  assert.equal(await page.locator('#codex-prism-mascot-host[data-cp-resting]').count(),1);
+  const idle=await snapshot();
+  await page.clock.runFor(500);
+  assert.ok(await snapshot()!==idle,'leaves should move while the pets rest');
+  await page.clock.runFor(1300);
+  assert.equal(await page.locator('[data-cp-weather-reaction=leaves]').count(),1);
+  await page.clock.runFor(2500);
+  assert.equal(await page.locator('[data-cp-weather-reaction]').count(),0);
+  const done=await snapshot();
+  await page.clock.runFor(1000);
+  assert.ok(await snapshot()!==done);
+  const focus=focused=>page.evaluate(value=>{
+    Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>value});
+    window.dispatchEvent(new Event(value?'focus':'blur'));
+  },focused);
+  await focus(false);
+  const stopped=await weatherPaints(page);
+  await page.clock.runFor(1000);
+  assert.equal(await weatherPaints(page),stopped);
+  await focus(true);
+  await page.clock.runFor(300);
+  assert.ok(await weatherPaints(page)>stopped);
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const hidden=await weatherPaints(page);
+  await page.clock.runFor(1000);
+  assert.equal(await weatherPaints(page),hidden);
+});
+
+test('weather: automatic autumn leaves and dusk fireflies both animate while idle',async t=>{
+  const page=await weatherFixture(t,{enabled:false,weather:'auto',season:'autumn',daypart:'auto'});
+  await page.clock.runFor(5200);
+  const start=await weatherPaints(page);
+  await page.clock.runFor(1000);
+  assert.equal(await page.locator('.cp-snow-scene[data-weather=leaves]').count(),1);
+  assert.ok(await weatherPaints(page)>start);
+  await page.clock.runFor(2000);
+  assert.equal(await page.locator('.cp-snow-scene[data-weather=fireflies]').count(),1);
+  const dusk=await weatherPaints(page);
+  await page.clock.runFor(1000);
+  assert.ok(await weatherPaints(page)>dusk);
+});
+
+test('weather: petals drift before, during and after a stationary reaction',async t=>{
+  const page=await weatherFixture(t,{weather:'sakura',sleepOnIdle:false});
+  await page.addStyleTag({content:'#codex-prism-mascot-host { width:160px }'});
+  const active=page.locator('[data-cp-weather-reaction=sakura]');
+  await page.clock.runFor(5200);
+  const idle=await weatherPaints(page);
+  await page.clock.runFor(550);
+  assert.ok(await weatherPaints(page)>idle);
+  for(let i=0;i<20 && !await active.count();i++)await page.clock.runFor(100);
+  assert.equal(await active.count(),1);
+  const reacting=await weatherPaints(page);
+  await page.clock.runFor(1600);
+  assert.equal(await active.count(),1);
+  assert.ok(await weatherPaints(page)>reacting);
+  await page.clock.runFor(300);
+  assert.equal(await active.count(),0);
+  const done=await weatherPaints(page);
+  await page.clock.runFor(1500);
+  assert.ok(await weatherPaints(page)>done);
+});
+
+test('seasonal weather: small lanes allow a stationary reaction but reduced motion and performance mode suppress it',async t=>{
+  for(const settings of [{},{performanceMode:true},{motionLevel:'reduced'}]){
+    const page=await strollFixture(t,{...settings,mascot:{...workSettings.mascot,weather:'leaves',season:'autumn'}},160);
+    const home=await petXs(page);
+    await page.clock.runFor(7200);
+    const active=page.locator('[data-cp-weather-reaction=leaves]');
+    assert.equal(await active.count(),settings.performanceMode || settings.motionLevel ? 0 : 1);
+    assert.deepEqual(await petXs(page),home);
+    await page.clock.runFor(2200);
+    assert.equal(await active.count(),0);
+  }
+});
+
 test('little world changes by local time, supports pinned scenes and releases with the stage',async t=>{
   const page=await fixture(t,{...workSettings,mascot:{...workSettings.mascot,habitat:'lamp',winter:true,snow:false}});
   page.setDefaultTimeout(3000);
@@ -2580,7 +2964,7 @@ test('Free team supports 1–4 members, keyboard and drag reorder, per-pet outfi
   await toggle('全员冬装').click();
   const warm=await Promise.all(['cat','whale','clawd','dragon'].map(pose));
   assert.ok(plain.every((p,i)=>p!==warm[i]),'each actor must repaint in its own costume');
-  assert.equal(await toggle('冬日雪景').getAttribute('aria-checked'),'false');
+  assert.equal(await page.locator('[data-weather-choice="snow"]').getAttribute('aria-pressed'),'false');
   await page.getByRole('button',{name:'紫猫冬装',exact:true}).click();
   assert.equal(await pose('cat'),plain[0]);
   assert.equal(await pose('dragon'),warm[3]);
@@ -2698,13 +3082,16 @@ test('legacy winter preferences survive full bundle sync and reset through the h
   });
   await page.keyboard.press('Alt+Shift+p');
   await page.locator('[data-tab=mascot]').click();
-  const snow=page.getByRole('switch',{name:'冬日雪景',exact:true});
-  assert.equal(await snow.getAttribute('aria-checked'),'true');
-  await snow.click();
+  const snowBtn=page.locator('[data-weather-choice="snow"]');
+  const offBtn=page.locator('[data-weather-choice="off"]');
+  assert.equal(await snowBtn.getAttribute('aria-pressed'),'true');
+  await offBtn.click();
   const patch=await page.evaluate(()=>patches.at(-1));
   assert.equal(patch.mascot.snow,false);
+  assert.equal(patch.mascot.weather,'off');
   await hostPatch(page,{...cfg,mascot:{...cfg.mascot,...patch.mascot}});
-  assert.equal(await snow.getAttribute('aria-checked'),'false');
+  assert.equal(await offBtn.getAttribute('aria-pressed'),'true');
+  assert.equal(await snowBtn.getAttribute('aria-pressed'),'false');
   assert.equal(await page.getByRole('switch',{name:'全员冬装'}).getAttribute('aria-checked'),'true');
   await page.locator('[data-tab=system]').click();
   await page.getByRole('button',{name:'重置界面设置',exact:true}).click();

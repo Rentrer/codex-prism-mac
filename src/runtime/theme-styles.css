@@ -888,6 +888,10 @@ html[data-codex-prism-motion="ultra"] .cp-smooth-caret {
     cursor:grab; touch-action:none; transition:transform .22s var(--codex-prism-spring); outline:none;
   }
   & .cp-rig-mascot-actor[data-cp-strolling] { transition:transform 100ms linear; }
+  & .cp-snow-track {
+    position:absolute; width:5px; height:3px; background:#84a4c1; pointer-events:none;
+    border-radius:50%; box-shadow:0 1px #f6fcff, -2px -2px 0 -1px #95b2cf, 2px -2px 0 -1px #95b2cf;
+  }
   & .cp-rig-mascot-actor::before {
     content:""; position:absolute; left:19px; bottom:0; width:58px; height:40px; pointer-events:auto; z-index:3;
   }
@@ -973,8 +977,8 @@ html[data-codex-prism-motion="ultra"] .cp-smooth-caret {
 @keyframes cp-roof-shadow { 0%,45%{opacity:.18;transform:scale(.72)} 64%{opacity:1;transform:scale(1.14)} 100%{opacity:1;transform:scale(1)} }
 html:is([data-codex-prism-motion="off"],[data-codex-prism-motion="reduced"]) .cp-dual-stage * { animation:none!important; transition:none!important; }
 .cp-snow-scene {
-  position:absolute; inset-inline:0; top:-132px; height:224px; z-index:21;
-  width:100%; display:block; pointer-events:none; user-select:none;
+  position:absolute; left:var(--cp-weather-left,0px); top:calc(var(--cp-weather-top,0px) - 132px); height:224px; z-index:21;
+  width:var(--cp-weather-width,100%); display:block; pointer-events:none; user-select:none;
   -webkit-app-region:no-drag;
 }
 /* Keep even landing animations and falling snow out of the project controls.

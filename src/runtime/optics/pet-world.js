@@ -80,8 +80,9 @@ const petWorld = (() => {
   }
 
   // Only sampled by the existing idle theater. Most draws keep the normal pool.
-  function routine(scene,kind,roll) {
+  function routine(scene,kind,roll,activeWeather) {
     if (!scene || roll >= 0.42) return null;
+    if (roll < 0.22 && activeWeather && activeWeather !== 'off') return null;
     if (roll < 0.22) return {spring:'catchPetal',summer:'chaseBubble',autumn:'catchLeaf',winter:'catchSnow'}[scene.season];
     return {
       dawn:kind==='cat'?'catStretch':'stretch', morning:'plant',
@@ -90,7 +91,17 @@ const petWorld = (() => {
     }[scene.period];
   }
 
-  function mount(stage) {
+  // Resolve automatic atmosphere weather from Little World's current season & daypart.
+  function weather(scene) {
+    if (!scene) return 'off';
+    if (scene.season === 'winter') return 'snow';
+    if (scene.period === 'dusk' || scene.period === 'night') return 'fireflies';
+    if (scene.season === 'spring') return 'sakura';
+    if (scene.season === 'autumn') return 'leaves';
+    return 'rain';
+  }
+
+  function mount(stage, onChange) {
     const canvas = stage.ownerDocument.createElement('canvas');
     canvas.className='cp-pet-world';
     canvas.setAttribute('aria-hidden','true');
@@ -108,13 +119,15 @@ const petWorld = (() => {
       if (!scene) { canvas.width=64; canvas.height=24; }
       const now=Date.now();
       const next=resolve(now,season,period);
-      if (scene?.period !== next.period || scene?.season !== next.season) {
+      const changed = scene?.period !== next?.period || scene?.season !== next?.season;
+      if (next && changed) {
         draw(ctx,next);
         canvas.dataset.season=next.season;
         canvas.dataset.period=next.period;
       }
       scene=next;
-      if (season==='auto' || period==='auto') {
+      if (changed) onChange?.(scene);
+      if (next && (season==='auto' || period==='auto')) {
         timer=setTimeout(sync,Math.max(1,next.next-now));
       }
     }
@@ -128,5 +141,5 @@ const petWorld = (() => {
       destroy() { clearTimeout(timer); canvas.remove(); canvas.width=canvas.height=0; },
     };
   }
-  return {resolve,mount,routine};
+  return {resolve,mount,routine,weather};
 })();

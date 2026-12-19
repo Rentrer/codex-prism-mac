@@ -3,9 +3,10 @@ function createVialContext(model, anchor, {
   usageStream, refresh, refreshUsage, ingestLiveRateLimits, pickFresherRateLimits, format,
 }) {
   const { normKey, formatResetCompact } = format;
-  let warnHold = false, warningKey = '';
+  let heldWarningKey = '';
   const recentSessions = new Map();
-  let streamOwner = null;
+  const inlineRates = new Map();
+  let streamOwner = null, pendingStart = null;
   const streamIdentity = new MutationObserver(() => {
     if (streamOwner && !ownsStream(streamOwner)) {
       resetStream();
@@ -115,6 +116,8 @@ function createVialContext(model, anchor, {
 
   function onUsageStream({method,thread,key,compact,metrics}, restoring = false) {
     const id = thread.id;
+    if (method === 'turn/completed' && pendingStart?.scope === thread.scope &&
+        (!pendingStart.key || pendingStart.key === key)) pendingStart = null;
     if (method !== 'thread/tokenUsage/updated' && method !== 'turn/started' && !compact) return;
     if (model.streamSample?.threadId === id && model.streamSample.scope !== thread.scope &&
         (doc.hidden || ownsStream(streamOwner))) return;
@@ -152,7 +155,8 @@ function createVialContext(model, anchor, {
     const changed = id !== model.lastThreadId && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
     if (changed) changeThread(id);
     if (restoring) return;
-    if (changed || (!same && method === 'turn/started')) requestFreshTelemetry(true);
+    if (!same && method === 'turn/started') requestStartTelemetry('message', thread.scope, key);
+    else if (changed) requestFreshTelemetry(true);
     if (!same || method !== 'turn/started') refreshUsage();
   }
 
@@ -225,6 +229,46 @@ function createVialContext(model, anchor, {
     return null;
   }
 
+  // Only the composer holds readings between samples. Scope them by host and conversation.
+  function getInlineRates(stream, session) {
+    const id = stream?.threadId || model.lastThreadId || session?.threadId;
+    const selected = !stream && id ? usageStream.selectedOwner() : null;
+    const scope = stream?.scope || (selected && selected.id === id ? selected.scope : taskIdentity(id, session?.hostId)?.scope);
+    if (!scope) return {};
+    if (!inlineRates.has(scope)) {
+      inlineRates.set(scope, { scope });
+      if (inlineRates.size > 12) inlineRates.delete(inlineRates.keys().next().value);
+    }
+    return inlineRates.get(scope);
+  }
+
+  function resolveInlineTps(readings, stream, session) {
+    const previous = readings.tps;
+    const live = stream?.speed;
+    const at = live != null ? stream.receivedAt || Date.now() : session?.sampledAt || 0;
+    // An older disk snapshot or a session average must not replace the last sample.
+    if (live == null && previous && (session?.latestTps == null || at < previous.at)) return previous.rate;
+    const rate = live ?? session?.latestTps ?? session?.avgTps;
+    if (!Number.isFinite(rate) || rate <= 0) return previous?.rate;
+    if (previous?.rate !== rate || previous.at !== at) readings.tps = { rate, at };
+    return rate;
+  }
+
+  function rememberCache(previous, rate, usage, at, warn = 0) {
+    if (!Number.isFinite(rate) || rate < 0 || rate > 1 || (previous && at < previous.at)) return previous;
+    return { rate, at, warn, input: usage?.inputTokens, cached: usage?.cachedInputTokens };
+  }
+
+  function canRestoreContext(scope) {
+    // A detached window or lagging sidebar can still refer to the previous chat.
+    const id = readThreadId(anchor.composerEl);
+    if (id && !scope.endsWith(':' + id)) return false;
+    const page = anchor.composerEl?.closest?.('[data-app-shell-active-page],main') || anchor.composerEl?.parentElement;
+    const visible = latestVisibleTurn(page);
+    if (!id) return visible?.uuid && usageStream.ownsTurn?.({ scope }, visible.key);
+    return !visible?.uuid || !usageStream.belongsToOtherThread?.(visible.key, scope);
+  }
+
   function computeResolvedState() {
     if (streamOwner && !ownsStream(streamOwner)) resetStream();
     const stream = model.streamSample;
@@ -238,7 +282,7 @@ function createVialContext(model, anchor, {
     const displayName = spec?.displayName || model.live.modelText || sess?.model || 'Codex';
     const effortRaw = model.live.effortText || sess?.effort || spec?.defaultEffort || '';
 
-    const domFrac = model.live.usage != null ? Math.max(0, Math.min(1, model.live.usage / 100)) : null;
+    const domFrac = Number.isFinite(model.live.usage) ? Math.max(0, Math.min(1, model.live.usage / 100)) : null;
     const maxTokens =
       (stream?.lastUsage && stream.contextWindow) ||
       sess?.contextWindow ||
@@ -263,6 +307,7 @@ function createVialContext(model, anchor, {
         : null;
 
     const exact = sess?.matchedExact && sess?.contextWindow && sessFrac !== null;
+    const hasContext = pending || domFrac != null || streamFrac != null || sessionAligned;
     const fraction = pending ? 0 : (streamFrac ?? (exact ? sessFrac : domFrac ?? sessFrac) ?? 0);
     const pct = pending ? 0 : stream?.context ?? Math.round(fraction * 100);
     const activeLastUsage = pending ? null : stream?.lastUsage || (sessionAligned ? sess?.lastUsage : null);
@@ -306,11 +351,11 @@ function createVialContext(model, anchor, {
 
     const cacheDetails = {
       request:
-        activeLastUsage && activeLastUsage.inputTokens > 0
+        activeLastUsage?.cachedInputTokens != null && activeLastUsage.inputTokens > 0 && cacheHitRate != null
           ? { cached: activeLastUsage.cachedInputTokens || 0, input: activeLastUsage.inputTokens, rate: cacheHitRate }
           : null,
       session:
-        activeTotalUsage && activeTotalUsage.inputTokens > 0
+        activeTotalUsage?.cachedInputTokens != null && activeTotalUsage.inputTokens > 0 && avgCacheRate != null
           ? { cached: activeTotalUsage.cachedInputTokens || 0, input: activeTotalUsage.inputTokens, rate: avgCacheRate }
           : null,
     };
@@ -332,8 +377,8 @@ function createVialContext(model, anchor, {
     const basis = Math.min(maxTokens, autoCompactLimit || maxTokens);
     const pressure = usedTokens / basis;
     const key = warning + '/' + basis;
-    warnHold = warning > 0 && (warnHold && key === warningKey ? pressure > warning - 0.02 : pressure >= warning);
-    warningKey = key;
+    const warnHold = hasContext && warning > 0 && (key === heldWarningKey ? pressure > warning - 0.02 : pressure >= warning);
+    if (hasContext) heldWarningKey = warnHold ? key : '';
     const band = warnHold && pressure >= 0.92 ? 'high' : warnHold ? 'near' : 'normal';
     const critical = warnHold && pressure >= 0.85;
 
@@ -344,6 +389,30 @@ function createVialContext(model, anchor, {
     );
     const sameTurn = !stream?.startedWall || timedSession?.sampledAt >= stream.startedWall;
     const allowDiskRate = sameTurn && !(model.live.streaming && stream?.receivedAt);
+    const readings = getInlineRates(stream, sess);
+    // Keep the inline snapshot separate from the active context used for limits and copying.
+    const previous = readings.context;
+    const fromDisk = streamFrac == null && (exact || (domFrac == null && sessionAligned));
+    const fromTokens = streamFrac != null || fromDisk;
+    // A new turn can expose the unchanged native meter while stream counts are absent.
+    const freshMeter = domFrac != null && (!previous?.fromTokens || previous.domFrac !== domFrac);
+    const staleDisk = fromDisk && sess.sampledAt && sess.sampledAt < previous?.at;
+    if (pending && previous) previous.at = 0; // Post-compaction snapshots have their own freshness checks.
+    if (!pending && (fromTokens || freshMeter) && !staleDisk && Number.isFinite(fraction)) {
+      const at = streamFrac != null ? stream.receivedAt : fromDisk ? sess.sampledAt : 0;
+      readings.context = { fraction, pct, band, critical, at, domFrac, fromTokens };
+    }
+    const restoring = !stream && previous && readings.context === previous;
+    const inlineContext = restoring && !canRestoreContext(readings.scope) ? null : readings.context;
+    if (!pending) {
+      const disk = sessionAligned ? timedSession : null;
+      const diskAt = disk?.sampledAt || 0;
+      const liveAt = stream?.receivedAt || 0;
+      readings.request = rememberCache(readings.request, disk?.cacheHitRate, disk?.lastUsage, diskAt, disk?.cacheBreak);
+      readings.session = rememberCache(readings.session, disk?.avgCacheRate, disk?.totalUsage, diskAt);
+      readings.request = rememberCache(readings.request, stream?.cacheHitRate, stream?.lastUsage, liveAt, cacheBreak);
+      readings.session = rememberCache(readings.session, stream?.avgCacheRate, stream?.totalUsage, stream?.totalReceivedAt || 0);
+    }
     const useDisk = sameTurn && diskTtft != null &&
       (timedSession.ttftSource === 'reported' || liveTtft == null || (!model.live.streaming && !streamNewerThanDisk));
     const ttftSeconds = pending ? null : useDisk ? diskTtft : liveTtft;
@@ -364,6 +433,9 @@ function createVialContext(model, anchor, {
       avgCacheRate,
       cacheBreak,
       cacheDetails,
+      inlineCache: readings,
+      inlineContext,
+      inlineTps: resolveInlineTps(readings, stream, allowDiskRate ? timedSession : null),
       latestTps: pending ? null : stream?.speed ?? (allowDiskRate ? timedSession?.latestTps : null) ?? null,
       avgTps: allowDiskRate ? timedSession?.avgTps ?? null : null,
       warningTokens: warning ? Math.ceil(basis * (config.contextWarning ?? 80) / 100) : null,
@@ -382,7 +454,7 @@ function createVialContext(model, anchor, {
       warnHold,
       critical,
       streaming: model.live.streaming,
-      hasContext: pending || model.live.usage != null || Boolean(stream?.lastUsage) || sessionAligned,
+      hasContext,
     };
   }
 
@@ -404,6 +476,7 @@ function createVialContext(model, anchor, {
 
   function changeThread(id) {
     if (model.lastThreadId === id) return;
+    pendingStart = null;
     const switching = Boolean(model.lastThreadId);
     model.lastThreadId = id;
     model.telemetry.session = id ? (recentSessions.get(id) || null) : null;
@@ -412,8 +485,33 @@ function createVialContext(model, anchor, {
     model.live.usedTokens = model.live.maxTokens = model.live.usage = null;
     model.live.modelText = model.live.effortText = '';
     model.lastFill = 0;
-    warnHold = false;
+    heldWarningKey = '';
     if (model.streamSample && (!id || !model.streamSample.threadId.toLowerCase().includes(id))) resetStream();
+  }
+
+  // The Stop button and turn/started can arrive in either order. Pair once,
+  // never debounce successive turns or independent requests such as compaction.
+  function requestStartTelemetry(source, scope, key) {
+    const previous = pendingStart;
+    const at = Date.now();
+    pendingStart = null;
+    if (previous && previous.source !== source && previous.scope === scope) {
+      const matches = previous.key && key ? previous.key === key : Math.abs(at - previous.at) < 1000;
+      if (matches) return;
+    }
+    requestFreshTelemetry(true);
+    pendingStart = { source, scope, key, at };
+  }
+
+  function onStreamingChange(tid, started, turnKey) {
+    if (!started || !tid) {
+      pendingStart = null;
+      return;
+    }
+    const selected = rowIdentity(selectedThreadRow(anchor.composerEl));
+    const scope = selected?.id === tid ? selected.scope : 'local:' + tid;
+    // Task signals exclude the previous transcript while Stop mounts ahead of the new one.
+    requestStartTelemetry('dom', scope, turnKey);
   }
 
   function requestFreshTelemetry(force = false) {
@@ -462,8 +560,9 @@ function createVialContext(model, anchor, {
   });
   usageStream.subscribe(onUsageStream);
   function clearContext() {
+    pendingStart = null;
     recentSessions.clear();
     resetStream();
   }
-  return { extractCurrentThreadId, changeThread, requestFreshTelemetry, computeResolvedState, setTelemetry, clearContext, restoreStream, checkView, onTurnChange };
+  return { extractCurrentThreadId, changeThread, requestFreshTelemetry, onStreamingChange, computeResolvedState, setTelemetry, clearContext, restoreStream, checkView, onTurnChange };
 }

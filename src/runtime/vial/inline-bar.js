@@ -168,15 +168,32 @@ function createVialInlineBar(ui, panel, anchor, {
     if (ensureQueryCacheBridge(true)) syncFromQueryCache();
   }
 
+  // Identical assignments still invalidate styles and notify DOM observers.
+  function writeField(target, key, value) {
+    if (target[key] === value) return;
+    // Keep changing numbers on the same text node during streaming.
+    if (key === 'textContent' && value !== '' && target.firstChild?.nodeType === 3 &&
+        target.firstChild === target.lastChild) {
+      target.firstChild.data = value;
+      return;
+    }
+    target[key] = value;
+  }
+
+  function writeStyle(style, key, value) {
+    if (style.getPropertyValue?.(key) !== value) style.setProperty(key, value);
+  }
+
   function renderInlineBar(resolved) {
     if (!ui.barEl?.isConnected) return;
     const s = resolved ?? computeResolvedState();
-    ui.barEl.dataset.mode = panel.viewMode;
-    ui.barEl.dataset.open = panel.open ? '1' : '0';
-    ui.barEl.dataset.tier = String(barWidthTier);
-    ui.barEl.dataset.critical = s.critical ? '1' : '0';
+    writeField(ui.barEl.dataset, 'mode', panel.viewMode);
+    writeField(ui.barEl.dataset, 'open', panel.open ? '1' : '0');
+    writeField(ui.barEl.dataset, 'tier', String(barWidthTier));
+    const context = s.inlineContext;
+    writeField(ui.barEl.dataset, 'critical', context?.critical ? '1' : '0');
     for (const [role, el] of [['quota', chipQuota], ['tps', chipTps], ['cache', chipCache], ['ctx', chipCtx]]) {
-      if (el) el.dataset.active = panel.open && panel.activeChipRole === role ? '1' : '0';
+      if (el) writeField(el.dataset, 'active', panel.open && panel.activeChipRole === role ? '1' : '0');
     }
 
     // Match Obsidian Prism capsule-skin: surface whichever quota window is tighter,
@@ -184,54 +201,38 @@ function createVialInlineBar(ui, panel, anchor, {
     const useWeekly = Boolean(s.secondary && (!s.primary || Math.round(s.secondary.rem) <= 0 || s.secondary.rem < s.primary.rem));
     const leadQuota = useWeekly ? s.secondary : s.primary;
     const showQuota = Boolean(leadQuota) && barWidthTier >= 1;
-    chipQuota.hidden = !showQuota;
+    writeField(chipQuota, 'hidden', !showQuota);
     if (showQuota) {
-      chipQuotaDim.textContent = useWeekly ? text('周', 'Wk') : '5h';
-      chipQuotaVal.textContent = `${Math.round(leadQuota.rem)}%`;
-      chipQuota.dataset.warn = String(leadQuota.warn);
+      writeField(chipQuotaDim, 'textContent', useWeekly ? text('周', 'Wk') : '5h');
+      writeField(chipQuotaVal, 'textContent', `${Math.round(leadQuota.rem)}%`);
+      writeField(chipQuota.dataset, 'warn', String(leadQuota.warn));
       const qTips = [];
       if (s.primary) qTips.push(`5h: ${Math.round(s.primary.rem)}%${s.primary.eta ? ' · ' + s.primary.eta : ''}`);
       if (s.secondary) qTips.push(`${text('周额度', 'Weekly')}: ${Math.round(s.secondary.rem)}%${s.secondary.eta ? ' · ' + s.secondary.eta : ''}`);
-      chipQuota.title = panel.open ? '' : qTips.join(' | ');
+      writeField(chipQuota, 'title', panel.open ? '' : qTips.join(' | '));
     }
 
-    const tps = s.latestTps ?? s.avgTps;
-    const showTps = Number.isFinite(tps) && tps > 0 && barWidthTier >= 3;
-    chipTps.hidden = !showTps;
-    if (showTps) {
-      chipTpsVal.textContent = tps.toFixed(1);
-    }
+    // CSS reserves the number's width even before the first reading.
+    writeField(chipTpsVal, 'textContent', s.inlineTps?.toFixed(1) ?? '');
 
-    const cacheVal = panel.showAvgCache ? (s.avgCacheRate ?? s.cacheHitRate) : (s.cacheHitRate ?? s.avgCacheRate);
-    const showCache = Number.isFinite(cacheVal) && barWidthTier >= 2;
-    chipCache.hidden = !showCache;
-    if (showCache) {
-      chipCacheVal.textContent = `${(cacheVal * 100).toFixed(1)}%`;
-      chipCache.dataset.warn = !panel.showAvgCache && s.cacheBreak ? String(s.cacheBreak) : '0';
-      const tipLines = [];
-      if (s.cacheDetails?.request) {
-        const d = s.cacheDetails.request;
-        tipLines.push(`${text('本次请求', 'Latest')}: ${(d.rate * 100).toFixed(1)}% (${d.cached.toLocaleString('en-US')} / ${d.input.toLocaleString('en-US')} tok)`);
+    const { request, session } = s.inlineCache;
+    const cache = panel.showAvgCache ? session ?? request : request ?? session;
+    writeField(chipCacheVal, 'textContent', cache ? `${(cache.rate * 100).toFixed(1)}%` : '');
+    writeField(chipCache.dataset, 'warn', String(cache?.warn || 0));
+    const tipLines = [];
+    for (const [d, label] of [[request, text('本次请求', 'Latest')], [session, text('会话累计', 'Session')]]) {
+      if (d?.input > 0 && d.cached != null) {
+        tipLines.push(`${label}: ${(d.rate * 100).toFixed(1)}% (${d.cached.toLocaleString('en-US')} / ${d.input.toLocaleString('en-US')} tok)`);
       }
-      if (s.cacheDetails?.session) {
-        const d = s.cacheDetails.session;
-        tipLines.push(`${text('会话累计', 'Session')}: ${(d.rate * 100).toFixed(1)}% (${d.cached.toLocaleString('en-US')} / ${d.input.toLocaleString('en-US')} tok)`);
-      }
-      chipCache.title = tipLines.join('\n');
     }
+    writeField(chipCache, 'title', tipLines.join('\n'));
 
-    const showCtx = s.hasContext || Boolean(ui.meterEl);
-    chipCtx.hidden = !showCtx;
-    if (showCtx) {
-      const deg = Math.round(Math.max(0, Math.min(1, s.fraction)) * 360);
-      chipCtx.style.setProperty('--cp-pb-deg', deg + 'deg');
-      chipCtx.style.setProperty('--cp-pb-pct', `${Math.max(0, Math.min(100, s.pct))}%`);
-      chipCtx.dataset.warn = s.band === 'high' ? '2' : s.band === 'near' ? '1' : '0';
-      chipCtxVal.textContent = s.pending ? '—' : s.pct + '%';
-      chipCtx.title = s.pending ? text('已压缩，等待更新','Compacted, waiting for usage') : text('上下文占用','Context usage');
-    }
-
-    ui.barEl.hidden = chipQuota.hidden && chipTps.hidden && chipCache.hidden && chipCtx.hidden;
+    const pct = context ? context.pct + '%' : '';
+    writeStyle(chipCtx.style, '--cp-pb-deg', Math.round((context?.fraction ?? 0) * 360) + 'deg');
+    writeStyle(chipCtx.style, '--cp-pb-pct', pct || '0%');
+    writeField(chipCtx.dataset, 'warn', context?.band === 'high' ? '2' : context?.band === 'near' ? '1' : '0');
+    writeField(chipCtxVal, 'textContent', pct);
+    writeField(chipCtx, 'title', s.pending ? text('已压缩，等待更新','Compacted, waiting for usage') : text('上下文占用','Context usage'));
   }
 
   return { ensureInlineBar, renderInlineBar, unmountInlineBar, isNonThreadComposer };

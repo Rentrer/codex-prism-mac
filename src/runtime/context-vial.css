@@ -70,6 +70,21 @@ html[data-codex-prism-enabled="1"][data-codex-prism-vial="1"] .cp-pb-val {
   color: var(--cp-ink);
 }
 
+html[data-codex-prism-enabled="1"][data-codex-prism-vial="1"] .cp-pb-chip[data-role="tps"] .cp-pb-val {
+  min-inline-size: 5ch;
+  text-align: end;
+}
+
+html[data-codex-prism-enabled="1"][data-codex-prism-vial="1"] .cp-pb-chip[data-role="cache"] .cp-pb-val {
+  min-inline-size: 6.5ch;
+  text-align: end;
+}
+
+html[data-codex-prism-enabled="1"][data-codex-prism-vial="1"] .cp-pb-chip[data-role="ctx"] .cp-pb-val {
+  min-inline-size: 5ch;
+  text-align: end;
+}
+
 html[data-codex-prism-enabled="1"][data-codex-prism-vial="1"] .cp-pb-chip[data-warn="1"] .cp-pb-val {
   color: light-dark(#b45309, #fbbf24);
 }

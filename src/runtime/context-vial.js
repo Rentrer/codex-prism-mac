@@ -42,7 +42,7 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits, usageStream = cr
   const { ingestLiveRateLimits, pickFresherRateLimits } = createVialLimits(model, onLiveRateLimits, refresh);
   const { ensureQueryCacheBridge, syncFromQueryCache, clearQueryCacheTimer, destroyBridge } =
     createVialQueryBridge(anchor, ingestLiveRateLimits);
-  const { extractCurrentThreadId, changeThread, requestFreshTelemetry, computeResolvedState, setTelemetry, clearContext, restoreStream, checkView, onTurnChange } =
+  const { extractCurrentThreadId, changeThread, requestFreshTelemetry, onStreamingChange, computeResolvedState, setTelemetry, clearContext, restoreStream, checkView, onTurnChange } =
     createVialContext(model, anchor, {
       usageStream, refresh, refreshUsage, ingestLiveRateLimits, pickFresherRateLimits, format,
     });
@@ -148,7 +148,7 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits, usageStream = cr
     return { modelText, effortText };
   }
 
-  function update({ box, meter, usage, tip, streaming, home }) {
+  function update({ box, meter, usage, tip, streaming, turnKey, home }) {
     if (box !== undefined) anchor.composerEl = box || null;
     if (home !== undefined) anchor.isHome = Boolean(home);
     const tid = anchor.isHome ? '' : extractCurrentThreadId();
@@ -182,8 +182,8 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits, usageStream = cr
     ensureInlineBar();
     const justMountedBar = !hadBar && Boolean(ui.barEl?.isConnected);
 
-    if ((changed || started) && tid) requestFreshTelemetry(started);
-    else if ((justMountedBar || finished) && tid) requestFreshTelemetry(false);
+    if (started || finished) onStreamingChange(tid, started, turnKey);
+    if (!started && (changed || justMountedBar || finished) && tid) requestFreshTelemetry(false);
 
     refreshUsage();
   }

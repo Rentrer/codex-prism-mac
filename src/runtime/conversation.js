@@ -43,7 +43,7 @@ function mountConversation() {
   );
   const controls = mountComposerControls(
     open => { activity.pickerOpen = open; hold(180); },
-    ctx => vial.update({ ...ctx, streaming: session.streaming, home: session.home })
+    ctx => vial.update({ ...ctx, home: session.home })
   );
   const tasks = mountTaskSignals(scheduleTaskScan);
   const railSel = '[data-composer-rail],[data-composer-utility-rail]';
@@ -88,6 +88,7 @@ function mountConversation() {
     const task=tasks.read(session.composer,session.pane,historyWindow.last());
     const running=task.busy;
     const finished = same && session.streaming && !running;
+    const turnKey = !session.streaming && running ? taskTurnKey(task.turn) : null;
     const start = same && !session.streaming && running;
     if (start || finished) readingClock.touch();
     session.streaming = running;
@@ -95,7 +96,7 @@ function mountConversation() {
     session.focused = !!session.composer?.contains(doc.activeElement);
     feedback.apply(session.composer,session.pane,task);
     controls.apply(session.composer);
-    vial.update({ box: session.composer, streaming: session.streaming, home: session.home });
+    vial.update({ box: session.composer, streaming: running, turnKey, home: session.home });
     studio.update({ box: session.composer, home: session.home, aboveRail: mascot.alignRail(rail) });
     glass.apply(session.composer);
     syncRim();

@@ -922,14 +922,16 @@ const hostPatch=(page,extra)=>page.evaluate(async cfg=>{
   await window.__codexPrismApplyHostState(cfg,false);
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
 },normalizeConfig({...workSettings,...extra}));
-async function taskStart(page) {
-  await page.evaluate(()=>{
+async function taskStart(page, {turnId, notifyStart}={}) {
+  await page.evaluate(({turnId,notifyStart})=>{
     const t=document.createElement('article');t.dataset.turnTranscript='';
+    if(turnId)t.dataset.turnId=turnId;
     t.innerHTML='<div data-live-response-surface><span data-activity-text-slot>正在编辑</span></div>';
     document.querySelector('main').append(t);
     const button=document.createElement('button');
     button.setAttribute('aria-label','停止');document.querySelector('[data-composer-surface-variant]').append(button);
-  });
+    if(notifyStart)notify('turn/started',turnId);
+  },{turnId,notifyStart});
 }
 test('little world changes by local time, supports pinned scenes and releases with the stage',async t=>{
   const page=await fixture(t,{...workSettings,mascot:{...workSettings.mascot,habitat:'lamp',winter:true,snow:false}});
@@ -2863,7 +2865,8 @@ test('context card uses the session window and waits for fresh tokens after comp
   await update({compacted:true});
   assert.equal(await speed.textContent(),'—');
   assert.equal(await ttft.textContent(),'—');
-  assert.equal(await chip.textContent(),'—');
+  assert.equal(await chip.textContent(),'64%');
+  assert.match(await chip.getAttribute('title'),/等待更新/);
   assert.match(await page.locator('.pvl-sub').textContent(),/等待/);
   await update({lastUsage:{totalTokens:6000},sampledAt:2000,autoCompactLimit:null,latestTps:42,ttftSeconds:1.78});
   assert.equal(await speed.textContent(),'42.0tok/s');
@@ -3016,7 +3019,7 @@ test('home usage scope filters projects and supports a full year',async t=>{
   assert.equal(await page.locator('option[value=agent]').count(),0);
 });
 
-async function usagePair(t, host, deepSleep=true) {
+async function usageFixture(t, host, deepSleep=true) {
   const page=await fixture(t,{language:'zh-CN',contextVial:true,taskIsland:true,deepSleep});
   page.setDefaultTimeout(3000);
   await page.evaluate(host=>{
@@ -3036,19 +3039,145 @@ async function usagePair(t, host, deepSleep=true) {
       total:{inputTokens:90000,outputTokens:100},last:{totalTokens:used,outputTokens:100},modelContextWindow:100000
     }});
     window.sample=data=>window.__codexPrismTelemetry({session:{threadId,matchedExact:true,contextWindow:100000,...data}});
-    window.percentages=()=>[document.querySelector('.cp-pb-chip[data-role=ctx]').textContent,
-      document.querySelectorAll('.cp-ti-stat-val')[5].textContent];
+    window.openDetails=()=>{
+      const row=document.querySelector('.cp-ti-row');
+      if(row.getAttribute('aria-expanded')!=='true')row.click();
+    };
+    window.percentages=()=>{
+      openDetails();
+      return [document.querySelector('.cp-pb-chip[data-role=ctx]').textContent,
+        document.querySelectorAll('.cp-ti-stat-val')[5].textContent];
+    };
   },host);
+  await page.locator('.cp-pb-chip[data-role=ctx]').waitFor({state:'attached'});
+  return page;
+}
+
+test('one batch of sidebar replacements checks the active transcript at most once',async t=>{
+  const page=await usageFixture(t);
+  const scans=await page.evaluate(async()=>{
+    const list=document.createElement('div');
+    list.dataset.sidebarNavigationRoot='';
+    list.innerHTML='<span>x</span>'.repeat(20);
+    document.querySelector('aside').append(list);
+    notify('turn/started','one');
+    usage('one',34000);
+    await new Promise(requestAnimationFrame);
+    const main=document.querySelector('main'), query=main.querySelectorAll;
+    let scans=0;
+    main.querySelectorAll=function(selector){
+      if(selector==='[data-content-search-turn-key],[data-turn-id]')scans++;
+      return query.call(this,selector);
+    };
+    try {
+      for(const row of list.children)row.textContent='updated';
+      await Promise.resolve();
+      return scans;
+    } finally { delete main.querySelectorAll; }
+  });
+  assert.ok(scans<=1, 'repeated transcript queries: '+scans);
+});
+
+test('changing percentages reuse the inline text node',async t=>{
+  const page=await usageFixture(t);
+  assert.deepEqual(await page.evaluate(()=>{
+    notify('turn/started','one');
+    usage('one',34000);
+    const value=document.querySelector('.cp-pb-chip[data-role=ctx] .cp-pb-val');
+    const original=value.firstChild;
+    for(let i=1;i<=20;i++)usage('one',34000+1000*i);
+    return [value.textContent, original === value.firstChild];
+  }),['54%',true]);
+});
+
+test('identical usage packets do not mutate the inline bar',async t=>{
+  const page=await usageFixture(t);
+  assert.deepEqual(await page.evaluate(()=>{
+    notify('turn/started','one');
+    usage('one',34000);
+    const observer=new MutationObserver(()=>{});
+    observer.observe(document.querySelector('.cp-pulse-bar'),{subtree:true,attributes:true,childList:true,characterData:true});
+    for(let i=0;i<100;i++)usage('one',34000);
+    const count=observer.takeRecords().length;
+    observer.disconnect();
+    usage('one',35000);
+    return [count,document.querySelector('.cp-pb-chip[data-role=ctx]').textContent];
+  }),[0,'35%']);
+});
+
+async function telemetryFixture(t) {
+  const page=await usageFixture(t);
+  await page.evaluate(()=>{
+    window.forced=[];
+    window.__codexPrismHostCall=json=>{
+      const msg=JSON.parse(json);
+      if(msg.type==='requestTelemetry' && msg.force)forced.push(msg.threadId);
+    };
+  });
+  return page;
+}
+
+test('turn telemetry never pairs a reused turn ID across chats',async t=>{
+  const page=await telemetryFixture(t);
+  await taskStart(page,{turnId:'one'});
+  await page.waitForFunction(()=>forced.length===1);
+  assert.deepEqual(await page.evaluate(()=>{
+    const threadId='12345678-1234-1234-1234-123456789abd';
+    document.querySelector('[data-app-action-sidebar-thread-selected]').dataset.appActionSidebarThreadId=threadId;
+    document.querySelector('[data-composer-surface-variant]').dataset.threadId=threadId;
+    notify('turn/started','one',{threadId});
+    return forced;
+  }),['12345678-1234-1234-1234-123456789abc','12345678-1234-1234-1234-123456789abd']);
+});
+
+for(const order of ['dom-first','message-first','same-tick'])test('turn telemetry pairs start signals once '+order,async t=>{
+  const page=await telemetryFixture(t);
+  if(order==='message-first')await page.evaluate(()=>notify('turn/started','one'));
+  await taskStart(page,{turnId:'one',notifyStart:order==='same-tick'});
+  if(order==='dom-first'){
+    await page.waitForFunction(()=>forced.length>0);
+    await page.evaluate(()=>notify('turn/started','one'));
+  }
+  await page.waitForSelector('.cp-ti-row');
+  assert.deepEqual(await page.evaluate(()=>{
+    const first=forced.length;
+    notify('turn/started','two');
+    const second=forced.length;
+    notify('thread/compacted','two');
+    return [first,second,forced.length];
+  }),[1,2,3]);
+});
+
+test('turn telemetry ignores a completed transcript while waiting for the new one',async t=>{
+  const page=await telemetryFixture(t);
+  await page.evaluate(()=>{
+    document.querySelector('main').insertAdjacentHTML('beforeend','<article data-turn-transcript data-turn-id="old" data-turn-status="completed"></article>');
+    notify('turn/started','new');
+    document.querySelector('[data-composer-surface-variant]').insertAdjacentHTML('beforeend','<button aria-label="停止"></button>');
+  });
+  await page.waitForSelector('.cp-ti-row');
+  assert.equal(await page.evaluate(()=>forced.length),1);
+});
+
+test('turn telemetry never pairs different known turns',async t=>{
+  const page=await telemetryFixture(t);
+  await taskStart(page,{turnId:'one'});
+  await page.waitForFunction(()=>forced.length===1);
+  await page.evaluate(()=>notify('turn/started','two'));
+  assert.equal(await page.evaluate(()=>forced.length),2);
+});
+
+async function usagePair(t, host, deepSleep=true) {
+  const page=await usageFixture(t,host,deepSleep);
   await taskStart(page);
   await page.waitForSelector('#codex-prism-task-island');
-  await page.locator('.cp-pb-chip[data-role=ctx]').waitFor({state:'attached'});
   assert.deepEqual(await page.evaluate(()=>{
     notify('turn/started','one');usage('one',90000);return percentages();
   }),['90%','90%']);
   return page;
 }
 
-test('shared usage invalidates both displays after compaction and accepts fresh telemetry',async t=>{
+test('shared usage keeps the composer reading while the island awaits fresh telemetry after compaction',async t=>{
   const page=await usagePair(t);
   assert.deepEqual(await page.evaluate(()=>{
     notify('thread/compacted','one');
@@ -3056,7 +3185,7 @@ test('shared usage invalidates both displays after compaction and accepts fresh 
     sample({compacted:true,sampledAt:Date.now()});
     sample({lastUsage:{totalTokens:13000},sampledAt:Date.now()+1000});
     return [waiting,percentages()];
-  }),[['—','—'],['13%','13%']]);
+  }),[['90%','—'],['13%','13%']]);
 });
 
 test('shared usage ignores delayed packets from a retired turn',async t=>{
@@ -3128,7 +3257,7 @@ test('both context displays reject a delayed pre-compaction telemetry snapshot',
       last_token_usage:{input_tokens:12000,output_tokens:1000},model_context_window:100000
     }});
     return [waiting,percentages()];
-  }),[['—','—'],['13%','13%']]);
+  }),[['90%','—'],['13%','13%']]);
 });
 
 test('shared usage keeps the live clock identity while sidebar and composer IDs are absent',async t=>{
@@ -3158,7 +3287,7 @@ test('shared usage rejects pre-compaction snapshots even before the first disk s
     const waiting=percentages();
     usage('one',14000);
     return [waiting,percentages()];
-  }),[['—','—'],['14%','14%']]);
+  }),[['90%','—'],['14%','14%']]);
 });
 
 test('shared usage ignores replayed starts after switching turns',async t=>{
@@ -3183,7 +3312,7 @@ test('shared usage handles nested envelopes and keeps remote host ownership',asy
     send({message:{method:'thread/tokenUsage/updated',params:{threadId,turnId:'one',
       tokenUsage:{last:{totalTokens:13000},modelContextWindow:100000}}}});
     return [before,waiting,percentages()];
-  }),[['90%','90%'],['—','—'],['13%','13%']]);
+  }),[['90%','90%'],['90%','—'],['13%','13%']]);
 });
 
 test('shared usage filters host-specific disk snapshots and preserves newer live counts',async t=>{
@@ -3212,7 +3341,7 @@ test('shared usage keeps the boundary when a marker has no compaction time',asyn
     const waiting=percentages();
     sample({sampledAt:now+500,lastUsage:{totalTokens:12000}});
     return [waiting,percentages()];
-  }),[['—','—'],['12%','12%']]);
+  }),[['90%','—'],['12%','12%']]);
 });
 
 test('shared usage pairs both compression notifications without discarding fresh samples',async t=>{
@@ -3232,7 +3361,7 @@ test('shared usage pairs both compression notifications without discarding fresh
     usage('one',17000);
     notify('thread/compacted','one');
     return [after,replay,next,percentages()];
-  }),[['13%','13%'],['13%','13%'],['—','—'],['17%','17%']]);
+  }),[['13%','13%'],['13%','13%'],['13%','—'],['17%','17%']]);
 });
 
 test('shared usage upgrades provisional ownership and keeps the active plan and clock',async t=>{
@@ -3288,6 +3417,7 @@ test('shared usage survives a composer gap across multiple scans',async t=>{
   await page.waitForSelector('#codex-prism-task-island');
   assert.equal(await page.locator('.cp-pb-chip[data-role=ctx]').count(),1);
   assert.deepEqual(await page.evaluate(()=>{
+    openDetails();
     const values=document.querySelectorAll('.cp-ti-stat-val');
     return [document.querySelector('.cp-ti-fraction').textContent,values[0].textContent,values[4].textContent,...percentages()];
   }),['1/2','+100 tok','7','23%','23%']);
@@ -3329,8 +3459,72 @@ test('shared usage agrees on missing capacity, zero context and cache',async t=>
   }),[['23%','23%','50.0%','50.0%'],['0%','0%']]);
 });
 
-test('shared usage smooths and expires live speed on both surfaces',async t=>{
+test('composer context reserves space and retains the ring, bar and percentage through missing samples',async t=>{
+  const page=await fixture(t,{language:'zh-CN',contextVial:true});
+  page.setDefaultTimeout(3000);
+  await page.evaluate(()=>{
+    const box=document.querySelector('[data-composer-surface-variant]');
+    const threadId=box.dataset.threadId='12345678-1234-1234-1234-123456789abc';
+    box.insertAdjacentHTML('beforeend','<div><div data-composer-trailing-controls></div></div>');
+    window.contextSample=(totalTokens,sampledAt)=>window.__codexPrismTelemetry({session:totalTokens==null ? null :
+      {threadId,matchedExact:true,contextWindow:100000,lastUsage:{totalTokens},sampledAt}});
+  });
+  const chip=page.locator('.cp-pb-chip[data-role=ctx]');
+  await chip.waitFor({state:'visible'});
+  const read=()=>chip.evaluate(el=>[el.textContent,el.style.getPropertyValue('--cp-pb-deg'),
+    el.style.getPropertyValue('--cp-pb-pct'),el.dataset.warn,el.getBoundingClientRect().width]);
+  const initial=await read();
+  assert.deepEqual(initial.slice(0,4),['','0deg','0%','0']);
+  await page.evaluate(()=>contextSample(100000,2000));
+  const full=await read();
+  assert.deepEqual(full,['100%','360deg','100%','2',initial[4]]);
+  await page.evaluate(()=>contextSample(null));
+  assert.deepEqual(await read(),full);
+  await page.evaluate(()=>contextSample(40000,1000));
+  assert.deepEqual(await read(),full);
+  await page.evaluate(()=>contextSample(0,3000));
+  assert.deepEqual(await read(),['0%','0deg','0%','0',initial[4]]);
+});
+
+test('composer cache keeps its width and holds request and session readings independently',async t=>{
+  const page=await usageFixture(t);
+  const chip=page.locator('.cp-pb-chip[data-role=cache]');
+  const value=chip.locator('.cp-pb-val');
+  const initial=await chip.boundingBox();
+  assert.ok(initial);
+  assert.equal(await value.textContent(),'');
+  await page.evaluate(()=>{
+    notify('turn/started','one');
+    notify('thread/tokenUsage/updated','one',{tokenUsage:{
+      last:{inputTokens:100,cachedInputTokens:100},total:{inputTokens:200,cachedInputTokens:150}}});
+  });
+  assert.equal(await value.textContent(),'100.0%');
+  assert.equal((await chip.boundingBox()).width,initial.width);
+  await page.evaluate(()=>{
+    notify('turn/started','two');
+    notify('thread/tokenUsage/updated','two',{tokenUsage:{last:{inputTokens:125},total:{outputTokens:10}}});
+    sample({lastUsage:{totalTokens:200},cacheHitRate:0.1,sampledAt:1});
+  });
+  assert.equal(await value.textContent(),'100.0%');
+  await chip.evaluate(el=>el.click());
+  const toggle=page.locator('[data-kpi=cache]');
+  await toggle.evaluate(el=>el.click());
+  assert.equal(await value.textContent(),'75.0%');
+  await page.evaluate(()=>notify('thread/tokenUsage/updated','two',{tokenUsage:{total:{inputTokens:400,cachedInputTokens:200}}}));
+  assert.equal(await value.textContent(),'50.0%');
+  await toggle.evaluate(el=>el.click());
+  assert.equal(await value.textContent(),'100.0%');
+  await page.evaluate(()=>notify('thread/tokenUsage/updated','two',{tokenUsage:{last:{inputTokens:125,cachedInputTokens:0}}}));
+  assert.equal(await value.textContent(),'0.0%');
+  assert.equal((await chip.boundingBox()).width,initial.width);
+});
+
+test('composer reserves space before the first speed and holds the last reading until the next sample',async t=>{
   const page=await usagePair(t);
+  const chip=page.locator('.cp-pb-chip[data-role=tps]');
+  assert.equal(await chip.textContent(),'tok/s');
+  const initial=await chip.boundingBox();
+  assert.ok(initial);
   const rates=await page.evaluate(async()=>{
     sample({latestTps:75,avgTps:80,sampledAt:Date.now()});
     for(const outputTokens of [120,180]){
@@ -3343,8 +3537,16 @@ test('shared usage smooths and expires live speed on both surfaces',async t=>{
   });
   assert.ok(Number(rates[0])>0);
   assert.equal(rates[1],rates[0]+' tok/s');
-  await page.waitForFunction(()=>document.querySelector('.cp-pb-chip[data-role=tps]').hidden &&
-    document.querySelectorAll('.cp-ti-stat-val')[1].textContent==='—',null,{timeout:4500});
+  const live=await chip.boundingBox();
+  assert.equal(live.width,initial.width);
+  await page.waitForFunction(()=>document.querySelectorAll('.cp-ti-stat-val')[1].textContent==='—',null,{timeout:4500});
+  assert.equal(await chip.textContent(),rates[0]+'tok/s');
+  assert.deepEqual(await chip.boundingBox(),live);
+  await page.waitForTimeout(300);
+  await page.evaluate(()=>notify('thread/tokenUsage/updated','one',{tokenUsage:{
+    last:{totalTokens:10010,outputTokens:5},total:{outputTokens:185,inputTokens:10000}}}));
+  assert.match(await chip.textContent(),/^\d+\.\dtok\/s$/);
+  assert.notEqual(await chip.textContent(),rates[0]+'tok/s');
 });
 
 async function sequencePair(t,deepSleep=true) {
@@ -3366,8 +3568,11 @@ async function sequencePair(t,deepSleep=true) {
     window.output=(turnId,outputTokens,used=30000,threadId=chatBox.dataset.threadId)=>
       notify('thread/tokenUsage/updated',turnId,{threadId,tokenUsage:{
         last:{totalTokens:used,outputTokens:10},total:{outputTokens,inputTokens:90000},modelContextWindow:100000}});
-    window.taskValues=()=>[document.querySelector('.cp-ti-fraction').textContent,
-      document.querySelectorAll('.cp-ti-stat-val')[0].textContent,...percentages()];
+    window.taskValues=()=>{
+      openDetails();
+      return [document.querySelector('.cp-ti-fraction').textContent,
+        document.querySelectorAll('.cp-ti-stat-val')[0].textContent,...percentages()];
+    };
     await scanTask('one');
   });
   return page;
@@ -3445,8 +3650,9 @@ test('usage sequence suppresses late-bound rates during approval and resumes aft
   });
   await page.waitForSelector('#codex-prism-task-island[data-phase=approval]');
   const rates=await page.evaluate(async()=>{
+    openDetails();
     const read=()=>[document.querySelectorAll('.cp-ti-stat-val')[1].textContent,
-      document.querySelector('.cp-pb-chip[data-role=tps]').hidden];
+      document.querySelector('.cp-pb-chip[data-role=tps]').textContent];
     await new Promise(r=>setTimeout(r,300));
     output('two',140);
     const paused=read();
@@ -3456,9 +3662,41 @@ test('usage sequence suppresses late-bound rates during approval and resumes aft
     output('two',165);
     return [paused,read()];
   });
-  assert.deepEqual(rates[0],['—',true]);
+  assert.deepEqual(rates[0],['—','tok/s']);
   assert.match(rates[1][0],/tok\/s/);
-  assert.equal(rates[1][1],false);
+  assert.equal(rates[1][1],rates[1][0].replace(' ',''));
+  assert.ok(await page.locator('.cp-pb-chip[data-role=tps]').isVisible());
+});
+
+test('hideNativeRing hides and restores the native context ring independently of contextVial',async t=>{
+  const page=await fixture(t,{language:'zh-CN',contextVial:true,hideNativeRing:true});
+  page.setDefaultTimeout(3000);
+  await page.evaluate(()=>{
+    const box=document.querySelector('[data-composer-surface-variant]');
+    box.dataset.composerPlacement='thread';
+    box.insertAdjacentHTML('beforeend','<div><span data-context-usage aria-label="Context usage 42%">42%</span><div data-composer-trailing-controls></div></div>');
+  });
+  await page.waitForSelector('[data-cp-context][data-cp-context-source="prism"]',{state:'attached'});
+  assert.equal(await page.locator('[data-cp-context]').evaluate(el=>getComputedStyle(el).visibility),'hidden');
+  assert.equal(await page.locator('[data-cp-context]').evaluate(el=>getComputedStyle(el).pointerEvents),'none');
+  await page.evaluate(cfg=>window.__codexPrismApplyHostState(cfg,false),normalizeConfig({language:'zh-CN',contextVial:true,hideNativeRing:false}));
+  await page.waitForFunction(()=>!document.querySelector('[data-cp-context]')?.hasAttribute('data-cp-context-source'));
+  assert.equal(await page.locator('[data-cp-context]').evaluate(el=>getComputedStyle(el).visibility),'visible');
+  await page.evaluate(cfg=>window.__codexPrismApplyHostState(cfg,false),normalizeConfig({language:'zh-CN',contextVial:false,hideNativeRing:true}));
+  await page.waitForSelector('[data-cp-context][data-cp-context-source="prism"]',{state:'attached'});
+  assert.equal(await page.locator('.cp-pulse-bar').count(),0);
+  assert.equal(await page.locator('[data-cp-context]').evaluate(el=>getComputedStyle(el).visibility),'hidden');
+});
+
+test('Dot composer with data-dot-composer never mounts Home Studio',async t=>{
+  const page=await homeAndDot(t);
+  await page.waitForSelector('#codex-prism-home-studio-seat',{state:'attached',timeout:3000});
+  await page.evaluate(()=>{
+    const active=document.querySelector('[data-composer-placement="home"] .ProseMirror');
+    active.closest('[data-composer-surface-variant]').setAttribute('data-dot-composer','1');
+    window.dispatchEvent(new Event('resize'));
+  });
+  await page.waitForFunction(()=>!document.querySelector('#codex-prism-home-studio-seat'),null,{timeout:3000});
 });
 
 test('usage sequence restores the transcript owner when the sidebar is absent on wake',async t=>{
@@ -3493,7 +3731,7 @@ for(const deepSleep of [true,false])test('usage sequence keeps a newer hidden tu
 
 test('usage sequence resets pinned UI across chats sharing a short turn ID',async t=>{
   const page=await sequencePair(t);
-  await page.locator('.cp-ti-row').click();
+  await page.evaluate(()=>openDetails());
   assert.deepEqual(await page.evaluate(async()=>{
     const island=()=>document.querySelector('#codex-prism-task-island');
     const pinned=island().hasAttribute('data-pinned');
@@ -3534,39 +3772,9 @@ test('usage sequence pauses a late start after the plan during approval',async t
     await new Promise(r=>setTimeout(r,310));
     output('two',150);
     return [taskValues(),document.querySelectorAll('.cp-ti-stat-val')[1].textContent,
-      document.querySelector('.cp-pb-chip[data-role=tps]').hidden];
-  }),[['0/1','+50 tok','30%','30%'],'—',true]);
-});
-
-test('hideNativeRing hides and restores the native context ring independently of contextVial',async t=>{
-  const page=await fixture(t,{language:'zh-CN',contextVial:true,hideNativeRing:true});
-  page.setDefaultTimeout(3000);
-  await page.evaluate(()=>{
-    const box=document.querySelector('[data-composer-surface-variant]');
-    box.dataset.composerPlacement='thread';
-    box.insertAdjacentHTML('beforeend','<div><span data-context-usage aria-label="Context usage 42%">42%</span><div data-composer-trailing-controls></div></div>');
-  });
-  await page.waitForSelector('[data-cp-context][data-cp-context-source="prism"]',{state:'attached'});
-  assert.equal(await page.locator('[data-cp-context]').evaluate(el=>getComputedStyle(el).visibility),'hidden');
-  assert.equal(await page.locator('[data-cp-context]').evaluate(el=>getComputedStyle(el).pointerEvents),'none');
-  await page.evaluate(cfg=>window.__codexPrismApplyHostState(cfg,false),normalizeConfig({language:'zh-CN',contextVial:true,hideNativeRing:false}));
-  await page.waitForFunction(()=>!document.querySelector('[data-cp-context]')?.hasAttribute('data-cp-context-source'));
-  assert.equal(await page.locator('[data-cp-context]').evaluate(el=>getComputedStyle(el).visibility),'visible');
-  await page.evaluate(cfg=>window.__codexPrismApplyHostState(cfg,false),normalizeConfig({language:'zh-CN',contextVial:false,hideNativeRing:true}));
-  await page.waitForSelector('[data-cp-context][data-cp-context-source="prism"]',{state:'attached'});
-  assert.equal(await page.locator('.cp-pulse-bar').count(),0);
-  assert.equal(await page.locator('[data-cp-context]').evaluate(el=>getComputedStyle(el).visibility),'hidden');
-});
-
-test('Dot composer with data-dot-composer never mounts Home Studio',async t=>{
-  const page=await homeAndDot(t);
-  await page.waitForSelector('#codex-prism-home-studio-seat',{state:'attached',timeout:3000});
-  await page.evaluate(()=>{
-    const active=document.querySelector('[data-composer-placement="home"] .ProseMirror');
-    active.closest('[data-composer-surface-variant]').setAttribute('data-dot-composer','1');
-    window.dispatchEvent(new Event('resize'));
-  });
-  await page.waitForFunction(()=>!document.querySelector('#codex-prism-home-studio-seat'),null,{timeout:3000});
+      document.querySelector('.cp-pb-chip[data-role=tps]').textContent];
+  }),[['0/1','+50 tok','30%','30%'],'—','tok/s']);
+  assert.ok(await page.locator('.cp-pb-chip[data-role=tps]').isVisible());
 });
 
 test('performance mode disables wallpaper blur on menu and listbox',async t=>{

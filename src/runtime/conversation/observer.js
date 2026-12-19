@@ -8,13 +8,19 @@ function createConversationObserver(session, scene, activity, {
   const observer = new MutationObserver(changes => {
     if (disposed || !config.enabled) return;
     let count = 0;
+    let checkedView = false;
     for (const change of changes) {
       if (change.attributeName === 'data-app-action-sidebar-thread-selected') {
         onTurnChange?.();
         continue;
       }
       // A recycled sidebar list can detach the selected row without mutating its attributes.
-      if (change.removedNodes.length) checkView?.();
+      // All removals in this delivery already happened. Check the resulting
+      // ownership once, even when a virtualized list replaces many rows.
+      if (!checkedView && change.removedNodes.length) {
+        checkedView = true;
+        checkView?.();
+      }
       // Virtualized navigation rows and Prism overlay nodes never contain a conversation surface.
       if (change.target.closest?.(sidebarSurface + ',#codex-prism-home-studio-seat,#codex-prism-mascot-host,.cp-atmosphere,.cp-glass-light,.cp-task-flow')) continue;
       // Cached pages reconcile when activated. Their background task traffic

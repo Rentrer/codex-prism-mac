@@ -130,13 +130,16 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
   const bar=toolbarRow.children[0];
   assert.equal(bar.className,'cp-pulse-bar');
   const [chipQuota,chipTps,chipCache,chipCtx]=bar.children;
+  assert.equal(chipCache.hidden,false);
+  assert.equal(chipCache.children[0].textContent,'Cache');
+  assert.equal(chipCache.children[1].textContent,'');
 
   // Reject cross-origin and unrelated thread messages
   const emit=msg=>{ for(const fn of listeners.get('message')||[]) fn(msg); };
   emit({source:win,origin:'https://evil.example',data:{type:'mcp-notification',method:'thread/tokenUsage/updated',params:{threadId:tid,turnId:'t1',tokenUsage:{last:{inputTokens:1000,cachedInputTokens:900,outputTokens:50,totalTokens:1050},total:{inputTokens:1000,cachedInputTokens:900,outputTokens:50,totalTokens:1050}}}}});
-  assert.equal(chipCache.hidden,true);
+  assert.equal(chipCache.children[1].textContent,'');
   emit({source:win,origin:'app://-',data:{type:'mcp-notification',method:'thread/tokenUsage/updated',params:{threadId:'other-thread',turnId:'t1',tokenUsage:{last:{inputTokens:1000,cachedInputTokens:900,outputTokens:50,totalTokens:1050},total:{inputTokens:1000,cachedInputTokens:900,outputTokens:50,totalTokens:1050}}}}});
-  assert.equal(chipCache.hidden,true);
+  assert.equal(chipCache.children[1].textContent,'');
 
   // Accept matching thread updates and compute live cache + interval TPS
   emit({source:win,origin:'app://-',data:{type:'mcp-notification',method:'thread/tokenUsage/updated',params:{threadId:tid,turnId:'t1',tokenUsage:{last:{inputTokens:10000,cachedInputTokens:8000,outputTokens:100,totalTokens:10100},total:{inputTokens:20000,cachedInputTokens:15000,outputTokens:100,totalTokens:20100}}}}});
@@ -144,18 +147,32 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
   assert.equal(chipCache.children[1].textContent,'80.0%');
   assert.match(chipCache.title,/8,000 \/ 10,000 tok/);
   assert.match(chipCache.title,/15,000 \/ 20,000 tok/);
-  assert.equal(chipTps.hidden,true);
+  assert.equal(chipTps.hidden,false);
+  assert.equal(chipTps.children[0].textContent,'');
+  assert.equal(chipTps.children[1].textContent,'tok/s');
 
   fakeNow=2000;
   emit({source:win,origin:'app://-',data:{type:'mcp-notification',method:'thread/tokenUsage/updated',params:{threadId:tid,turnId:'t1',tokenUsage:{last:{inputTokens:10000,cachedInputTokens:8000,outputTokens:150,totalTokens:10150},total:{inputTokens:20000,cachedInputTokens:15000,outputTokens:150,totalTokens:20150}}}}});
   assert.equal(chipTps.hidden,false);
   assert.equal(chipTps.children[0].textContent,'50.0');
+  composer.clientWidth=380;
+  vial.update({box:composer});
+  assert.equal(bar.dataset.tier,'0');
+  assert.equal(chipCache.hidden,false);
+  assert.equal(chipCache.children[1].textContent,'80.0%');
+  assert.equal(chipTps.hidden,false);
+  assert.equal(chipTps.children[0].textContent,'50.0');
+  composer.clientWidth=700;
+  vial.update({box:composer});
 
-  // New turn preserves session total cache while resetting request cache and TPS
+  // A new turn resets the request cache but retains the last speed until the next sample.
+  const beforeTurn = chipCtx.children[2].textContent;
   emit({source:win,origin:'app://-',data:{type:'mcp-notification',method:'turn/started',params:{threadId:tid,turnId:'t2'}}});
-  assert.equal(chipTps.hidden,true);
-  assert.equal(chipCache.children[1].textContent,'75.0%');
-  assert.equal(chipCtx.children[2].textContent,'20%');
+  assert.equal(chipTps.hidden,false);
+  assert.equal(chipTps.children[0].textContent,'50.0');
+  assert.equal(chipCache.children[1].textContent,'80.0%', 'retain the latest request instead of switching to the average');
+  assert.match(chipCache.title,/8,000 \/ 10,000 tok/);
+  assert.equal(chipCtx.children[2].textContent,beforeTurn,'do not switch back to the unchanged native meter');
   assert.equal(chipQuota.hidden,true);
   assert.ok(hostCalls.some(c=>c.type==='requestTelemetry' && c.threadId===tid));
 
@@ -218,7 +235,13 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
   vial.update({box:composer,usage:86,streaming:false});
   assert.equal(bar.dataset.critical,'1');
   assert.equal(chipCtx.dataset.warn,'1');
+  vial.update({box:composer,usage:null,meter:null});
+  assert.equal(chipCtx.hidden,false);
+  assert.equal(chipCtx.children[2].textContent,'86%');
+  assert.equal(chipCtx.dataset.warn,'1');
+  assert.equal(bar.dataset.critical,'1');
   vial.update({box:composer,usage:79,streaming:false});
+  assert.equal(chipCtx.children[2].textContent,'79%');
   assert.equal(bar.dataset.critical,'0');
   assert.equal(chipCtx.dataset.warn,'1');
   vial.update({box:composer,usage:77,streaming:false});
@@ -235,10 +258,13 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
   // A delayed rollout marker must not discard a newer, owned post-compaction stream.
   const notification=(method,params)=>emit({source:win,origin:'app://-',data:{
     type:'mcp-notification',method,params:{threadId:tid,turnId:'t3',...params}}});
+  const beforeCompaction = chipCtx.children[2].textContent;
   notification('thread/compacted');
-  assert.equal(chipCtx.children[2].textContent,'—');
+  assert.equal(chipCache.children[1].textContent,'20.0%');
+  assert.equal(chipCtx.children[2].textContent,beforeCompaction);
   notification('thread/tokenUsage/updated',{tokenUsage:{modelContextWindow:10000,last:{totalTokens:600}}});
   assert.equal(chipCtx.children[2].textContent,'6%');
+  assert.equal(chipCache.children[1].textContent,'20.0%');
   vial.setTelemetry({session:{threadId:tid,matchedExact:true,compacted:true,sampledAt:Date.now()-500}});
   assert.equal(chipCtx.children[2].textContent,'6%');
 
@@ -564,13 +590,21 @@ test('context-vial reads data-above-composer-conversation-id, restores recent se
   // Switch Thread A -> Thread B -> Thread A: returning to A restores cache/tps in 0ms from in-memory map
   aboveNode.setAttribute('data-above-composer-conversation-id', tidB);
   vial.update({ box: composer, usage: 10, streaming: false });
-  assert.equal(chipCache.hidden, true);
+  assert.equal(chipCache.hidden, false);
+  assert.equal(chipCache.children[1].textContent, '');
+  assert.equal(chipCache.title, '');
+  assert.equal(chipTps.children[0].textContent, '', 'Thread B must not inherit the speed of Thread A');
   aboveNode.setAttribute('data-above-composer-conversation-id', tidA);
   const beforeBack = hostCalls.length;
   vial.update({ box: composer, usage: 30, streaming: false });
   assert.equal(chipCache.hidden, false, 'returning to Thread A restores cache immediately');
   assert.equal(chipCache.children[1].textContent, '90.0%');
   assert.ok(hostCalls.slice(beforeBack).some(c => c.type === 'requestTelemetry' && c.threadId === tidA && c.force === false));
+  assert.equal(chipTps.children[0].textContent, '42.5');
+  vial.setTelemetry({session:{threadId:tidA,matchedExact:true,latestTps:37.1,sampledAt:2000}});
+  vial.setTelemetry({session:{threadId:tidA,matchedExact:true,latestTps:12,sampledAt:1000}});
+  vial.setTelemetry({session:{threadId:tidA,matchedExact:true,avgTps:10,sampledAt:3000}});
+  assert.equal(chipTps.children[0].textContent, '37.1', 'stale samples and averages cannot replace a newer reading');
 
   // Simulate deepSleep destroy() -> wake update(): QueryCache reconnects immediately without 2s throttle and requests telemetry
   vial.destroy();
@@ -578,6 +612,7 @@ test('context-vial reads data-above-composer-conversation-id, restores recent se
   const beforeWake = hostCalls.length;
   vial.update({ box: composer, usage: 30, streaming: false });
   assert.equal(subs.size, 1, 'QueryCache must reconnect immediately on wake without 2s throttle');
+  assert.equal(toolbarRow.children[0].children[1].children[0].textContent, '37.1');
   assert.ok(hostCalls.slice(beforeWake).some(c => c.type === 'requestTelemetry' && c.threadId === tidA && c.force === false));
   vial.destroy();
 });
@@ -675,7 +710,8 @@ test('context-vial computes live TTFT and single-step TPS on first tokenUsage af
 
   // 1. Fresh thread receives turn/started -> records turnStartedAt
   emit({ type: 'mcp-notification', method: 'turn/started', params: { threadId: tid, turnId: 'turn-1' } });
-  assert.equal(chipTps.hidden, true);
+  assert.equal(chipTps.hidden, false);
+  assert.equal(chipTps.children[0].textContent, '');
 
   // 2. First (and only) tokenUsage arrives 2.5s later with 125 output tokens -> 50.0 tok/s & 2.50s live TTFT immediately
   fakeNow = 12_500;
@@ -769,7 +805,9 @@ test('context-vial computes live TTFT and single-step TPS on first tokenUsage af
   emit({ type: 'mcp-notification', method: 'thread/compacted', params: { threadId: `local:${tid}` } });
   selectedRow.dataset.appActionSidebarThreadId = tid;
   vial.update({ box: composer, usage: 5, streaming: false });
-  assert.equal(bar.children[2].hidden, true, 'compacted thread must not resurrect pre-compaction cache from recentSessions');
+  assert.equal(bar.children[2].hidden, false);
+  assert.equal(bar.children[2].children[1].textContent, '80.0%', 'compaction preserves the last inline reading');
+  assert.equal(bar.children[3].children[2].textContent, '5%', 'the old context count must stay invalidated');
 
   vial.destroy();
 
@@ -1057,6 +1095,8 @@ test('P0: hideNativeRing is independent, task-feedback avoids root html:has, Dot
   visibleTurns = [turnNodeA];
   vial.update({ box: composer, home: false, streaming: false });
   const ctxChip = rowWrap.children[0].children[3];
+  assert.equal(ctxChip.hidden, false);
+  assert.equal(ctxChip.children[2].textContent, '');
 
   emit({ type: 'mcp-notification', method: 'turn/started', params: { threadId: threadA, turnId: turnA } });
   emit({ type: 'mcp-notification', method: 'thread/tokenUsage/updated', params: {
@@ -1078,7 +1118,8 @@ test('P0: hideNativeRing is independent, task-feedback avoids root html:has, Dot
   const turnNodeB = makeEl('article', { 'data-turn-id': turnB });
   visibleTurns = [turnNodeB];
   vial.onTurnChange();
-  assert.equal(ctxChip.hidden, true, 'contradictory visible UUID turn must reject lagging sidebar reading');
+  assert.equal(ctxChip.hidden, false);
+  assert.equal(ctxChip.children[2].textContent, '', 'contradictory visible UUID turn must reject lagging sidebar reading');
 
   // Detached window (no sidebar row at all): visible UUID turnB recovers 72% directly
   currentRow = null;
@@ -1089,7 +1130,8 @@ test('P0: hideNativeRing is independent, task-feedback avoids root html:has, Dot
   // Ambiguous short turn key in detached window must NOT recover another chat's retained metrics
   visibleTurns = [makeEl('article', { 'data-turn-id': 'short-1' })];
   vial.onTurnChange();
-  assert.equal(ctxChip.hidden, true, 'short non-UUID turn key must not borrow retained history');
+  assert.equal(ctxChip.hidden, false);
+  assert.equal(ctxChip.children[2].textContent, '', 'short non-UUID turn key must not borrow retained history');
 
   vial.destroy();
 });

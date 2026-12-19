@@ -41,8 +41,10 @@ export function inspectPrismLayout() {
   const isTransparent = bg => !bg || bg === 'transparent' || /^(?:rgba\([^,]+,[^,]+,[^,]+,\s*0(?:\.0+)?\)|color\([^/]+\/\s*0(?:\.0+)?\))$/.test(bg.trim());
   const [wsRow] = visible('#root [data-app-shell-workspace-row]');
   const [composerBody] = visible('#root [data-composer-surface-variant] [data-composer-body]');
+  const [settingsSurface] = visible('#root [data-app-shell-main-surface] [data-settings-panel] [class~="electron:bg-surface"]:not(.settings-dialog-content)');
   const workspaceClear = wsRow ? isTransparent(getComputedStyle(wsRow).backgroundColor) : null;
   const composerBodyClear = composerBody ? isTransparent(getComputedStyle(composerBody).backgroundColor) : null;
+  const settingsSurfaceClear = settingsSurface ? isTransparent(getComputedStyle(settingsSurface).backgroundColor) : null;
   const bars = visible('#root header[data-app-shell-titlebar="true"]');
   const issues = [];
   if (flags.codexPrismEnabled === '1' && flags.codexPrismWallpaper === '1') {
@@ -53,6 +55,7 @@ export function inspectPrismLayout() {
         /^(?:rgba\(.+,\s*0|.+\/\s*0)\)$/.test(paint.backgroundColor)) issues.push('sidebarTint');
     if (workspaceClear === false) issues.push('workspaceOpaque');
     if (composerBodyClear === false) issues.push('composerBodyOpaque');
+    if (settingsSurfaceClear === false) issues.push('settingsSurfaceOpaque');
   }
   if (flags.codexPrismDocked === '1' && bars.some(bar => {
     const row = bar.closest('[data-app-shell-workspace-row]');
@@ -64,6 +67,7 @@ export function inspectPrismLayout() {
     sidebarBlur,
     workspaceClear,
     composerBodyClear,
+    settingsSurfaceClear,
     visibleTitlebars: bars.length,
     issues,
   };

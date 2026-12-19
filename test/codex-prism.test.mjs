@@ -149,10 +149,13 @@ test('compiled runtime CSS and compat probe cover Codex 26.1212 shell rules', ()
   const { script } = compileRuntimeBundle(createDefaultConfig());
   assert.ok(script.includes('[data-composer-body]'), 'expected 26.1212 composer body wallpaper transparency rule');
   assert.ok(script.includes('.app-shell-left-panel'), 'expected 26.1212 left panel sidebar blur rule');
+  assert.ok(script.includes('[data-settings-panel] .electron\\\\:bg-surface:not(.settings-dialog-content)'), 'expected full-page settings surface transparency rule');
+  assert.ok(script.includes('[data-settings-panel] .sticky.bg-surface'), 'expected settings sticky controls transparency rule');
   const probeSrc = inspectPrismLayout.toString();
   assert.ok(probeSrc.includes('left-panel-261212'));
   assert.ok(probeSrc.includes('workspaceOpaque'));
   assert.ok(probeSrc.includes('composerBodyOpaque'));
+  assert.ok(probeSrc.includes('settingsSurfaceOpaque'));
 });
 
 test('macOS interactive launcher script handles bare Codex and stuck startup recovery', () => {

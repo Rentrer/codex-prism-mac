@@ -2315,7 +2315,7 @@ test('temporary menu masking preserves the visible editor, optics, live task and
 });
 
 test('menu triggers and portals leave pointer optics still, then release them on dismissal',async t=>{
-  const page=await fixture(t,{motionLevel:'ultra',liquidGlass:true});
+  const page=await fixture(t,{motionLevel:'ultra',liquidGlass:true,hideNativeRing:false});
   await page.evaluate(()=>{
     const box=document.querySelector('[data-composer-surface-variant]');
     box.insertAdjacentHTML('beforeend','<button data-selected-reasoning-effort>Model</button><button aria-haspopup="menu" id="permissions">Permissions</button><span data-context-usage aria-label="Context usage 45%">Gauge</span>');
@@ -3567,4 +3567,67 @@ test('Dot composer with data-dot-composer never mounts Home Studio',async t=>{
     window.dispatchEvent(new Event('resize'));
   });
   await page.waitForFunction(()=>!document.querySelector('#codex-prism-home-studio-seat'),null,{timeout:3000});
+});
+
+test('performance mode disables wallpaper blur on menu and listbox',async t=>{
+  const page=await fixture(t,{performanceMode:true,wallpaper:{enabled:true,scene:'moon'}});
+  assert.deepEqual(await page.evaluate(()=>['menu','listbox'].map(role=>{
+    const panel=document.createElement('div');
+    panel.setAttribute('role',role);
+    document.body.append(panel);
+    return getComputedStyle(panel).backdropFilter;
+  })),['none','none']);
+});
+
+test('full-page settings panels clear opaque electron:bg-surface and sticky tabs over wallpaper while dialogs stay opaque',async t=>{
+  const page=await fixture(t,{darkPalette:'warm',wallpaper:{enabled:true,scene:'moon',convOverlay:4}});
+  const result=await page.evaluate(()=>{
+    document.documentElement.setAttribute('data-codex-window-type','electron');
+    const hostCss=document.createElement('style');
+    hostCss.textContent=`
+      .electron\\:bg-surface{background-color:var(--color-surface)}
+      .bg-surface{background-color:var(--color-surface)}
+      .sticky.bg-surface::after{content:"";background-image:linear-gradient(to bottom,var(--color-surface),transparent)}
+      .shell-test[data-sticky]::before{content:"";background-color:var(--color-surface)}
+    `;
+    document.head.append(hostCss);
+    const main=document.querySelector('[data-app-shell-main-surface]');
+    main.innerHTML=`
+      <div data-settings-panel="true">
+        <div class="flex h-full electron:bg-surface">
+          <div class="shell-test" data-sticky="true"></div>
+          <div class="shell-test" data-sticky="true" data-scrolled="true"></div>
+          <div class="sticky z-30 bg-surface"></div>
+          <div class="border-t bg-surface"></div>
+        </div>
+      </div>`;
+    const dialog=document.createElement('div');
+    dialog.setAttribute('role','dialog');
+    dialog.innerHTML=`<div class="settings-dialog"><div data-settings-panel="true"><div class="electron:bg-surface settings-dialog-content"></div></div></div>`;
+    document.body.append(dialog);
+    const menu=document.createElement('div');
+    menu.setAttribute('role','menu');
+    document.body.append(menu);
+    const bg=sel=>getComputedStyle(document.querySelector(sel)).backgroundColor;
+    const beforeBg=sel=>getComputedStyle(document.querySelector(sel),'::before').backgroundColor;
+    const afterImg=sel=>getComputedStyle(document.querySelector(sel),'::after').backgroundImage;
+    return {
+      panelBg:bg('[data-app-shell-main-surface] [data-settings-panel] [class~="electron:bg-surface"]'),
+      stickyBg:bg('[data-app-shell-main-surface] [data-settings-panel] .sticky.bg-surface'),
+      stickyAfter:afterImg('[data-app-shell-main-surface] [data-settings-panel] .sticky.bg-surface'),
+      footerBg:bg('[data-app-shell-main-surface] [data-settings-panel] .border-t.bg-surface'),
+      headerTopBg:beforeBg('[data-app-shell-main-surface] .shell-test[data-sticky]:not([data-scrolled])'),
+      headerScrolledBg:beforeBg('[data-app-shell-main-surface] .shell-test[data-sticky][data-scrolled]'),
+      dialogBg:bg('[role="dialog"] .settings-dialog-content'),
+      menuBlur:getComputedStyle(menu).backdropFilter,
+    };
+  });
+  assert.equal(result.panelBg,'rgba(0, 0, 0, 0)');
+  assert.equal(result.stickyBg,'rgba(0, 0, 0, 0)');
+  assert.equal(result.stickyAfter,'none');
+  assert.notEqual(result.footerBg,'rgb(20, 20, 19)');
+  assert.equal(result.headerTopBg,'rgba(0, 0, 0, 0)');
+  assert.notEqual(result.headerScrolledBg,'rgb(20, 20, 19)');
+  assert.equal(result.dialogBg,'rgb(32, 31, 28)');
+  assert.match(result.menuBlur,/blur\(18px\)/);
 });

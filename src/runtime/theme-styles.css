@@ -436,6 +436,10 @@ html[data-codex-prism-enabled="1"]:not([data-codex-prism-skin="host"]) #root {
     border-color:var(--cp-line)!important;
     box-shadow:-2px -1px 18px var(--cp-shade),inset 0 1px var(--cp-sheen);
   }
+  /* Keep outside :has() and use a real class selector so Blink never falls back to subtree invalidation. */
+  & [data-app-shell-main-surface] [data-settings-panel] .electron\:bg-surface:not(.settings-dialog-content) {
+    background:transparent!important;
+  }
   & [data-sidebar-navigation-root] .sidebar-item {
     border-radius:var(--cp-row-radius)!important;
     /* Clear a departing thread immediately instead of repainting a trail. */
@@ -758,6 +762,28 @@ html[data-codex-prism-enabled="1"][data-codex-prism-wallpaper="1"] {
   & #root [data-app-shell-frame]:not(:has([data-app-shell-surface-backing])) [data-app-shell-main-surface] {
     background:color-mix(in srgb,var(--cp-bg) calc(var(--codex-prism-conv-overlay)*100%),transparent)!important;
   }
+  /* Full-page settings views (Usage & Billing, General, Appearance, etc.) paint an opaque
+     electron:bg-surface container below the titlebar, plus sticky bg-surface tab strips and
+     sticky page headers. Clear them so the wallpaper and surface-backing scrim stay seamless,
+     while keeping modal .settings-dialog-content surfaces opaque. */
+  & #root [data-app-shell-main-surface] [data-settings-panel] .electron\:bg-surface:not(.settings-dialog-content) {
+    background:transparent!important;
+  }
+  & #root [data-app-shell-main-surface] [data-settings-panel] .sticky.bg-surface {
+    background:transparent!important;
+    &::after { background:none!important; }
+  }
+  & #root [data-app-shell-main-surface] [data-settings-panel] .border-t.bg-surface {
+    background:color-mix(in srgb,var(--cp-bg) calc(var(--codex-prism-panel-alpha)*100%),transparent)!important;
+    backdrop-filter:blur(12px) saturate(1.18);
+  }
+  & #root [data-app-shell-main-surface] [class*="shell-"][data-sticky]::before {
+    background:transparent!important;
+  }
+  & #root [data-app-shell-main-surface] [class*="shell-"][data-sticky][data-scrolled]::before {
+    background:color-mix(in srgb,var(--cp-bg) calc(var(--codex-prism-panel-alpha)*100%),transparent)!important;
+    backdrop-filter:blur(12px) saturate(1.18);
+  }
   /* Only cut the transcript in the conversation pane. The toolbar, editor,
      auxiliary workspace, and native painting with wallpaper off stay intact. */
   & #root [data-app-shell-main-surface] :is([data-app-shell-fade],[class~="opacity-(--app-shell-content-fade-opacity,1)"]):not([data-app-shell-tab-panel-controller="right"] *):has(~ [data-app-action-timeline-scroll], ~ * [data-app-action-timeline-scroll]) {
@@ -781,7 +807,7 @@ html[data-codex-prism-enabled="1"][data-codex-prism-wallpaper="1"] {
   /* Codex 26.1212 wraps the editor inside an opaque [data-composer-body]. Keep it clear for wallpaper glass. */
   & #root [data-composer-surface-variant] [data-composer-body] { background:transparent!important; }
   & #root [data-thread-composer-backdrop] { --composer-surface-overlay-background:transparent; }
-  & #root :is([data-markdown-text-style], [data-app-shell-titlebar], .sidebar-item) {
+  & #root :is([data-markdown-text-style], [data-app-shell-titlebar], .sidebar-item, [data-settings-panel]) {
     --color-text-tertiary:color-mix(in srgb,var(--cp-ink) 74%,var(--cp-bg))!important;
   }
   & .cp-atmosphere { opacity:.55; }
@@ -804,6 +830,15 @@ html[data-codex-prism-enabled="1"]:not([data-codex-prism-skin="host"]) :is([role
 }
 html[data-codex-prism-enabled="1"] :is([role="menu"],[role="listbox"]) {
   border-color:var(--cp-line)!important; box-shadow:0 12px 36px var(--cp-shade),inset 0 1px var(--cp-sheen)!important;
+}
+/* Frosted optical glass for floating menus & listboxes over wallpaper while preserving legibility. */
+html[data-codex-prism-enabled="1"][data-codex-prism-wallpaper="1"] :is([role="menu"],[role="listbox"]) {
+  --menu-background-color:color-mix(in srgb,color-mix(in srgb,var(--cp-tint) 6%,var(--cp-card)) 78%,transparent)!important;
+  --menu-backdrop-filter:blur(18px) saturate(1.28)!important;
+  background-color:var(--menu-background-color)!important;
+  backdrop-filter:var(--menu-backdrop-filter)!important;
+  border-color:color-mix(in srgb,var(--cp-tint) 16%,var(--cp-line-strong))!important;
+  box-shadow:0 16px 40px -6px var(--cp-shade),inset 0 1px 0 var(--cp-sheen),inset 0 0 0 1px color-mix(in srgb,var(--cp-tint) 10%,var(--cp-line))!important;
 }
 [data-codex-prism-caret-host="1"], [data-cp-stage-parent] { position:relative!important; }
 :is(#root,body) [contenteditable="true"][data-codex-prism-smooth-caret="1"],
@@ -1060,8 +1095,18 @@ html[data-codex-prism-reduce-codex-motion="1"] #root :is([data-app-shell-left-pa
 /* Keep optical effects off continuously scrolling surfaces when requested.
    No changes to scrolling, keyboard handling, the editor or progress icons. */
 html[data-codex-prism-perf-mode="performance"] {
-  & #root :is([data-app-shell-fade],[data-composer-surface-variant],[data-user-message-bubble],.bg-user-message,[class*="compactMessageBubble-"],[class*="accentedBubble-"],header[data-app-shell-titlebar]) {
+  & #root :is([data-app-shell-fade],[data-composer-surface-variant],[data-user-message-bubble],.bg-user-message,[class*="compactMessageBubble-"],[class*="accentedBubble-"],header[data-app-shell-titlebar]),
+  & #root [data-app-shell-main-surface] [data-settings-panel] .border-t.bg-surface,
+  & #root [data-app-shell-main-surface] [class*="shell-"][data-sticky][data-scrolled]::before {
+    --menu-backdrop-filter:none!important;
     backdrop-filter:none!important;
+  }
+  /* Match the wallpaper rule's specificity when it is active. */
+  & :is([role="menu"],[role="listbox"]),
+  &[data-codex-prism-wallpaper="1"] :is([role="menu"],[role="listbox"]) {
+    --menu-backdrop-filter:none!important;
+    backdrop-filter:none!important;
+    --menu-background-color:color-mix(in srgb,var(--cp-card) 94%,transparent)!important;
   }
   & #root [data-composer-surface-variant] {
     background:linear-gradient(130deg,color-mix(in srgb,var(--cp-tint) 6%,transparent),transparent 55%),

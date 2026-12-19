@@ -1184,6 +1184,12 @@ async function startIslandStream(t,settings={}) {
   return {page,island};
 }
 
+async function openIslandDetails(island) {
+  await island.evaluate(node=>{
+    if(!node.hasAttribute('data-expanded'))node.querySelector('.cp-ti-row').click();
+  });
+}
+
 async function trackedIsland(t) {
   const {page,island}=await startIslandStream(t);
   await page.evaluate(()=>{
@@ -1196,7 +1202,7 @@ async function trackedIsland(t) {
     sendIsland('turn/plan/updated',{plan:[{status:'completed'},{status:'inProgress'}]});
     sendIsland('thread/tokenUsage/updated',{tokenUsage:{total:{outputTokens:120},last:{outputTokens:20}}});
   });
-  await page.waitForFunction(()=>document.querySelectorAll('.cp-ti-stat-val')[3]?.textContent==='1 文件');
+  await page.waitForFunction(()=>document.querySelector('.cp-status-files')?.textContent==='1 个文件');
   return {page,island};
 }
 
@@ -1210,6 +1216,7 @@ test('island keeps the foreground stream when sidebar and transcript IDs are abs
     sendIsland('thread/tokenUsage/updated',{...other,tokenUsage:{total:{outputTokens:999},last:{outputTokens:77}}});
     sendIsland('thread/tokenUsage/updated',{tokenUsage:{total:{outputTokens:130}}});
   });
+  await openIslandDetails(island);
   assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+30 tok');
   assert.equal(await island.locator('.cp-status-steps').textContent(),'0/1 步');
   assert.equal(await island.locator('.cp-ti-background').textContent(),'另有 1 个任务');
@@ -1261,6 +1268,7 @@ test('island uses the registered host start before the next transcript mounts',a
   await taskStart(page);
   await page.locator('article').last().evaluate(n=>n.dataset.turnId='three');
   await page.waitForSelector('#codex-prism-task-island[data-phase=editing]');
+  await openIslandDetails(island);
   assert.equal(await island.locator('.cp-ti-background').textContent(),'','DOM completion retires the registered record');
 });
 
@@ -1275,6 +1283,7 @@ test('island accepts a new turn ahead of its transcript and retires old telemetr
     window.__codexPrismTelemetry(old);
     document.querySelector('article').dataset.changedFileCount='2';
   });
+  await openIslandDetails(island);
   await page.waitForFunction(()=>document.querySelectorAll('.cp-ti-stat-val')[3]?.textContent==='2 文件');
   await page.evaluate(()=>{
     sendIsland('turn/plan/updated',{plan:[{status:'completed'}]});
@@ -1306,8 +1315,18 @@ test('island accepts the first packet after completion before a new transcript m
   await taskStart(page);
   await page.locator('article').last().evaluate(n=>n.dataset.turnId='two');
   await page.waitForSelector('#codex-prism-task-island[data-phase=editing]');
+  await openIslandDetails(island);
   assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+30 tok');
   assert.equal(await island.locator('.cp-status-steps').textContent(),'0/1 步');
+});
+
+test('island clock advances without replacing its text node', async t => {
+  const {page, island} = await startIslandStream(t);
+  const clock = island.locator('.cp-status-clock');
+  const original = await clock.evaluateHandle(el => el.firstChild);
+  const initial = await clock.textContent();
+  await page.waitForFunction(value => document.querySelector('.cp-status-clock')?.textContent !== value, initial);
+  assert.equal(await clock.evaluate((el, old) => el.firstChild === old, original), true);
 });
 
 test('island restores elapsed time without transcript ID or telemetry',async t=>{
@@ -1361,6 +1380,7 @@ test('island credits the first nonzero response without counting historical toke
       total:{outputTokens:925,reasoningOutputTokens:340},last:{outputTokens:25,reasoningOutputTokens:10}
     }});
   });
+  await openIslandDetails(island);
   assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+25 tok');
   await page.waitForSelector('#codex-prism-task-island[data-phase=generating]');
 });
@@ -1378,6 +1398,7 @@ for(const deepSleep of [true,false])test('island preserves hidden usage, plan an
   assert.equal(await island.count(),0);
   await page.evaluate(()=>hideIsland(false));
   await island.waitFor();
+  await openIslandDetails(island);
   assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+60 tok');
   assert.equal(await island.locator('.cp-ti-fraction').textContent(),'1/2');
   await page.evaluate(()=>{
@@ -1389,11 +1410,13 @@ for(const deepSleep of [true,false])test('island preserves hidden usage, plan an
     hideIsland(false);
   });
   await page.waitForSelector('#codex-prism-task-island[data-phase=done]');
+  await openIslandDetails(island);
   assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+78 tok');
   assert.equal(await island.locator('.cp-ti-fraction').textContent(),'1/2');
   assert.match(await island.locator('.cp-status-clock').textContent(),/^0:0\d$/);
   await taskStart(page);
   await page.waitForSelector('#codex-prism-task-island[data-phase=editing]');
+  await openIslandDetails(island);
   assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'—');
   assert.equal(await island.locator('.cp-status-steps').textContent(),'');
 });
@@ -1461,6 +1484,7 @@ test('island follows a new turn during sleep and discards it when the selected t
     hideIsland(false);
   });
   await island.waitFor();
+  await openIslandDetails(island);
   assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+22 tok');
   assert.equal(await island.locator('.cp-ti-fraction').textContent(),'0/1');
   await page.evaluate(()=>{
@@ -1469,6 +1493,7 @@ test('island follows a new turn during sleep and discards it when the selected t
     hideIsland(false);
   });
   await island.waitFor();
+  await openIslandDetails(island);
   assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'—');
   assert.equal(await island.locator('.cp-ti-plan').isVisible(),false);
 });
@@ -3103,6 +3128,46 @@ test('identical usage packets do not mutate the inline bar',async t=>{
     usage('one',35000);
     return [count,document.querySelector('.cp-pb-chip[data-role=ctx]').textContent];
   }),[0,'35%']);
+});
+
+test('collapsed island leaves details untouched and synchronizes before each expansion',async t=>{
+  const page=await usageFixture(t);
+  await taskStart(page);
+  await page.waitForSelector('.cp-ti-row');
+  assert.deepEqual(await page.evaluate(()=>{
+    notify('turn/started','one');
+    const row=document.querySelector('.cp-ti-row');
+    const observer=new MutationObserver(()=>{});
+    observer.observe(document.querySelector('.cp-ti-detail'),{subtree:true,attributes:true,childList:true,characterData:true});
+    const results=[];
+    for(const value of [34000,45000]){
+      observer.takeRecords();
+      notify('turn/plan/updated','one',{plan:[{status:'completed'},{status:'pending'}]});
+      usage('one',value);
+      const changes=observer.takeRecords().length;
+      row.click();
+      results.push([changes,document.querySelector('.cp-ti-fraction').textContent,
+        document.querySelector('.cp-ti-stat-val').textContent,...percentages()]);
+      row.click();
+    }
+    observer.disconnect();
+    return results;
+  }),[[0,'1/2','+100 tok','34%','34%'],[0,'1/2','+100 tok','45%','45%']]);
+});
+
+test('collapsed island keeps rate samples for the first frame of hover',async t=>{
+  const {page,island}=await startIslandStream(t);
+  await page.evaluate(()=>sendIsland('thread/tokenUsage/updated',{tokenUsage:{total:{outputTokens:0}}}));
+  for(const outputTokens of [15,25]){
+    await page.waitForTimeout(230);
+    await page.evaluate(outputTokens=>sendIsland('thread/tokenUsage/updated',{tokenUsage:{total:{outputTokens}}}),outputTokens);
+  }
+  const path=island.locator('.cp-ti-stat-lbl svg path');
+  assert.equal(await path.getAttribute('d'),null);
+  await island.locator('.cp-ti-row').hover();
+  await page.waitForSelector('#codex-prism-task-island[data-expanded]');
+  assert.match(await path.getAttribute('d'),/L/);
+  assert.equal(await island.locator('.cp-ti-stat-val').first().textContent(),'+25 tok');
 });
 
 async function telemetryFixture(t) {

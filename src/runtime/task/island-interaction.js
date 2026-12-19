@@ -1,6 +1,6 @@
 /* Codex Prism · GPL-3.0-only */
 function bindTaskInteraction(task, view, drawer, {
-  watchModel, dropIsland, scheduleFade, scheduleReturnCleanup,
+  watchModel, renderDetails, dropIsland, scheduleFade, scheduleReturnCleanup,
 }) {
   let hoverTimer = 0, leaveTimer = 0;
   listen(doc, 'keydown', (e) => {
@@ -18,6 +18,7 @@ function bindTaskInteraction(task, view, drawer, {
   function setExpanded(next) {
     if (!view.chip) return;
     const changed = drawer.expanded !== next;
+    if (changed && next) renderDetails();
     drawer.expanded = next;
     if (changed) watchModel();
     setAttr(view.chip, 'data-expanded', next ? '1' : null);

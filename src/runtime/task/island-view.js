@@ -5,7 +5,7 @@ function createIslandView(task, view, drawer, {
 }) {
   let bar, clockTimer, placed = false, stamp = '';
   const interaction = bindTaskInteraction(task, view, drawer, {
-    watchModel, dropIsland, scheduleFade, scheduleReturnCleanup,
+    watchModel, renderDetails, dropIsland, scheduleFade, scheduleReturnCleanup,
   });
   const size = new ResizeObserver(position);
   listen(win, 'resize', position);
@@ -123,7 +123,7 @@ function createIslandView(task, view, drawer, {
     if (!view.clock) return;
     if (!task.demo && task.live.phase === 'working') syncClockFromLive(false);
     const elapsed = elapsedSince(task.started);
-    view.clock.textContent = fmtElapsed(elapsed);
+    write(view.clock, fmtElapsed(elapsed));
     if (!doc.hidden) {
       clockTimer = setTimeout(tick, Math.ceil(1000 - (elapsed % 1000)));
     }
@@ -210,7 +210,11 @@ function createIslandView(task, view, drawer, {
 
   function write(node, value, smooth = false) {
     if (node.textContent === value) return;
-    node.textContent = value;
+    // Keep the text node stable. Replacing it wakes subtree childList
+    // observers in the host on every clock tick and streaming update.
+    const child = node.firstChild;
+    if (child?.nodeType === 3 && child === node.lastChild && value !== '') child.data = value;
+    else node.textContent = value;
     if (smooth) for (const animation of node.getAnimations?.() || []) animation.cancel();
     if (smooth && drawer.expanded && animateIsland() && value !== '—') {
       node.animate([{ opacity: .62, transform: 'translateY(1px)' }, { opacity: 1, transform: 'none' }],
@@ -218,9 +222,18 @@ function createIslandView(task, view, drawer, {
     }
   }
 
-  function renderDetails(state, kind, plan, calls, context, data, speed) {
+  function renderDetails() {
+    const { state, kind, plan, calls, context, data, speed } = view.ui.details;
+    const others = task.demo ? 0 : clocks.otherTasks(task.stream?.thread.scope || activeScope());
+    write(view.ui.background, others ? text('另有 ' + others + ' 个任务', '+' + others + ' running') : '');
+    const cache = data?.cacheHitRate ?? data?.avgCacheRate;
+    const samples = animateIsland() ? task.stream?.samples : null;
+    const detailKey = [kind, state.files, state.test, plan?.done, plan?.total, calls, context, data?.turnOut,
+      speed, cache, samples, text('zh','en')].join(':');
+    if (view.ui.detailKey === detailKey) return;
+    view.ui.detailKey = detailKey;
     const fraction = plan ? plan.done + '/' + plan.total : '';
-    view.ui.planRow.hidden = !plan;
+    if (view.ui.planRow.hidden !== !plan) view.ui.planRow.hidden = !plan;
     if (plan) {
       write(view.ui.fraction, fraction);
       setAttr(view.ui.progress, 'aria-valuenow', plan.done);
@@ -237,9 +250,7 @@ function createIslandView(task, view, drawer, {
     write(view.ui.context, context == null ? '—' : context + '%', true);
     write(view.ui.output, data?.turnOut > 0 ? '+' + fmtInt(data.turnOut) + ' tok' : '—');
     write(view.ui.rate, speed || '—');
-    const cache = data?.cacheHitRate ?? data?.avgCacheRate;
     write(view.ui.cache, cache == null ? '—' : (cache * 100).toFixed(1) + '%', true);
-    const samples = animateIsland() ? task.stream?.samples : null;
     if (samples?.length > 1) {
       const peak = Math.max(1, ...samples);
       const line = samples.map((v, i) => (i ? 'L' : 'M') + (i * 48 / (samples.length - 1)).toFixed(1) +
@@ -262,6 +273,24 @@ function createIslandView(task, view, drawer, {
     const { phase, files, test } = effective;
     const running = phase === 'working';
     const kind = resolveKind(effective);
+    if (!view.chip) mountIsland();
+    if (running && !clockTimer) tick();
+    const stream = task.demo ? null : task.stream;
+    const data = stream?.metrics;
+    const plan = stream?.plan;
+    const calls = task.demo ? null : task.telemetryProgress.calls;
+    const context = task.demo ? null : data?.context ?? task.telemetryProgress.context;
+    const speed = running && kind !== 'approval' && data?.speed > 0
+      ? (data.speed >= 10000 ? fmtTok(data.speed) : data.speed.toFixed(1)) + ' tok/s' : '';
+    const animated = animateIsland();
+    // Keep just the latest inputs. Opening flushes them before the drawer transition starts.
+    view.ui.details = { state: effective, kind, plan, calls, context, data, speed };
+    if (drawer.expanded) renderDetails();
+    const key = [kind, files, test, calls, plan?.done, plan?.total, speed, kind === 'done' && data?.turnOut,
+      !!task.demo, +task.returnPulse, config.language, de.lang, animated].join(':');
+    if (key === stamp) return;
+    translateDrawer();
+
     const names = {
       working: text('处理中', 'Working'),
       thinking: text('思考中', 'Thinking'),
@@ -277,25 +306,8 @@ function createIslandView(task, view, drawer, {
       stopped: text('已停止', 'Stopped'),
     };
 
-    if (!view.chip) mountIsland();
-    if (running && !clockTimer) tick();
-    const stream = task.demo ? null : task.stream;
-    const data = stream?.metrics;
-    const others = task.demo ? 0 : clocks.otherTasks(stream?.thread.scope || activeScope());
-    const plan = stream?.plan;
-    const calls = task.demo ? null : task.telemetryProgress.calls;
-    const context = task.demo ? null : data?.context ?? task.telemetryProgress.context;
-    const speed = running && kind !== 'approval' && data?.speed > 0
-      ? (data.speed >= 10000 ? fmtTok(data.speed) : data.speed.toFixed(1)) + ' tok/s' : '';
-    const animated = animateIsland();
-    const key = [kind, files, test, calls, context, plan?.done, plan?.total, speed, data?.turnOut,
-      data?.cacheHitRate ?? data?.avgCacheRate, others, !!task.demo, +task.returnPulse, config.language, de.lang, animated].join(':');
-    if (key === stamp) return;
-    translateDrawer();
-
     const prior = view.chip.dataset.phase;
     stamp = key;
-    view.chip.dataset.phase = kind;
     if (!animated) {
       for (const animation of view.chip.getAnimations?.({subtree:true}) || []) animation.cancel();
     }
@@ -305,6 +317,7 @@ function createIslandView(task, view, drawer, {
     setAttr(view.chip, 'data-return-pulse', task.returnPulse ? '1' : null);
     write(view.ui.label, (task.demo ? text('预览 · ', 'Preview · ') : '') + (names[kind] || names.working));
     if (prior !== kind) {
+      view.chip.dataset.phase = kind;
       view.ui.orbit.hidden = !running || kind === 'approval';
       view.ui.check.hidden = kind !== 'done';
       write(view.ui.mark, kind === 'stopped' ? '■' : ['approval','error'].includes(kind) ? '!' : '');
@@ -323,9 +336,6 @@ function createIslandView(task, view, drawer, {
       (kind === 'done' && data?.turnOut > 0 ? '+' + fmtTok(data.turnOut) + ' tok' : ''));
     setAttr(view.chip, 'data-plan', plan ? '' : null);
 
-    write(view.ui.background, others ? text('另有 ' + others + ' 个任务', '+' + others + ' running') : '');
-    renderDetails(effective, kind, plan, calls, context, data, speed);
-
     if (animated && !placed) {
       view.enter?.cancel();
       view.enter = view.chip.animate(
@@ -339,7 +349,7 @@ function createIslandView(task, view, drawer, {
     if (!running) {
       clearTimeout(clockTimer); clockTimer = 0;
       const elapsedMs = activeReturn ? task.pendingReturn.durationMs : finishedElapsed();
-      view.clock.textContent = fmtElapsed(elapsedMs);
+      write(view.clock, fmtElapsed(elapsedMs));
       const isLongDone = (phase === 'done' || phase === 'error') && elapsedMs >= LONG_TASK_MS;
       if (isLongDone) {
         setAttr(view.chip, 'data-return-pulse', '1');
@@ -352,7 +362,7 @@ function createIslandView(task, view, drawer, {
     const language = text('zh','en');
     if (view.ui.language === language) return;
     view.ui.language = language;
-    refreshModel();
+    if (drawer.expanded) refreshModel();
     for (const {caption,zh,en} of view.ui.captions) write(caption,text(zh,en));
     write(view.ui.jump,text('跳到最新 ↓','Latest ↓'));
     setAttr(view.ui.progress,'aria-label',text('任务计划','Task plan'));
@@ -367,11 +377,10 @@ function createIslandView(task, view, drawer, {
     stamp = '';
     position();
     if (drawer.expanded) watchModel();
-    else refreshModel();
   }
 
   function refreshClock() {
-    if (view.clock) view.clock.textContent = fmtElapsed(elapsedSince(task.started));
+    if (view.clock) write(view.clock, fmtElapsed(elapsedSince(task.started)));
   }
   return { dropIsland, updateIsland, tick, refreshClock, rebind };
 }

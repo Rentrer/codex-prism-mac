@@ -193,6 +193,7 @@ test('Dynamic Task Island centers to main pane below titlebar, tracks live mcp s
   assert.match(findAll(chip, (n) => n.className === 'cp-status-tps')[0].textContent, /50\.0 tok\/s/);
 
   const first = cls => findAll(chip,n=>n.className===cls)[0];
+  first('cp-ti-row').dispatch('click', { stopPropagation() {} });
   const orbit = first('cp-status-orbit'), rate = first('cp-status-tps');
   const notify = (method,params={}) => emitMsg({source:win,origin:'app://-',data:{
     type:'mcp-notification',method,params:{threadId:'t-1',turnId:'u-1',...params}
@@ -258,6 +259,7 @@ test('Dynamic Task Island centers to main pane below titlebar, tracks live mcp s
   assert.equal(chip.dataset.phase, 'editing');
   assert.ok(findAll(chip, (n) => n.className === 'cp-status-meta')[0].children.some((c) => c.textContent === '2 个文件'));
 
+  first('cp-ti-row').dispatch('click', { stopPropagation() {} });
   // 3. Hover expands detail drawer with model & read-only scrollToLatest button
   chip.dispatch('pointerenter');
   flushTimers(150);
@@ -362,7 +364,7 @@ test('task island syncs elapsed clock from host elapsed text and telemetry activ
         this.isConnected = false;
         if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(c => c !== this);
       },
-      addEventListener() {}, removeEventListener() {},
+      addEventListener(event, fn) { if (event === 'click') this.click = fn; }, removeEventListener() {},
       contains(target) { let cur = target; while (cur) { if (cur === this) return true; cur = cur.parentElement; } return false; },
       closest() { return null; },
       querySelectorAll() { return []; },
@@ -438,6 +440,7 @@ test('task island syncs elapsed clock from host elapsed text and telemetry activ
   const chip3 = body.children.find(n => n.id === 'codex-prism-task-island');
   assert.equal(findAll(chip3, n => n.className === 'cp-status-clock')[0].textContent, '2:05');
   assert.equal(findAll(chip3, n => n.className === 'cp-status-steps')[0].textContent, '4 次调用');
+  findAll(chip3, n => n.className === 'cp-ti-row')[0].click({ stopPropagation() {} });
   assert.ok(findAll(chip3, n => n.className === 'cp-ti-stat-val').some(n => n.textContent === '4'));
 
   tf.clear();

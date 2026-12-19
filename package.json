@@ -30,7 +30,8 @@
     "doctor": "node bin/codex-prism.mjs doctor",
     "probe": "node bin/codex-prism.mjs probe",
     "test": "node --test test/*.test.mjs",
-    "test:renderer": "node --test test/renderer.browser.mjs",
+    "test:renderer": "node --test test/renderer.browser.mjs test/style-performance.browser.mjs",
+    "test:css": "node --test test/style-performance.browser.mjs",
     "test:gates": "node src/tools/privacy-gate.mjs"
   },
   "keywords": [

@@ -18,3 +18,9 @@ jobs:
         run: npm test
       - name: Run privacy, license, and attribution gate
         run: npm run test:gates
+      - name: Check CSS invalidation in Chrome
+        env:
+          PRISM_BROWSER_PATH: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts playwright-core@1.66.0
+          npm run test:css

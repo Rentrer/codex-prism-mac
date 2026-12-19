@@ -248,7 +248,11 @@ npm run probe       # 运行只读 Codex 窗口 DOM 锚点探针
 
 ```bash
 npm install --no-save --package-lock=false playwright-core@1.66.0
-PRISM_BROWSER_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run test:renderer
+export PRISM_BROWSER_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+npm run test:renderer
+npm run test:css     # 单独运行 CSS 性能回归测试
 ```
 
 测试会对比侧栏和对话区开启壁纸前后的像素，检查宽窄窗口下的底部遮罩，模拟拼音输入、选字、换行和滚动，验证附件下的光标高度、智能取色、玻璃层及任务状态切换。
+
+CI 也会运行 CSS 性能测试。测试在包含 1,000 和 7,500 个模拟元素的页面中局部替换文字，比较 Chromium 重新计算样式的元素数。对照组会额外加载旧版嵌套 `:has()` 规则，便于发现浏览器行为变化。

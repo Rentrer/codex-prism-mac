@@ -250,10 +250,14 @@ The renderer suite uses `playwright-core` and a Chromium browser. Set `PRISM_BRO
 
 ```bash
 npm install --no-save --package-lock=false playwright-core@1.66.0
-PRISM_BROWSER_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run test:renderer
+export PRISM_BROWSER_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+npm run test:renderer
+npm run test:css     # Run only the CSS performance regression
 ```
 
 The suite compares rendered pixels in the sidebar and transcript with and without wallpaper, checks the composer footer at two window widths, simulates Chinese composition, selection, line breaks and scrolling, and checks attachments, palette changes, glass and task reactions.
+
+The CSS test also runs in CI. It compares how many elements Chromium restyles after a local text replacement with 1,000 and 7,500 simulated elements. A separate control adds the previous nested `:has()` rule to detect changes in browser behavior.
 
 ---
 

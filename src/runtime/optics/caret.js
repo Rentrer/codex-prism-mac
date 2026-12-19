@@ -1,5 +1,6 @@
 /* Obsidian Prism © 2026 RMvdesi · GPL-3.0-only · RMvdesi/obsidian-prism @ 7a8f205
- * Adapted for Codex Prism, 2026-12-14. Private renderer scope and Codex DOM bindings. */
+ * Adapted for Codex Prism, 2026-12-14. Private renderer scope and Codex DOM bindings.
+ * 2026-12-19: override the single-line frame's height:100%!important on direct children. */
 // Obsidian Prism — FastDOM Smooth Typing Caret Engine
 // Separates measure & mutate phases with zero forced layout reflow.
 
@@ -471,11 +472,11 @@ const caretCore = (function (G) {
           // distance makes a cursor streak across the entire composer.
           const jump = pv && (M.abs(pv[1] - y) > h * .6 || M.abs(pv[0] - x) > 72);
           if (ctN.getAttribute(A_VIS) !== '1' || (pv && !pv[3] && emp) || scO || jump) {
-            cs.transition = 'none'; cs.transform = tr; cs.height = hs;
+            cs.transition = 'none'; cs.transform = tr; cs.setProperty('height', hs, 'important');
             if (!rAF(() => { if (ctN.isConnected) cs.transition = ''; })) cs.transition = '';
           } else {
             if (mv) cs.transform = tr;
-            if (!pv || pv[2] !== h) cs.height = hs;
+            if (!pv || pv[2] !== h) cs.setProperty('height', hs, 'important');
           }
           pS.set(ctN, [x, y, h, emp]);
           sA(ctN, A_VIS, '1');

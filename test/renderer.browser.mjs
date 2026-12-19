@@ -46,12 +46,12 @@ const html = `<!doctype html><html data-theme="dark" lang="zh-CN"><style>
     </div></div></div>
   </div></main></div></div></html>`;
 
-async function fixture(t, settings={}, fixedRandom) {
+async function fixture(t, settings={}, fixedRandom, markup=html) {
   const page = await browser.newPage({viewport:{width:1920,height:1032}});
   const errors = [];
   page.on('pageerror', err => errors.push(err.message));
   t.after(async () => { await page.close(); assert.deepEqual(errors,[]); });
-  await page.setContent(html);
+  await page.setContent(markup);
   if(fixedRandom!==undefined)await page.evaluate(n=>{ Math.random=()=>n; },fixedRandom);
   const { script } = compileRuntimeBundle({ motionLevel:'ultra', mascot:{enabled:false}, ...settings });
   await page.evaluate(source => {
@@ -301,6 +301,35 @@ test('continuous typing animates horizontally and stays aligned after a multilin
   assert.ok(pos.scroll>0);
   assert.ok(pos.dx<1.5 && pos.dy<1.5,JSON.stringify(pos));
 });
+
+// XiGuaOhh/codex-prism #5. Desktop forces all direct children to fill the frame.
+for (const placement of ['home','thread']) {
+  test('single-line '+placement+' centers the caret despite forced child height',async t=>{
+    const markup=html.replace('data-composer-placement="thread"',`data-composer-placement="${placement}"`)
+      .replace('data-composer-surface-variant="default"','data-composer-surface-variant="default" data-composer-layout="single-line"')
+      .replace('data-composer-input-layout data-rich-text-layout class','data-composer-input-layout="single-line" data-rich-text-layout="single-line" class')
+      .replace('<p><br></p>','<p class="placeholder" data-placeholder="询问 ChatGPT"><br class="ProseMirror-trailingBreak"></p>')
+      .replace('</style>',`
+        [data-composer-surface-variant]{min-height:0;height:44px;padding:0;display:flex;align-items:center}
+        [data-rich-text-layout]{width:100%;display:flex;height:20px}
+        [data-composer-placement="thread"] [data-rich-text-layout]{height:36px}
+        [data-composer-placement="thread"] [data-rich-text-layout]>*{padding-block:8px}
+        [data-rich-text-layout]>*{flex:1;height:100%!important;min-height:0!important;overflow:hidden}
+        .ProseMirror p{position:relative}
+        .placeholder::before{content:attr(data-placeholder);position:absolute;inset:0 0 auto}
+      </style>`);
+    const page=await fixture(t,{smoothCaret:true},undefined,markup);
+    await page.locator('.ProseMirror').click();
+    await page.waitForSelector('[data-codex-prism-caret-visible]',{timeout:2500});
+    await caret(page);
+    const geometry=await page.evaluate(()=>{
+      const line=document.querySelector('.ProseMirror p').getBoundingClientRect();
+      const mark=document.querySelector('[data-codex-prism-caret-visible]').getBoundingClientRect();
+      return {line:line.height,height:mark.height,above:mark.top-line.top,below:line.bottom-mark.bottom};
+    });
+    assert.deepEqual(geometry,{line:20,height:14,above:3,below:3});
+  });
+}
 
 test('14px editor keeps a compact caret even next to a tall placeholder and attachments',async t=>{
   const page=await editor(t);

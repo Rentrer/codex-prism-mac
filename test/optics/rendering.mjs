@@ -7,6 +7,24 @@ import { createDefaultConfig, normalizeConfig, SCENES } from '../../src/config/s
 import { compileRuntimeBundle, rigParts, conversationParts } from '../../src/runtime/bundle-compiler.mjs';
 import { runtimeParts } from './fixture.mjs';
 
+test('smooth caret prioritizes the measured height on first paint and font changes',()=>{
+  const writes=[];
+  const host={querySelector:()=>mark};
+  const mark={parentElement:host,style:{setProperty:(...args)=>writes.push(args)},
+    getAttribute:key=>mark[key]};
+  const core=vm.runInNewContext(runtimeParts(['optics/caret.js'])+'\ncaretCore',{window:{},document:{}});
+  const controller=core.createSmoothCaretController({
+    isDestroyed:()=>false,isEnabled:()=>true,runGuardedMut:fn=>fn(),
+    setAttrIfChanged:(node,key,value)=>{node[key]=value;},
+  });
+  const ed={}, origin={left:0,top:0};
+  for(const height of [14,16,16]){
+    const pos={...origin,collapsed:true,height};
+    controller.applyMutations([[ed,host,true,pos,origin,0,0,0,0,true,false,null]],false);
+  }
+  assert.deepEqual(writes,[['height','14px','important'],['height','16px','important']]);
+});
+
 test('compiled renderer exits without side effects for unsupported windows', () => {
   const {script,version}=compileRuntimeBundle();
   assert.equal(compileRuntimeBundle({accent:'amber',uiFont:'name $$ $&'}).version,version);

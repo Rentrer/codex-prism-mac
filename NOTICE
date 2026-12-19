@@ -15,6 +15,8 @@ It is NOT affiliated with, sponsored by, or endorsed by OpenAI LLC, XiGuaOhh, or
 RMvdesi.
 
 Notice of Modification (2026-12-19):
+  - Ported the single-line smooth caret height fix and adapted its renderer
+    tests from XiGuaOhh/codex-prism v0.3.8 (1512b8f, issue #5).
   - Integrated upstream XiGuaOhh/codex-prism v0.3.7 conversation usage isolation
     and independent native context ring toggle (crediting PR #10 by LHN-xiao-hai-tun).
   - Fixed root `:has()` invalidation in task-feedback CSS and Dot composer

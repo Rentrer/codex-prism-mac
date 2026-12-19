@@ -1,25 +1,50 @@
-<div align="center">
-
 # Codex Prism (macOS)
 
-**Optical UI, Prism Dock, Static/Video Wallpaper Studio & Pixel Companions for OpenAI Codex Desktop on macOS**
+**English** · [简体中文](./README.zh-CN.md) · [Changelog](./CHANGELOG.md) · [GPL-3.0](./LICENSE)
 
-**English (Current)** | [简体中文](./README.zh-CN.md)
+Track daily token usage, remaining context and task progress inside Codex Desktop. Add a video wallpaper or let pixel companions wander along the composer.
 
-[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-2563eb?style=flat-square)](./LICENSE)
-[![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D%2022.0.0-16a34a?style=flat-square)](https://nodejs.org/)
-[![Platform: macOS](https://img.shields.io/badge/Platform-macOS-1e293b?style=flat-square)](#)
+**[Download Codex Prism v0.3.0 for macOS (ZIP, 26.6 MiB)](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/Codex-Prism-macOS-v0.3.0.zip)**
 
-[Download v0.3.0 for macOS](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/Codex-Prism-macOS-v0.3.0.zip) · [Changelog](./CHANGELOG.md) · [Upgrade guide](./UPDATES.md)
+[Install](#install) · [Upgrade](#upgrade) · [New features](#new-features) · [Troubleshooting](#troubleshooting) · [Uninstall](#uninstall)
 
-</div>
+This unofficial extension loads its interface through a local debugging connection. It installs a launcher and a background service and leaves the official app files intact. [Data and permissions](#data-and-permissions)
 
-> **Non-Affiliation, Attribution & License Notice**
->
-> - **Codex Prism (macOS) (`codex-prism-mac`) is an independent, unofficial macOS port** of [**Codex Prism**](https://github.com/XiGuaOhh/codex-prism) by [**XiGuaOhh**](https://github.com/XiGuaOhh) and [**Obsidian Prism**](https://github.com/RMvdesi/obsidian-prism) by [**RMvdesi**](https://github.com/RMvdesi). It is **not affiliated with, endorsed by, or sponsored by OpenAI LLC, XiGuaOhh, or RMvdesi**.
-> - Licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)**. Full upstream attributions and derivative modification notices are preserved in [`LICENSE`](./LICENSE), [`NOTICE`](./NOTICE), and [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
+## Install
 
----
+1. **Check for Codex and Node.js 22 or newer.** Make sure the [Codex desktop app for Mac](https://developers.openai.com/codex/app/) opens. If you need Node.js, choose **LTS** and **macOS Installer (.pkg)** on the [Node.js download page](https://nodejs.org/en/download) and run the installer. Unsure what you have? Continue to the next step. The manager checks your Node.js version.
+2. **Unzip and keep the entire folder.** Double-click the downloaded `Codex-Prism-macOS-v0.3.0.zip`. If your browser unzipped it, look for `codex-prism-mac`. Copy that folder in Finder, press **⇧⌘H** to open your home folder and paste it there. Keep this copy in place after setup. The launcher still uses it.
+3. **Open the copy you just made and double-click `Codex-Prism-Manager.command`.** Terminal opens with a Chinese menu. Type **1** and press Return to install and launch. If asked to restart Codex, save your work first. Type **n** to postpone the restart.
+4. **Check the result.** In Codex, press **⌥ ⇧ P** (Option + Shift + P) or click the prism in the title bar. In Prism Dock, open **System → Software updates** and check for **v0.3.0**.
+
+For everyday use, press **⌘ Space** and open **Codex (Prism)**. Type **0** to exit the manager once setup is complete.
+
+## Upgrade
+
+**Coming from v0.2.1 or v0.2.2?** Get the [full ZIP](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/Codex-Prism-macOS-v0.3.0.zip). The old UI updater cannot upgrade the background service. **You can upgrade without uninstalling.** Your settings and wallpapers live in `~/.codex-prism/`.
+
+**If you used a ZIP or are unsure**, create a separate folder such as `Prism-0.3.0` in your home folder and extract the download there. Double-click `Codex-Prism-Manager.command` **in the new folder**, type **1** and press Return. Check the version as in step 4 above. Leave the old files where they are. For an existing Git checkout, follow the [upgrade guide](./UPDATES.md).
+
+**For future updates**, press **⌥ ⇧ P** and choose **System → Software updates → Check for updates** or choose **4** in the manager.
+
+| How you installed Prism | When Prism Dock finds an update |
+| --- | --- |
+| ZIP download | Click **Release notes**, download the full ZIP and choose **1** in the new folder’s manager. Checking for updates leaves your files in place. |
+| Git checkout | Click **Upgrade to** and confirm. Updates require a clean checkout and a fast-forward merge. |
+| Existing Homebrew installation | Confirm the upgrade when your formula provides the new version. If you used Homebrew only for Node.js and downloaded Prism as a ZIP, follow the ZIP steps. |
+
+## New features
+
+| v0.3.0 | Try it |
+| --- | --- |
+| Home Studio | Choose **Look → Home layout → Studio**. Click a day on the heatmap for an hourly breakdown and the split between main sessions and subagents. Filter by project. |
+| Context vial | Click the percentage beside the composer for usable capacity, compaction threshold, time to first token, output speed, request and session cache rates, and available five-hour and weekly quotas. |
+| Task Island | Hover during a task and click to pin. Follow plan progress, tool calls, changed files and the speed graph. Readings stay separate by host and chat when switching threads or waking your Mac. |
+| Companions and weather | Under **Pets → Atmosphere weather**, pick blossoms, leaves, light rain, fireflies or snow, or follow Little World automatically. Previous snow preferences carry over. Outfits stay independent. |
+| Appearance and performance | Try the live theme preview, layered bubbles and glass menus. The single-line caret stays centered on Home and in chats. Long threads need fewer repaints, and MacBooks can reduce effects on battery. |
+| macOS manager | Type **2** to launch or restart, **3** for diagnostics or **4** to check for updates. The interface and background service now upgrade together. |
+
+[Full release notes](https://github.com/Rentrer/codex-prism-mac/releases/tag/v0.3.0) · [Compare with v0.2.2](https://github.com/Rentrer/codex-prism-mac/compare/v0.2.2...v0.3.0)
 
 ## Live macOS Screenshots
 
@@ -36,40 +61,22 @@
 | ![Shallow-water glass vial and local quota telemetry popover](./assets/screenshots/context-vial.jpg) | ![Prism Dock Live Optical Specimen and scene presets](./assets/screenshots/prism-dock.jpg) |
 | **Physical Vial / Minimal Bar**: shallow-water sloshing & bubbles, model window specs, live TPS / TTFT / cache hit rate, plus 5h & weekly quota bars | **Optical Specimen + Presets**: one-click Ultra / Focus / Eco presets, 4 dark & light theme previews, dual-layer Prism/Aura bubbles & Dark Aura controls |
 
----
+## Troubleshooting
 
-## Credits & macOS Port Highlights
+| What you see | What to do |
+| --- | --- |
+| Several downloads on the release page | Choose `Codex-Prism-macOS-v0.3.0.zip`. You can skip GitHub’s `Source code` archives. Use [SHA256SUMS.txt](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/SHA256SUMS.txt) to [verify the download](./UPDATES.md). |
+| Node.js is missing or outdated | Install [Node.js LTS](https://nodejs.org/en/download), then reopen the manager. ZIP users can skip Git, Homebrew and `npm install`. |
+| macOS blocks the manager | Check that you downloaded it from this repository’s release page. If the only warning concerns an unidentified developer and you trust the file, follow [Apple’s instructions](https://support.apple.com/en-us/102445). Stop if macOS reports damage or malware. |
+| Codex opens without the prism | Save your work, fully quit Codex with **⌘Q**, then open **Codex (Prism)**. If needed, type **3** in the manager for diagnostics or **8** for recent logs. |
+| You moved the folder or still see an older version | Put the full new folder in a permanent location. Run the manager from there and choose **1** to register its new path. |
+| The original context ring disappeared | Turn off **Look → Hide native context ring**. This setting is independent of **Context vial**. |
 
-Built on top of [**XiGuaOhh/codex-prism**](https://github.com/XiGuaOhh/codex-prism) and [**RMvdesi/obsidian-prism**](https://github.com/RMvdesi/obsidian-prism), tailored for macOS:
+## Uninstall
 
-- **Zero-Modification Runtime & Codex 26.1212 Shell Compatibility**: Auto-discovers macOS `ChatGPT.app` / `Codex.app` (`com.openai.codex`) and verifies loopback CDP port ownership via `lsof` + `ps`; natively supports Codex 26.1212's `.app-shell-left-panel` sidebar blur plus `[data-app-shell-workspace-row]` and `[data-composer-body]` wallpaper transparency.
-- **Double-Click Manager & Stuck-Startup Recovery**: Ships [`Codex-Prism-Manager.command`](./Codex-Prism-Manager.command) (auto-discovers Node.js across Homebrew, nvm, Volta, fnm, asdf & mise) and an interactive terminal doctor; escalates `AppleScript quit → SIGTERM → SIGKILL` if a stuck startup dialog blocks relaunch.
-- **Obsidian Prism Signature Features Ported to Codex Desktop**:
-  - **Shallow-Water Context Vial**: physical sloshing glass vial with rising bubbles paired with local read-only Codex model/quota telemetry. The vial, task island and Home Studio read local rollouts containing conversations on demand. Statistics and caches contain usage and metadata such as project names, models and dates. Message bodies and tool arguments are neither retained nor uploaded.
-  - **Home Studio Usage Dashboard**: Overview / Models / Quotas tabs, 6 metric cards, activity heatmap, and expand mode backed by local read-only rollout & SQLite aggregation.
-  - **Dynamic Task Island**: main-pane centered below the titlebar, passively tracking live MCP stream state (thinking / generating tok/s / token delta), smooth hover-to-expand detail drawer (cache rate, model & jump-to-latest), and background completion return pulse.
-  - **Full-version updates and power management** — Git and Homebrew installations can update the UI and daemon together. ZIP users get a link to the new archive. Idle rendering does less work on high-refresh displays.
-  - **Pixel Companions & Bond System**: physical hop transitions, 18-entry Interaction Codex & 4-pet Bond UI, custom 1–4 lineup, winter wardrobe & typing snow.
-  - **Optics & Power Upgrades**: dual-layer Prism/Aura user bubbles, Live Optical Specimen & Ultra/Focus/Eco presets, full-height Home horizon glow (`Dark Aura` intensity & `Prism / Neon` style, pointer skimmer, tide swell, liftoff burst & calm zones), and transient MacBook battery power guard.
-- **Native macOS Integration**: Spotlight-searchable `~/Applications/Codex (Prism).app`, user-level `LaunchAgent` (`com.codex-prism.daemon`), macOS titlebar trigger placement, `⌥ + ⇧ + P` shortcut hints, macOS font presets, and system symlink safety (`/var`, `/tmp`, `/etc`).
+Open the manager, choose **6** and confirm to remove the launcher and background service while keeping preferences and wallpapers. Choosing **7** and typing `DELETE` permanently erases Prism settings and imported wallpapers. **Skip both when upgrading.**
 
-## Use native colors without installing Prism
-
-Download and extract the repository, then open [native-themes.html](./native-themes.html) in a browser. Choose a palette and accent, click **Copy theme** and import it into the matching light or dark slot in [Settings → Appearance](https://developers.openai.com/codex/app/settings). The offline picker needs no install, account, desktop connection or debugging port. If clipboard access is blocked, copy the selected text manually.
-
-In the full version, **Look → Native theme export** controls the copy action. It exports a single theme on demand, including eligible local font names and a sampled accent if available. No wallpaper files, paths, messages, scripts or account data are included. Fonts must already be installed. Save your old theme code first and check the import preview, as the client may change its sharing format.
-
-Full Prism runs scripts through a local debugging interface. It is unofficial and cannot guarantee compliance with all account terms or zero risk. To keep colors alone, export them, uninstall as described below, fully quit the app (`⌘Q`), reopen it from `/Applications`, and import the theme. Hiding the panel or disabling effects does not close an existing debugging port. Native themes do not install wallpaper, pets or animations.
-
-## Prism Spectrum, the video wallpaper from the demo
-
-[![Blue and violet light trails in Prism Spectrum](./assets/spectrum/preview.jpg)](https://raw.githubusercontent.com/XiGuaOhh/codex-prism/main/assets/spectrum/Prism-Spectrum.mp4)
-
-Press **`⌥ + ⇧ + P`** (`Option + Shift + P`), open **Gallery → Scenes**, and select **Prism Spectrum** at the top (click a selected wallpaper again to turn it off). It plays silently offline and leaves all 16 local import slots available. Prism buffers the start of the next loop in advance for continuous motion.
-
-[Download the seamless loop (MP4, 1920 × 1080, 60 fps, 12 seconds, about 18 MB)](https://raw.githubusercontent.com/XiGuaOhh/codex-prism/main/assets/spectrum/Prism-Spectrum.mp4). On older versions, use the import button in **Gallery** to open the file.
-
-To match the demo, choose **Obsidian**, enable **Wallpaper colors**, and set Refraction to 94% and Intensity to 81%. In **Gallery**, set Tint to 9%, Blur to 0 px, Panels to 39%, Bubbles to 54%, and Chat mask to 3%.
+To return to the official interface, quit Codex completely and reopen the original app from Applications. Turning off effects alone leaves the existing debugging port open.
 
 ## Appearance and controls
 
@@ -80,40 +87,40 @@ Use **`⌥ + ⇧ + P`** (`Option + Shift + P`) or the title bar prism. Drag the 
 | Look | **Live Optical Specimen** and **Ultra / Focus / Eco** one-click presets at the top; Obsidian, Charcoal, Crystal, and Alabaster previews; **Context vial**, **Home layout**, **Dark Aura** (`subtle/balanced/vivid` + `prism/neon`), native colors, accents, dual-layer Prism/Aura bubbles, corners, liquid glass, glyph ripples, Dot background, and immersive title bar. |
 | Gallery | The bundled Prism Spectrum video, six locally drawn landscapes, favorites, recent selections and up to 16 local imports. Images support PNG, JPEG, WebP, GIF and AVIF up to 25 MB. MP4 and WebM videos up to 50 MB pause on blur by default. |
 | Motion | Off, Minimal, Smooth and Ultra, plus **Battery power guard** (transiently reduces motion on MacBook battery and restores on AC), smooth caret, task feedback (perimeter glow, **hover-expandable Dynamic Task Island** & pet workbench), adaptive rendering, smart power saving, and local UI/code fonts and ligatures. |
-| Pets | Cat and Clawd pair by default, with Custom team (1–4 companions, reorder & lead selection), **18-entry Interaction Codex & Bond UI**, physical hop transitions, winter wardrobe, typing snow, miniature crabs, and 11 time-based ornaments. |
+| Pets | Cat and Clawd pair by default, with Custom team (1–4 companions, reorder & lead selection), **18-entry Interaction Codex & Bond UI**, physical hop transitions, winter wardrobe, five weather effects, miniature crabs, and 11 time-based ornaments. |
 | System | Enable Prism, choose language, restore hidden tabs, check updates, support & credits, or reset appearance without losing the gallery and favorites. |
 
 Under **System → Support & credits**, [GitHub Star](https://github.com/Rentrer/codex-prism-mac) opens the repository along with links to upstream projects [XiGuaOhh/codex-prism](https://github.com/XiGuaOhh/codex-prism) and [RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism).
 
 Imported copies and thumbnails stay under `~/.codex-prism/wallpapers`. Removing an import deletes its managed copy and retains source files and migrated backups. Discovery progress uses Prism-specific local storage keys. Wallpaper starts off; clicking an active wallpaper tile again turns it off. Use the compatibility probe below to check anchors after a host update.
 
+<details>
+<summary>Home, context warnings and usage readings</summary>
+
 ## Home layout and context usage
 
 Open **⌥⇧P → Look → Home layout**. **Studio** shows the dashboard. **Centered** keeps the glow and glyph effects around the composer. **Native** uses the Codex home layout and pauses both effects. Existing installations with the dashboard turned off start in Centered. Both alternatives stop requesting home statistics.
 
-Click the context percentage beside the composer. The current thread’s reported capacity takes priority over model estimates. The card shows configured capacity and the automatic compaction threshold separately. A tick marks an explicit threshold within the usable window. After compaction the composer retains the last valid percentage with a pending tooltip. The task island shows “—” until fresh usage arrives. Prism never triggers compaction automatically.
+Click the context percentage beside the composer. The current thread’s reported capacity takes priority over model estimates. The card shows configured capacity and the automatic compaction threshold separately. A tick marks an explicit threshold within the usable window. After compaction the composer retains the last valid percentage with a pending tooltip. The task island shows “—” until fresh usage arrives. Clicking `/compact` fills an empty composer. You decide whether to send the command.
 
 In **Look → Context warning**, choose Off, 75%, 80% (default), 85% or 90%. Warnings use the smaller of the usable window and the known auto-compact limit. With a 100,000-token window and an 80,000-token limit, the default warning appears at 64,000 tokens while the vial reads 64%.
 
+Cache readings distinguish missing data from 0% hits. Switch between the last request and the whole session.
+
 The card labels first-token latency as reported by Codex or estimated from output events. Speed and latency trends appear once each metric has two readings, covering up to eight completed turns with speed data. Hover for values. **Copy** includes numeric usage and performance details without paths, conversation IDs or message content.
 
-Studio filters usage by main sessions or subagents and offers 182-day and 365-day heatmaps. It reads logs incrementally in chunks and rebuilds summaries after truncation or cache corruption. Usage derived solely from database totals is marked as estimated by last update date.
+Studio filters usage by project and by main session or subagent and offers 182-day and 365-day heatmaps. It reads logs incrementally in chunks and rebuilds summaries after truncation or cache corruption. Usage derived solely from database totals is marked as estimated by last update date.
 
 Under **Motion → Performance preset**, choose Light, Balanced or Full. **Restore previous** restores the motion and power settings from before the first switch. **Glow by reasoning effort** is off by default. When enabled, it colors the starting sweep by effort and keeps the completion sweep green.
 
 A background worker checks system, user and trusted project TOML settings and the selected profile on subsequent polls. Only the two numeric limits reach the UI. Matching host configuration responses take priority. Managed settings and launch overrides can differ from local files. Prism follows the SQLite rollout index on continuation. If the tail has no usage, recovery checks up to 32 MiB across eight sessions and respects the exclusive fork position.
 
-## Runtime
+</details>
 
-- **Zero-Modification Architecture (Survives Codex Updates)**:
-  - Leaves the official app bundle, `app.asar`, signatures and credentials unchanged. Local statistics access the Codex SQLite index in read-only mode.
-  - Dynamically discovers the official macOS bundle (`CFBundleIdentifier == "com.openai.codex"`), launches with loopback CDP (`--remote-debugging-address=127.0.0.1 --remote-debugging-port=<port>`), and verifies port ownership via `lsof` + `ps`.
-  - Installs a native Spotlight-searchable `~/Applications/Codex (Prism).app` launcher and a user-level `LaunchAgent` (`~/Library/LaunchAgents/com.codex-prism.daemon.plist`), while keeping an untouched fallback `~/.codex-prism/LaunchOfficialCodex.command`.
-  - Automatically skips Codex's built-in `/avatar-overlay`, `pet`, and `extension` windows.
+<details>
+<summary>Wallpaper, composer, companions and power settings</summary>
 
----
-
-## Wallpaper colors, glass and task reactions
+### Wallpaper colors, glass and task reactions
 
 - Enable **Look → Wallpaper colors** and choose a wallpaper in **Gallery**. The caret, composer rim, message bubbles and dock use its colors. Manual accents take priority. Turning sampling back on selects Theme. The theme supplies the accent when the wallpaper is off.
 - **Look → Liquid glass** adjusts optical refraction along the composer edge. Pointer highlights respect reduced motion. Reduced transparency disables the glass layer.
@@ -124,13 +131,13 @@ A background worker checks system, user and trusted project TOML settings and th
 
 Color sampling uses a local 40 × 28 thumbnail or one decoded video frame. The resulting palette stays in renderer memory. Task reactions read control and status attributes without parsing message bodies.
 
-## Composer and model picker
+### Composer and model picker
 
 - While you type, the editor keeps the current line visible. Scrolling back to review the draft leaves the viewport where you put it.
 - Send, model selection and reasoning effort share the current accent. Hover the context ring to see a usage bar. It turns amber at 80% and red at 92%. Panel and option animations respect reduced motion.
 - Up to six images fit side by side at standard widths. Smaller windows keep horizontal scrolling and bring new previews into view. The remove button sits inside the top right corner of each preview.
 
-## Task feedback and rendering
+### Task feedback and rendering
 
 Open **`⌥ + ⇧ + P` → Motion**. Each of the seven switches below starts on and saves independently. The nine task feedback buttons preview the effects locally without running a command, sending a message or approving a request.
 
@@ -151,7 +158,7 @@ Choose Smooth or Ultra for the inline speed graph, number transitions and amber 
 | Long conversations | From 24 turns onward, limit bubble lighting to nearby turns and the latest one. Skip distant blur and shadows while preserving content, search, selection and scroll layout. |
 | Deep sleep | Hidden or minimized windows release optical canvases, lens maps and pet renderers and pause video. Restore on visibility. Visible but unfocused windows follow the two pause preferences below. |
 
-## Smart power saving
+### Smart power saving
 
 **Motion → Smart power saving** has five independent switches. All start on and retain your existing appearance choices. Video resumes once all applicable pause conditions have cleared.
 
@@ -165,7 +172,7 @@ Choose Smooth or Ultra for the inline speed graph, number transitions and amber 
 
 The alternate Spectrum rendition adds about 8.2 MB. Both encodings transfer to the renderer only for this wallpaper and use a single decode timeline. Unsupported players fall back to the standard loop. Fast local imports use an optional presentation cap near 30 fps with the original decoder and unchanged file. Oversized frames, costly copies and slow presentation fall back to native playback. Savings depend on hardware, window size and content.
 
-## Other performance options
+### Other performance options
 
 **Motion → Performance** has two additional independent switches. Both start off and preserve existing appearance preferences.
 
@@ -174,69 +181,69 @@ The alternate Spectrum rendition adds about 8.2 MB. Both encodings transfer to t
 
 The standard mode avoids restarting the horizon or rescanning the shell when typing or swapping the send button. While the transcript scrolls, Prism holds the glow and particles in place and pauses glass refraction. Tint, opacity and base blur stay the same. Refraction resumes when scrolling stops. The model list opens at its final height and fades in together. Context usage wraps to fit narrow windows and larger fonts.
 
-## Quick Start (macOS, Node.js >= 22)
+</details>
 
-Installation and normal use require no third-party `npm` dependencies. Supports OpenAI's official macOS `ChatGPT.app` / `Codex.app` (`com.openai.codex`) without touching `.app` bundles, `app.asar`, or code signatures.
+<details>
+<summary>Native theme export and bundled video wallpaper</summary>
 
-### Option A — Double-Click in Finder (Beginner-Friendly)
+## Use native colors without installing Prism
 
-Download or clone the repository, then double-click **[`Codex-Prism-Manager.command`](./Codex-Prism-Manager.command)** (or run `npm run manage`) for an interactive menu:
+Extract the full ZIP, then open [native-themes.html](./native-themes.html) in a browser. Choose a palette and accent, click **Copy theme** and import it into the matching light or dark slot in [Settings → Appearance](https://developers.openai.com/codex/app/settings). The offline picker needs no install, account, desktop connection or debugging port. If clipboard access is blocked, copy the selected text manually.
 
-- **`[1]` Install / Update & Launch Codex (Prism)** — installs `~/Applications/Codex (Prism).app`, registers the LaunchAgent daemon, and launches Codex (offering graceful restart if bare Codex is running).
-- **`[2]` Launch / Restart Codex (Prism)** — includes automatic stuck-startup recovery.
-- **`[3]` Diagnostics & Codex 26.1212 Compatibility Check** — displays a clear ✅ / ⚠️ / ❌ health report with one-key auto-fix.
-- **`[4]` Unified Full-Version Upgrade** — auto-upgrades via Homebrew or Git and hot-reloads the daemon without restarting Codex.
-- **`[5]` Stop Daemon** / **`[6]` Uninstall (keep wallpapers & settings)** / **`[7]` Full Purge Uninstall** / **`[8]` View Recent Daemon Logs**.
+In the full version, **Look → Native theme export** controls the copy action. It exports a single theme on demand, including eligible local font names and a sampled accent if available. No wallpaper files, paths, messages, scripts or account data are included. Fonts must already be installed. Save your old theme code first and check the import preview, as the client may change its sharing format.
 
-> The `.command` launcher automatically locates Node.js across `PATH`, Homebrew (Apple Silicon & Intel), Volta, nvm, fnm, asdf, and mise.
+Full Prism runs scripts through a local debugging interface. It is unofficial and cannot guarantee compliance with all account terms or zero risk. To keep colors alone, export them, uninstall as described below, fully quit the app (`⌘Q`), reopen it from `/Applications`, and import the theme. Hiding the panel or disabling effects does not close an existing debugging port. Native themes do not install wallpaper, pets or animations.
 
-### Option B — One-Copy Prompt for AI Agents (Codex / Claude Code / Cursor)
+## Prism Spectrum, the video wallpaper from the demo
 
-Paste the following prompt into any local coding agent on your Mac to install and verify automatically:
+[![Blue and violet light trails in Prism Spectrum](./assets/spectrum/preview.jpg)](https://raw.githubusercontent.com/Rentrer/codex-prism-mac/v0.3.0/assets/spectrum/Prism-Spectrum.mp4)
 
-```text
-Please install and verify https://github.com/Rentrer/codex-prism-mac on my macOS machine:
-1. Check my local Node.js version (requires >= 22); if missing, explain how to install it first.
-2. Clone the repository into a permanent local directory (never /tmp) and run:
-   node bin/codex-prism.mjs install --launch --restart
-3. Run `npm run doctor` and `npm run status` and report the verification summary.
-4. Keep the official Codex/ChatGPT app bundle and app.asar completely untouched.
-```
+Press **`⌥ + ⇧ + P`** (`Option + Shift + P`), open **Gallery → Scenes**, and select **Prism Spectrum** at the top (click a selected wallpaper again to turn it off). It plays silently offline and leaves all 16 local import slots available. Prism buffers the start of the next loop in advance for continuous motion.
 
-### Option C — Terminal CLI
+[Download the seamless loop (MP4, 1920 × 1080, 60 fps, 12 seconds, about 18 MB)](https://raw.githubusercontent.com/Rentrer/codex-prism-mac/v0.3.0/assets/spectrum/Prism-Spectrum.mp4). On older versions, use the import button in **Gallery** to open the file.
+
+To match the demo, choose **Obsidian**, enable **Wallpaper colors**, and set Refraction to 94% and Intensity to 81%. In **Gallery**, set Tint to 9%, Blur to 0 px, Panels to 39%, Bubbles to 54%, and Chat mask to 3%.
+
+</details>
+
+## Data and permissions
+
+- Prism creates `Codex (Prism).app` in `~/Applications/` and runs a background service through a user LaunchAgent. It identifies the official app by `com.openai.codex`, verifies the process owning the local loopback debugging port and loads the interface there. Pet, avatar and extension windows are skipped. The official app files, signatures and login credentials stay unchanged.
+- Usage features read local Codex logs and the SQLite index on demand. Logs may contain conversations. Statistics cache counts and metadata such as project names, models and dates. They do not store or upload message bodies or tool arguments.
+- Checking for updates contacts GitHub. Prism sends no chats, preferences or wallpapers with that request. The official app continues to handle its own network traffic.
+
+## Other ways to install
+
+<details>
+<summary>Install with Git and Terminal</summary>
+
+Run these commands from a permanent location with Git and Node.js 22+ installed. Choose **1** in the manager. For an existing clone, see the [upgrade guide](./UPDATES.md).
 
 ```bash
 git clone https://github.com/Rentrer/codex-prism-mac.git
 cd codex-prism-mac
-
-# 1. Install ~/Applications/Codex (Prism).app, register LaunchAgent, and launch in one command
-node bin/codex-prism.mjs install --launch --restart
-# Or run separately:
-# npm run install:codex
-# npm run launch -- --restart
-
-# 2. Human-readable health & Codex 26.1212 compatibility check (pass --json for scripts)
-npm run doctor
-npm run probe
-npm run status
+npm run manage
 ```
 
-### Shortcuts & Usage
-- Press **`⌥ + ⇧ + P`** (`Option + Shift + P`, or click the Prism icon in the title bar) to toggle **Prism Dock**.
-- Launch Codex from **`~/Applications/Codex (Prism).app`** (Spotlight searchable) or `npm run launch` so the loopback CDP port is enabled on startup.
-- User config and imported wallpapers live exclusively in `~/.codex-prism/`.
+Alternatively, run `npm run install:codex` followed by `npm run launch`. Check the installation with `npm run doctor` and `npm run status`. Use `npm run uninstall:codex` to uninstall while keeping your preferences.
 
-### Uninstall
+</details>
 
-```bash
-# Remove LaunchAgent, ~/Applications/Codex (Prism).app, and live injected UI (preserves ~/.codex-prism/wallpapers & config)
-npm run uninstall:codex
+<details>
+<summary>Ask a local AI assistant to help install Prism (copy this prompt)</summary>
 
-# Full purge including saved wallpapers and config
-node bin/codex-prism.mjs uninstall --purge
+```text
+Help me install the v0.3.0 release of https://github.com/Rentrer/codex-prism-mac on macOS.
+Check for Codex Desktop and Node.js 22+. Explain missing dependencies before changing system settings.
+Verify the full ZIP with SHA-256 and extract it to a new permanent directory. Preserve existing checkouts and official app files.
+Run npm run install:codex in the extracted folder, then check npm run doctor and npm run status.
+Do not quit or restart a running Codex session. Explain how I can open Codex (Prism) and check the version.
 ```
 
----
+</details>
+
+<details>
+<summary>Development and testing</summary>
 
 ## Development & Verification
 
@@ -261,10 +268,12 @@ The suite compares rendered pixels in the sidebar and transcript with and withou
 
 The CSS test also runs in CI. It compares how many elements Chromium restyles after a local text replacement with 1,000 and 7,500 simulated elements. A separate control adds the previous nested `:has()` rule to detect changes in browser behavior.
 
----
+</details>
 
-## Security & Privacy Boundaries
+## Credits and license
 
-- **Manual update requests** use HTTPS to GitHub and its release asset hosts. GitHub receives ordinary connection data such as the IP address. Requests contain no chats, configuration, wallpapers, account credentials or device identifiers. Prism adds no remote analytics or telemetry and leaves official Codex binaries and application requests unchanged.
-- **Loopback CDP Allowlist**: Communicates only with verified official `com.openai.codex` loopback endpoints using standard `Page.*` and `Runtime.*` inspection/injection methods.
-- **Clean Repo Separation**: User config and imported wallpapers live exclusively in `~/.codex-prism/` outside the repository.
+**Codex Prism (macOS) (`codex-prism-mac`) is an independent, unofficial macOS port** of [**Codex Prism**](https://github.com/XiGuaOhh/codex-prism) by [**XiGuaOhh**](https://github.com/XiGuaOhh) and [**Obsidian Prism**](https://github.com/RMvdesi/obsidian-prism) by [**RMvdesi**](https://github.com/RMvdesi). It is **not affiliated with, endorsed by, or sponsored by OpenAI LLC, XiGuaOhh, or RMvdesi**.
+
+Licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)**. Full upstream attributions and derivative modification notices are preserved in [`LICENSE`](./LICENSE), [`NOTICE`](./NOTICE), and [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
+
+Selected macOS adaptations also draw on [huan646943/obsidian-prism-for-codex](https://github.com/huan646943/obsidian-prism-for-codex). See [NOTICE](./NOTICE) for details.

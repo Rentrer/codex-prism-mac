@@ -7,7 +7,7 @@ const projectDirectory = Symbol('private project directory');
 function normalizeUsage(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const inputTokens = safeInt(raw.input_tokens);
-  const cachedInputTokens = safeInt(raw.cached_input_tokens) ?? 0;
+  const cachedInputTokens = raw.cached_input_tokens == null ? null : safeInt(raw.cached_input_tokens);
   const outputTokens = safeInt(raw.output_tokens) ?? 0;
   const reasoningTokens = safeInt(raw.reasoning_output_tokens) ?? 0;
   const totalTokens = safeInt(raw.total_tokens) ?? (inputTokens !== null ? inputTokens + outputTokens : null);
@@ -304,11 +304,11 @@ export function parseRolloutTail(text) {
 
       if (!tokenCount && lastUsage) {
         const cacheHitRate =
-          lastUsage && lastUsage.inputTokens > 0
+          lastUsage.cachedInputTokens !== null && lastUsage.inputTokens > 0
             ? Math.min(1, Math.max(0, lastUsage.cachedInputTokens / lastUsage.inputTokens))
             : null;
         const avgCacheRate =
-          totalUsage && totalUsage.inputTokens > 0
+          totalUsage?.cachedInputTokens != null && totalUsage.inputTokens > 0
             ? Math.min(1, Math.max(0, totalUsage.cachedInputTokens / totalUsage.inputTokens))
             : null;
         tokenCount = {
@@ -319,7 +319,7 @@ export function parseRolloutTail(text) {
           avgCacheRate,
           sampledAt,
         };
-      } else if (tokenCount && prevCacheRate === null && lastUsage && lastUsage.inputTokens >= 4000) {
+      } else if (tokenCount && prevCacheRate === null && lastUsage?.cachedInputTokens != null && lastUsage.inputTokens >= 4000) {
         prevCacheRate = Math.min(1, Math.max(0, lastUsage.cachedInputTokens / lastUsage.inputTokens));
       }
       if (!seenTaskStart && sampledAt && lastUsage && lastUsage.outputTokens > 0) {

@@ -26,6 +26,17 @@ test('message and tool records are counted without deserializing their bodies',t
   assert.equal(seen,0);
 });
 
+test('rollout cache readings distinguish missing counts from zero hits',()=>{
+  for (const cached_input_tokens of [undefined,null,0,80]) {
+    const usage={input_tokens:100,cached_input_tokens};
+    const {tokenCount}=parseRolloutTail(JSON.stringify({type:'event_msg',payload:{type:'token_count',
+      info:{last_token_usage:usage,total_token_usage:usage}}}));
+    const expected=cached_input_tokens == null ? null : cached_input_tokens / 100;
+    assert.equal(tokenCount.cacheHitRate,expected);
+    assert.equal(tokenCount.avgCacheRate,expected);
+  }
+});
+
 test('local Codex telemetry parses model catalog, exact thread tokens and 5h/weekly quotas without retaining prompts',t=>{
   const home=isolated(t);
   const codexDir=path.join(home,'.codex');

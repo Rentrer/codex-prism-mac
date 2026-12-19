@@ -17,7 +17,7 @@ function normalizeStreamUsage(counts) {
   if (counts?.totalTokens == null) return null;
   const { inputTokens, cachedInputTokens, outputTokens, reasoningTokens, totalTokens } = counts;
   const safeInput = inputTokens ?? 0;
-  const safeCached = Math.min(safeInput, cachedInputTokens ?? 0);
+  const safeCached = cachedInputTokens == null ? null : Math.min(safeInput, cachedInputTokens);
   return {
     inputTokens: safeInput,
     cachedInputTokens: safeCached,
@@ -28,7 +28,7 @@ function normalizeStreamUsage(counts) {
 }
 
 function calcCacheRate(usage) {
-  if (!usage || usage.inputTokens <= 0) return null;
+  if (usage?.cachedInputTokens == null || usage.inputTokens <= 0) return null;
   return Math.min(1, Math.max(0, usage.cachedInputTokens / usage.inputTokens));
 }
 

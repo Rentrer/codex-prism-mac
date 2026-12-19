@@ -20,7 +20,7 @@ function newUsageMetrics(thread, key, started, previous) {
     threadId:thread.id, scope:thread.scope, turnId:key,
     startedWall:started ? Date.now() : null, turnStartedAt:started ? now : null,
     stage:started ? 'thinking' : 'working', ttftSeconds:null,
-    lastUsage:null, totalUsage:previous?.totalUsage ?? null, receivedAt:0,
+    lastUsage:null, totalUsage:previous?.totalUsage ?? null, receivedAt:0, totalReceivedAt:previous?.totalReceivedAt ?? 0,
     contextWindow:previous?.contextWindow ?? null, context:null,
     cacheHitRate:null, avgCacheRate:previous?.avgCacheRate ?? null,
     baseOut:base, lastOut:base ?? 0, lastReason:previous?.lastReason ?? 0, turnOut:null,
@@ -52,6 +52,7 @@ function updateUsageMetrics(m, last, total, limit, onExpiry) {
   }
   if (cumulative) {
     m.totalUsage = cumulative;
+    m.totalReceivedAt = recent ? m.receivedAt : Date.now();
     m.avgCacheRate = calcCacheRate(cumulative);
   }
   m.context = contextPercent(m.lastUsage?.totalTokens, m.contextWindow);
@@ -96,5 +97,5 @@ function invalidateUsageContext(m) {
   if (!m) return;
   m.context = m.lastUsage = m.cacheHitRate = null;
   m.totalUsage = m.avgCacheRate = null;
-  m.receivedAt = 0;
+  m.receivedAt = m.totalReceivedAt = 0;
 }

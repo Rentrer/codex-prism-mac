@@ -217,6 +217,7 @@ const vialCore = (() => {
     const getSnapshot = () => { const s = readSnapshotInto({}); s.waveEnergy = Number(s.waveEnergy.toFixed(3)); return s; };
     return {
       waveH, fallingDrops, bubbles, readSnapshotInto,
+      isCalm: () => !fallingDrops.length && computeEnergy() < 0.45,
       setTargetFill(next) { targetFill = clampFillVal(next ?? 0.46); },
       snapFillNow(next) { targetFill = fill = clampFillVal(next ?? targetFill); },
       setStreaming(on) { streaming = Boolean(on); },
@@ -767,7 +768,7 @@ outColor=clamp(vec4(sc.rgb+vC*vA*(1.-sc.a),sc.a+vA*(1.-sc.a)),0.,1.);}`;
     };
 
     const stepInternal = (dtSec, isInitBoot) => {
-      if (!glState && !ctx2d) return;
+      if (!glState && !ctx2d) return true;
       const dt = cl(Number(dtSec || 0.016), 0.001, MAX_FRAME_DT), st = resSt(!isInitBoot), wp = st.wp;
       const wpCrit = B(wp.on && st.critical && !st.rm && !st.subtle);
       const wantAmbient = B(options.ambientWave && !st.rm && !st.subtle);
@@ -821,23 +822,27 @@ outColor=clamp(vec4(sc.rgb+vC*vA*(1.-sc.a),sc.a+vA*(1.-sc.a)),0.,1.);}`;
         d2D(ctx2d, st); dSc(ctx2d, st, snap.fill);
       }
       rSig = buildVisualSig(st); dR = false;
+      return settledAfterDraw(st, snap);
     };
 
     const step = (dtSec) => stepInternal(dtSec, false);
-    const isSettled = () => {
-      if (dR) return false;
-      const st = resSt();
-      if (buildVisualSig(st) !== rSig) return false;
+    // A tick uses its own input and the post-step physics snapshot. External
+    // wake checks still read fresh state, including changes between frames.
+    const settledAfterDraw = (st, snap) => {
       if (st.rm) return true;
       if (st.streaming || (options.ambientWave && !st.subtle) || (st.wp.on && st.critical && !st.subtle)) return false;
       if (sCk < SETTLE_MIN_AGE_SEC) return false;
-      const snap = phys.readSnapshotInto(snapBuf);
       return ab(st.fill - snap.fill) < 0.001 && phys.isSettled();
+    };
+    const isSettled = () => {
+      if (dR) return false;
+      const st = resSt();
+      return buildVisualSig(st) === rSig && settledAfterDraw(st, phys.readSnapshotInto(snapBuf));
     };
 
     stepInternal(0.016, true);
     return {
-      step, isSettled,
+      step, isSettled, isCalm: phys.isCalm,
       setLevel(nextFill) { manualFill = clampFillVal(nextFill); useManualFill = true; phys.setTargetFill(manualFill); notifyWake(); },
       agitate(s = 1.6) { phys.injectSlosh(s); notifyWake(); },
       impulse(s = 1.6) { phys.injectSlosh(s); notifyWake(); },

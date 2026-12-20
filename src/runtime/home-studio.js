@@ -150,6 +150,11 @@ function mountHomeStudio(onLayoutChange) {
       render(true);
     }
     sendHost({ type: 'requestHomeStats', force });
+    // Home can be re-enabled with a quota view already selected. Ask for
+    // delivery even if the daemon's last telemetry signature is unchanged.
+    if (!force && !source.liveRateLimits && (ui.isExpanded || activeTab === 'quotas')) {
+      sendHost({ type: 'requestTelemetry', force: false });
+    }
     clearTimeout(retryTimer);
     if (!source.statsSnap) {
       retryTimer = setTimeout(() => {

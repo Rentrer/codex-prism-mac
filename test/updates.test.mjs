@@ -147,7 +147,7 @@ test('calm vial schedules one timer and blur cancels both timer and frame',()=>{
   const timers=new Map(),frames=new Map();
   const ctx={disposed:false,open:true,viewMode:'vial',doc:{hidden:false},windowBlurred:false,
     live:{streaming:false},dragging:false,hoveredSlice:-1,lastPointerAt:0,lastFrameAt:0,
-    frameTimer:0,rafId:0,perfActive:()=>false,vial:{step(){},isSettled:()=>false},
+    frameTimer:0,rafId:0,perfActive:()=>false,vial:{step:()=>false,isCalm:()=>true,isSettled:()=>false},
     setTimeout:fn=>{timers.set(1,fn);return 1;},clearTimeout:id=>timers.delete(id),
     requestAnimationFrame:fn=>{frames.set(2,fn);return 2;},cancelAnimationFrame:id=>frames.delete(id)};
   const canvas=vm.runInNewContext(source+'; createVialCanvas',ctx)({},ctx,ctx);

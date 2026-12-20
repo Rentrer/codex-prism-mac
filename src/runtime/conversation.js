@@ -9,6 +9,7 @@ function mountConversation() {
   const activity = { scrolled: false, pickerOpen: false, away: false, typing: false, scrollingList: false };
   let wasHome = false, rescanId = 0, finishAt = 0;
   const { isHomeComposer, resolve } = createSurfaceResolver();
+  const syncFooterGutter = createFooterGutter();
   const host = doc.getElementById('root');
   const readingClock=mountReadingClock(reading=>{
     paper.reading(reading);
@@ -77,6 +78,7 @@ function mountConversation() {
     session.home = isHomeComposer(session.composer);
     wasHome = session.home;
     syncHomeLayout();
+    syncFooterGutter(session.composer);
     const hasWeather = (config.mascot.weather && config.mascot.weather !== 'off') || config.mascot.snow;
     const rail = session.home && (config.mascot.enabled || hasWeather)
       ? session.composer.closest('[data-composer-placement="home"],[data-codex-composer-root],[class*="group/home-composer-layout"]')?.querySelector(railSel)
@@ -170,6 +172,7 @@ function mountConversation() {
     clearTimeout(session.taskTimer);session.taskTimer=0;
     releaseBudget();
     resize.disconnect();observed.clear();observer.disconnect();
+    syncFooterGutter(null);
     for(const anim of active)anim.cancel();
     if(session.sleeping && !disposed)feedback.suspend();else feedback.clear();
     controls.destroy();vial.destroy();studio.destroy();tasks.destroy();glass.destroy();

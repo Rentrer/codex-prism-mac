@@ -722,8 +722,8 @@ html[data-codex-prism-enabled="1"]:is([data-codex-prism-glow="1"],[data-codex-pr
   &::before {
     content:""!important; position:absolute!important;
     top:-32px!important; bottom:0!important;
-    left:calc(-1 * var(--thread-content-x,0px))!important;
-    right:var(--thread-content-x,0px)!important;
+    left:calc(var(--cp-gutter-left,0px) - var(--thread-content-x,0px))!important;
+    right:calc(var(--cp-gutter-right,0px) + var(--thread-content-x,0px))!important;
     height:auto!important; width:auto!important; pointer-events:none;
     background:transparent!important; backdrop-filter:blur(9px);
     mask-image:linear-gradient(transparent 0%,rgb(0 0 0 / 45%) 38px,#000 68px);

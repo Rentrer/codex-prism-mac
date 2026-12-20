@@ -9,11 +9,13 @@ const taskTerminal = [taskDone, taskStop, taskError].join(',');
 const explicitEnd = [taskStop, taskError, '[data-turn-status="completed"]'].join(',');
 const taskApproval = '[data-approval-pending="true"],[data-approval-request]:not([hidden]),[data-approval-prompt]:not([hidden]),[data-turn-status="waiting_for_approval"]';
 const hasApproval = node => !!(node?.matches(taskApproval) || node?.querySelector(taskApproval));
-const taskDetails = [taskApproval,'[data-turn-summary-slot]','[data-turn-disclosure-button]','[data-tool-kind]','[data-activity-text-slot]','[data-test-status]','[data-changed-file-count]','[data-changed-file]'].join(',');
+const taskDetailAttrs = ['data-tool-kind','data-test-status','data-changed-file-count'];
+const taskDetails = ['[data-turn-summary-slot]','[data-turn-disclosure-button]','[data-activity-text-slot]','[data-changed-file]',...taskDetailAttrs.map(name=>'['+name+']')].join(',');
+const needsTaskDetails = () => config.taskIsland || (config.petWorkbench && config.mascot.enabled && moving());
 // Draft controls can prolong an observed turn but cannot start a task.
 const draftControl = 'button:is([aria-label="引导"],[aria-label="引導"],[aria-label="Steer" i],[aria-label="排队"],[aria-label="排隊"],[aria-label="Queue" i])';
 const taskControls = stopControl + ',' + draftControl;
-const taskMarkers = [taskControls, taskTerminal, taskDetails, '[data-turn-transcript]', '[data-turn-status]'].join(',');
+const taskMarkers = [taskControls, taskTerminal, taskApproval, '[data-turn-transcript]', '[data-turn-status]'].join(',');
 
 // Use only explicit metrics and the host's short activity status. Never infer
 // a test result from command output, a message, or the absence of an error.
@@ -90,7 +92,8 @@ function mountTaskSignals(rescan) {
     }
     if (!owner || !pane) return {busy:false,phase:'idle'};
     const visibleControl = selector => [...owner.querySelectorAll(selector)].some(b => b.offsetWidth && !inactiveSurface(b));
-    const control = hasApproval(owner) || visibleControl(stopControl);
+    const ownerApproval = hasApproval(owner);
+    const control = ownerApproval || visibleControl(stopControl);
     // Stop is often removed before an approval is answered. Reacquire only
     // the active page's latest turn, including on wake and editor remount.
     if (!control) ended = null;
@@ -124,13 +127,18 @@ function mountTaskSignals(rescan) {
           has(last,'[data-live-response-surface],[data-turn-status="running"]'))) tracking=last;
       wasBusy=true;
       phase='working';
-      if(config.taskIsland || config.petWorkbench) {
+      if(needsTaskDetails()) {
         details=readTaskDetails(tracking,owner,true);
         const slots=tracking?.querySelectorAll('[data-activity-text-slot]');
         watchActivity(slots?.[slots.length-1]);
-      }else watchActivity(null);
+      } else {
+        // Explicit approvals still pause usage even with both detail surfaces off.
+        details = waiting || ownerApproval ? {activity:'approval'} : {};
+        watchActivity(null);
+      }
     } else {
       wasBusy=false;
+      watchActivity(null);
       if(turn && config.taskIsland) details=readTaskDetails(turn,owner,false);
       if (cancelled || has(turn,taskStop)) finish('stopped');
       else if (has(turn,taskError)) finish('error');

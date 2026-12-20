@@ -78,15 +78,14 @@ function createVialCanvas(ui, panel, model, computeResolvedState) {
     }
     // Match Obsidian Prism frame pacing: full refresh during interaction/splashes,
     // calm 30fps (or 15fps in performance mode) during passive ambient wave.
-    const dbg = panel.vial.getDebugState?.();
     const calmAmbient = !model.live.streaming && !panel.dragging && panel.hoveredSlice < 0 &&
-      (Date.now() - panel.lastPointerAt > 650) &&
-      (!dbg || (!dbg.fallingCount && dbg.waveEnergy < 0.45));
+      (Date.now() - panel.lastPointerAt > 650) && panel.vial.isCalm();
     const minGap = perfActive() ? (calmAmbient ? 66 : 33) : (calmAmbient ? 33 : 0);
     const dt = lastFrameAt > 0 ? Math.min(0.05, Math.max(0.004, (now - lastFrameAt) / 1000)) : 0.016;
     lastFrameAt = now;
-    try { panel.vial.step(dt); } catch {}
-    if (!panel.vial.isSettled()) {
+    let settled;
+    try { settled = panel.vial.step(dt); } catch { settled = panel.vial.isSettled(); }
+    if (!settled) {
       if (minGap) {
         frameTimer = setTimeout(() => {
           frameTimer = 0;

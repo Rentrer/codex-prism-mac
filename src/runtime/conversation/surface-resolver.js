@@ -1,4 +1,34 @@
 /* Codex Prism · GPL-3.0-only */
+// Only the decorative fade should give way to a native scrollbar. Read geometry
+// on resize, never on a stream update. Overlay scrollbars reserve no space.
+function createFooterGutter() {
+  let footer, scroll;
+  const resize = new ResizeObserver(() => {
+    if (!scroll?.isConnected || !footer?.isConnected) return;
+    const style = getComputedStyle(scroll);
+    const left = scroll.clientLeft - parseFloat(style.borderLeftWidth);
+    const right = scroll.offsetWidth - scroll.clientWidth - scroll.clientLeft - parseFloat(style.borderRightWidth);
+    for (const [side, width] of [['left', left], ['right', right]]) {
+      const key = '--cp-gutter-' + side;
+      if (width > 0) footer.style.setProperty(key, width + 'px');
+      else footer.style.removeProperty(key);
+    }
+  });
+  return composer => {
+    const next = composer?.closest('[data-thread-scroll-footer]')?.parentElement;
+    if (next === footer && scroll?.isConnected && scroll.parentElement === next?.parentElement) return;
+    const viewport = next?.parentElement &&
+      Array.from(next.parentElement.children).find(el=>el.hasAttribute('data-thread-scroll-container'));
+    if (next === footer && viewport === scroll) return;
+    resize.disconnect();
+    footer?.style.removeProperty('--cp-gutter-left');
+    footer?.style.removeProperty('--cp-gutter-right');
+    footer = next;
+    scroll = viewport;
+    if (scroll) resize.observe(scroll);
+  };
+}
+
 function createSurfaceResolver() {
   function isHomeComposer(box) {
     if (!box) return false;

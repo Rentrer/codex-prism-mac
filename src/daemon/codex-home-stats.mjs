@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { atomicWriteFileSync, ensureDataDirs, getPaths } from '../config/store.mjs';
-import { readCodexModelCatalog, readCodexTelemetry, rolloutMetadata } from './codex-telemetry.mjs';
+import { readCodexModelCatalog, rolloutMetadata } from './codex-telemetry.mjs';
 import { findLatestStateDb } from './telemetry/rollout-index.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { Worker } from 'node:worker_threads';
@@ -592,11 +592,6 @@ export async function aggregateHomeStats(homeDir) {
       if (m.slug && m.displayName) modelNames[m.slug] = m.displayName;
     }
 
-    let rateLimits = null;
-    try {
-      rateLimits = readCodexTelemetry({ homeDir }).rateLimits || null;
-    } catch {}
-
     const records = [];
     for (const rec of recordsByThread.values()) {
       const hasDays = Object.keys(rec.days).length > 0;
@@ -616,12 +611,13 @@ export async function aggregateHomeStats(homeDir) {
     records.sort((a, b) => (b.updatedMs || 0) - (a.updatedMs || 0));
 
     // Project, attribution and archive changes matter even when totals stay flat.
-    const sig = shortId(JSON.stringify([records,modelNames,rateLimits]));
+    // Home already consumes live quotas from the persistent telemetry worker.
+    // Keep its history cache independent of quota-only updates.
+    const sig = shortId(JSON.stringify([records,modelNames]));
 
     return {
       generatedAt: now,
       modelNames,
-      rateLimits,
       records,
       sig,
     };

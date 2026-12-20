@@ -4,9 +4,12 @@ function createConversationObserver(session, scene, activity, {
   onTurnChange, checkView,
 }) {
   const liveBlock = '[data-live-response-surface] :is(p,li,pre,h1,h2,h3), [data-response-update-host]';
-  const watchFor = composerSel + ', ' + railSel + ', ' + titlebarSel + ', [data-user-message-bubble], [data-app-shell-main-surface], [data-live-response-surface], ' + taskMarkers + ', ' + TURN_KEY_SEL;
+  const baseMarkers = composerSel + ', ' + railSel + ', ' + titlebarSel + ', [data-user-message-bubble], [data-thread-scroll-container], [data-app-shell-main-surface], [data-live-response-surface], ' + taskMarkers + ', ' + TURN_KEY_SEL;
+  const detailMarkers = baseMarkers + ',' + taskDetails;
   const observer = new MutationObserver(changes => {
     if (disposed || !config.enabled) return;
+    const details = needsTaskDetails();
+    const watchFor = details ? detailMarkers : baseMarkers;
     let count = 0;
     let checkedView = false;
     for (const change of changes) {
@@ -38,6 +41,7 @@ function createConversationObserver(session, scene, activity, {
         continue;
       }
       if (change.type === 'attributes') {
+        if (!details && taskDetailAttrs.includes(change.attributeName)) continue;
         if (['data-content-search-turn-key', 'data-turn-id', 'data-app-shell-active-page'].includes(change.attributeName)) {
           onTurnChange?.();
         }
@@ -53,19 +57,25 @@ function createConversationObserver(session, scene, activity, {
         }
         // The last layout pass can predate a task started during auto-scroll.
         // Follow that task even when a reused button leaves the control set.
-        if (change.attributeName !== 'aria-label' || (tasks.active && change.target.closest('[data-turn-summary-slot],[data-turn-disclosure-button]')) || (session.composer?.contains(change.target) &&
+        if (change.attributeName !== 'aria-label' || (details && tasks.active && change.target.closest('[data-turn-summary-slot],[data-turn-disclosure-button]')) || (session.composer?.contains(change.target) &&
             (change.target.matches(taskControls) || (tasks.active && change.target.matches('button'))))) scheduleTaskScan();
         continue;
       }
       if (session.home && [...change.removedNodes].some(node=>observed.has(node) && node.matches(railSel))) scheduleScan();
+      if (change.removedNodes.length && change.target.hasAttribute?.('data-app-action-timeline-scroll') &&
+          [...change.removedNodes].some(node=>node.matches?.('[data-thread-scroll-container]'))) scheduleScan();
       if(config.longChat && session.pane && change.removedNodes.length && !change.target.closest?.('[data-turn-transcript],'+composerSel)) {
         for(const node of change.removedNodes) if(node.nodeType===1 &&
             (node.hasAttribute('data-turn-transcript') || node.querySelector('[data-turn-transcript]'))) {
           historyWindow.dirty();scheduleScan();break;
         }
       }
-      if(session.streaming && (change.target.closest?.('[data-activity-text-slot]') ||
-        (change.removedNodes.length && [...change.removedNodes].some(n=>n.nodeType===1 && n.matches(taskDetails)))))scheduleTaskScan();
+      if (session.streaming) {
+        const captionChanged = details && change.target.closest?.('[data-activity-text-slot]');
+        const markerRemoved = change.removedNodes.length && [...change.removedNodes].some(node =>
+          node.nodeType === 1 && (node.matches(taskApproval) || (details && node.matches(taskDetails))));
+        if (captionChanged || markerRemoved) scheduleTaskScan();
+      }
       if (session.composer && (!session.composer.isConnected || (session.composer.contains(change.target) &&
           [...change.removedNodes].some(node=>node.nodeType===1 && (node.matches(taskControls) || node.querySelector(taskControls)))))) scheduleTaskScan();
       for (const el of change.addedNodes) {
@@ -90,7 +100,7 @@ function createConversationObserver(session, scene, activity, {
   });
   const observe=()=>observer.observe(host, {childList:true,subtree:true,attributes:true,
     attributeFilter:['data-app-action-sidebar-thread-selected','data-app-shell-active-page','data-rail-home-surface','aria-label','data-composer-placement','data-composer-layout','data-composer-rows','data-composer-rail-placement','data-stop-response','data-turn-status',
-      'data-final-response','data-turn-error','data-response-error','data-tool-kind','data-test-status','data-changed-file-count',
+      'data-final-response','data-turn-error','data-response-error',...taskDetailAttrs,
       'data-approval-pending','data-approval-request','data-approval-prompt','data-content-search-turn-key','data-turn-id']});
   return { observer, observe };
 }

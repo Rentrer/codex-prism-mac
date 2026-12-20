@@ -28,6 +28,25 @@ function fixture(t) {
   return {homeDir,root,file,cache:path.join(homeDir,'.codex-prism','home-stats-cache.json')};
 }
 
+test('Home history never rescans rollout tails for quotas supplied by live telemetry',async t=>{
+  const {homeDir,file}=fixture(t);
+  const id=randomUUID(), pathToLog=file(id);
+  fs.writeFileSync(pathToLog,lines(usage(72)));
+  assert.equal(readCodexTelemetry({homeDir,threadId:id,force:true}).rateLimits.primary.usedPercent,27);
+  const opens=[];
+  const open=fs.openSync;
+  t.mock.method(fs,'openSync',function(path,...args){
+    if(path===pathToLog) opens.push(path);
+    return open(path,...args);
+  });
+  const history=await aggregateHomeStats(homeDir);
+  assert.equal(history.records[0].days[day].t,72);
+  assert.equal('rateLimits' in history,false);
+  assert.equal(opens.length,1);
+  assert.equal((await aggregateHomeStats(homeDir)).sig,history.sig);
+  assert.equal(opens.length,1,'unchanged history must use its numeric cache');
+});
+
 test('only structural types route rollout rows, even with reordered fields and marker collisions',()=>{
   for (const extra of ['response_item','agent_message','user_message','task_complete','item_completed',
     {response_item:1,agent_message:2,type:'compacted',payload:{type:'task_started'}},'"}] "response_item"']) {

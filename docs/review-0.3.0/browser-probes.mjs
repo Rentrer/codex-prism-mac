@@ -108,7 +108,7 @@ const changes = [
   ['behavior.stroll && advanceStroll(now)',
    'behavior.stroll && (()=>{try{return advanceStroll(now)}catch(e){if (!window.errs) throw e; window.errs.push(e.message)}})()'],
   ['function computeResolvedState() {','function computeResolvedState() { window.calls++;'],
-  ['const dbg = panel.vial.getDebugState?.();','window.vialFrames++; const dbg = panel.vial.getDebugState?.();'],
+  ['const calmAmbient = !model.live.streaming','window.vialFrames++; const calmAmbient = !model.live.streaming'],
 ];
 // Instrument only the last two cases. Keep the ordinary configuration path unmodified.
 const setup = `

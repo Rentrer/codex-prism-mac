@@ -46,8 +46,8 @@ const html = `<!doctype html><html data-theme="dark" lang="zh-CN"><style>
     </div></div></div>
   </div></main></div></div></html>`;
 
-async function fixture(t, settings={}, fixedRandom, markup=html) {
-  const page = await browser.newPage({viewport:{width:1920,height:1032}});
+async function fixture(t, settings={}, fixedRandom, markup=html, engine=browser) {
+  const page = await engine.newPage({viewport:{width:1920,height:1032}});
   const errors = [];
   page.on('pageerror', err => errors.push(err.message));
   t.after(async () => { await page.close(); assert.deepEqual(errors,[]); });
@@ -1358,6 +1358,54 @@ test('little world changes by local time, supports pinned scenes and releases wi
   assert.equal(await world.count(),1);
   await page.evaluate(()=>window.__codexPrismDispose());
   assert.equal(await world.count(),0);
+});
+
+test('hidden task details skip caption and file scans but preserve approvals and completion',async t=>{
+  const hidden={...workSettings,taskIsland:false,petWorkbench:true,mascot:{enabled:false}};
+  const page=await fixture(t,hidden);
+  page.setDefaultTimeout(3000);
+  await taskStart(page);
+  await page.locator('.cp-task-flow').waitFor({state:'attached'});
+  await afterLayout(page);
+  const counts=await page.evaluate(async()=>{
+    const root=document.getElementById('root'),turn=root.querySelector('article');
+    const slot=turn.querySelector('[data-activity-text-slot]');
+    const query=root.querySelectorAll,local=turn.querySelectorAll;
+    let scans=0,queries=0;
+    const settle=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+    try {
+      root.querySelectorAll=function(s){if(s==='[data-composer-surface-variant]')scans++;return query.call(this,s);};
+      turn.querySelectorAll=function(s){queries++;return local.call(this,s);};
+      slot.firstChild.data='Reading file';
+      await settle();
+      slot.textContent='正在测试';
+      await settle();
+      turn.dataset.changedFileCount='6';
+      turn.insertAdjacentHTML('beforeend','<span data-turn-summary-slot aria-label="Changed 6 files"></span>');
+      await settle();
+      return {scans,queries};
+    } finally {
+      delete root.querySelectorAll;
+      delete turn.querySelectorAll;
+    }
+  });
+  assert.deepEqual(counts,{scans:0,queries:0});
+  await hostPatch(page,{...hidden,taskIsland:true});
+  const island=page.locator('#codex-prism-task-island[data-phase=testing]');
+  await island.waitFor();
+  assert.match(await island.innerText(),/6 个文件/);
+  await hostPatch(page,hidden);
+  await page.evaluate(()=>{
+    document.querySelector('article').insertAdjacentHTML('beforeend','<div data-approval-request></div>');
+    document.querySelector('button[aria-label="停止"]').remove();
+  });
+  await afterLayout(page);
+  assert.equal(await page.locator('.cp-task-flow:not([data-finish=true])').count(),1);
+  await page.locator('article').evaluate(turn=>{
+    turn.querySelector('[data-approval-request]').remove();
+    turn.dataset.turnStatus='completed';
+  });
+  await page.locator('.cp-task-flow[data-finish=true]').waitFor({state:'attached'});
 });
 
 test('pet crew changes tools across live stages even with the task island hidden',async t=>{
@@ -3680,6 +3728,50 @@ test('island corrects the registered start while waiting for the first transcrip
   assert.equal(await clock.textContent(),'1:07');
 });
 
+test('Home keeps live quotas without any history and ignores older samples',async t=>{
+  const page=await homeAndDot(t);
+  page.setDefaultTimeout(3000);
+  await hostPatch(page,{homeStudio:true,taskIsland:false,contextVial:false,mascot:{enabled:false}});
+  await page.locator('.cp-hs-tab[data-tab=quotas]').click();
+  await page.evaluate(()=>{
+    window.quota=(sampledAt,remainingPercent)=>window.__codexPrismTelemetry({
+      rateLimits:{sampledAt,primary:{remainingPercent,windowMinutes:300}}
+    });
+    quota(100,83);
+    window.__codexPrismHomeStats({sig:'empty',records:[]});
+    quota(99,1);
+  });
+  const label=page.locator('.cp-hs-q-win-val');
+  assert.match(await label.innerText(),/83%/);
+  await page.evaluate(()=>quota(101,79));
+  assert.match(await label.innerText(),/79%/);
+});
+
+test('active vial reads the current turn once per frame and responds to compaction',async t=>{
+  const page=await usagePair(t);
+  await page.locator('.cp-pb-chip[data-role=ctx]').click();
+  await page.locator('.pv-cv').waitFor();
+  await afterLayout(page);
+  const reads=await page.evaluate(async()=>{
+    const main=document.querySelector('main'),query=main.querySelectorAll;
+    let count=0;
+    main.querySelectorAll=function(s){
+      if(s==='[data-content-search-turn-key],[data-turn-id]')count++;
+      return query.call(this,s);
+    };
+    try {
+      for(let frame=0;frame<12;frame++)await new Promise(requestAnimationFrame);
+      return count;
+    } finally {delete main.querySelectorAll;}
+  });
+  assert.ok(reads>0 && reads<=14,'turn queries in 12 frames: '+reads);
+  assert.deepEqual(await page.evaluate(()=>{
+    notify('thread/compacted','one');
+    sample({lastUsage:{totalTokens:13000},sampledAt:Date.now()+1000});
+    return percentages();
+  }),['13%','13%']);
+});
+
 test('home reuses aggregation during layout scans with unchanged filters',async t=>{
   const page=await homeAndDot(t);
   await page.waitForSelector('.cp-hs-heat',{state:'attached',timeout:3000});
@@ -4294,6 +4386,87 @@ test('full-page settings panels clear opaque electron:bg-surface and sticky tabs
 
 const afterLayout = page => page.evaluate(()=>new Promise(resolve=>
   requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))));
+
+// Use a solid native thumb so a pointer-transparent gradient covering it is
+// detectable even when ordinary DOM hit tests succeed.
+for (const themeMode of ['dark','light']) test('Mac split layout keeps the scrollbar, last line and attachment controls clear in '+themeMode,async t=>{
+  const engine=await chromium.launch({...launch,headless:true,ignoreDefaultArgs:['--hide-scrollbars']});
+  t.after(()=>engine.close());
+  const page=await fixture(t,{themeMode,language:'zh-CN',intensity:60,ambientGlow:true},undefined,html,engine);
+  page.setDefaultTimeout(3500);
+  await page.addStyleTag({content:`
+    main{display:flex;min-width:0}
+    [data-app-action-timeline-scroll]{position:relative;flex:1;min-width:0}
+    [data-thread-scroll-container]{position:absolute;inset:0;overflow-y:scroll}
+    [data-thread-scroll-container]::-webkit-scrollbar{width:14px}
+    [data-thread-scroll-container]::-webkit-scrollbar-thumb{background:rgb(0,240,60)}
+    [data-app-shell-tab-panel-controller=right]{flex:none;width:340px}
+    [data-composer-attachments-scroll-container]{display:flex;gap:8px;overflow:auto;padding-inline:12px}
+    [data-composer-attachment]{flex:none;width:122px;height:122px}
+    .actions,[data-composer-trailing-controls]{display:flex;align-items:center;gap:4px}
+    .actions button{height:32px}
+  `});
+  await page.evaluate(()=>{
+    const timeline=document.querySelector('[data-app-action-timeline-scroll]');
+    timeline.insertAdjacentHTML('afterend','<aside data-app-shell-tab-panel-controller="right"><diffs-container>Diff</diffs-container></aside>');
+    timeline.insertAdjacentHTML('afterbegin','<div data-thread-scroll-container><article data-turn-transcript style="padding-top:1250px;padding-bottom:264px"><span id="last-line">最后一行</span></article></div>');
+    const box=timeline.querySelector('[data-composer-surface-variant]');
+    box.dataset.composerLayout='multiline';
+    const tile='<div data-composer-attachment><div class="composer-attachment-surface"></div><button aria-label="删除图片">×</button></div>';
+    box.insertAdjacentHTML('afterbegin','<div data-composer-attachments><div data-composer-attachments-scroll-container>'+tile.repeat(8)+'</div></div>');
+    box.insertAdjacentHTML('beforeend','<div class="actions"><button>+</button><div style="flex:1"></div><div data-composer-trailing-controls><button id="model">模型</button><button id="send" aria-label="发送">↑</button></div></div>');
+  });
+  await page.locator('.ProseMirror').fill('第一行\n第二行');
+  await page.locator('[data-cp-rail]').waitFor();
+  const scroll=page.locator('[data-thread-scroll-container]');
+  for(const paneWidth of [580,388,720]){
+    await page.setViewportSize({width:268+paneWidth+340,height:580});
+    await afterLayout(page);
+    await scroll.evaluate(el=>el.scrollTop=el.scrollHeight);
+    await page.locator('[data-cp-rail]').evaluate(el=>el.scrollLeft=el.scrollWidth);
+    await afterLayout(page);
+    const result=await scroll.evaluate(el=>{
+      const box=document.querySelector('[data-composer-surface-variant]');
+      const r=el.getBoundingClientRect(),b=box.getBoundingClientRect();
+      const hit=node=>{
+        const rect=node.getBoundingClientRect();
+        return node.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
+      };
+      const remove=box.querySelectorAll('[data-cp-remove]');
+      const last=document.getElementById('last-line');
+      const range=document.createRange();
+      range.selectNodeContents(box.querySelector('.ProseMirror'));
+      return {width:r.width,gutter:r.width-el.clientWidth,clear:b.right<=r.left+el.clientWidth,
+        overflow:box.scrollWidth-box.clientWidth,buttons:[remove[remove.length-1],box.querySelector('#model'),box.querySelector('#send')].map(hit),
+        last:hit(last) && last.getBoundingClientRect().bottom<b.top,
+        draft:range.getBoundingClientRect().bottom<=box.querySelector('.actions').getBoundingClientRect().top};
+    });
+    assert.equal(result.width,paneWidth);
+    assert.ok(result.clear && !result.overflow && result.buttons.every(Boolean) && result.last && result.draft,JSON.stringify(result));
+    const r=await scroll.boundingBox();
+    const x=r.x+r.width-7,y=r.y+r.height-16;
+    const sample=async()=>page.evaluate(async data=>{
+      const img=new Image();
+      img.src='data:image/png;base64,'+data;
+      await img.decode();
+      const ctx=document.createElement('canvas').getContext('2d');
+      ctx.drawImage(img,0,0);
+      return [...ctx.getImageData(0,0,1,1).data].slice(0,3);
+    },(await page.screenshot({clip:{x,y,width:1,height:1}})).toString('base64'));
+    const rgb=await sample();
+    // A faint composer shadow is allowed. An overlapping fade changes the
+    // marker by over 150 levels in both themes.
+    assert.ok(rgb[0]<12 && rgb[1]>=228 && Math.abs(rgb[2]-60)<12,JSON.stringify({paneWidth,...result,rgb}));
+    const start=await scroll.evaluate(el=>el.scrollTop);
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x,y-64,{steps:5});
+    await page.mouse.up();
+    await page.waitForFunction(top=>document.querySelector('[data-thread-scroll-container]').scrollTop<top,start);
+  }
+  await scroll.evaluate(el=>el.style.scrollbarWidth='none');
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('.host-footer'),'::before').right==='0px');
+});
 
 test('Mac regression: inline metrics leave room for editing and native controls as widths change',async t=>{
   const markup=html.replace('data-composer-surface-variant="default"',

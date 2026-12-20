@@ -39,7 +39,8 @@ export async function runDaemon({ homeDir = os.homedir() } = {}, io = connection
   let stopping = false;
   const sessions = new Map(); // targetId -> { session, pushedRevision, pushedMediaKey }
   let lastEndpoint = '', lastPort = 0, lastWsPath = '', lastBundle, lastState = '', stateTime = 0;
-  let fastUntil = Date.now() + 3000, pollTimer = null, pollResolve = null;
+  const FAST_WINDOW_MS = 15000;
+  let fastUntil = Date.now() + FAST_WINDOW_MS, pollTimer = null, pollResolve = null;
   let nextSourceCheck = 0;
   function wakePoll(fastWindowMs = 0) {
     if (fastWindowMs > 0) fastUntil = Math.max(fastUntil, Date.now() + fastWindowMs);
@@ -67,14 +68,47 @@ export async function runDaemon({ homeDir = os.homedir() } = {}, io = connection
   }
   const homeStatsReader = createHomeStatsReader({ homeDir });
   const telemetryReader = createTelemetryWorker(homeDir);
+  let lastPersistedUpdateMtime = 0;
+  function readUpdateStateMtime() {
+    try {
+      return fs.existsSync(paths.updateStateFile) ? fs.statSync(paths.updateStateFile).mtimeMs : 0;
+    } catch {
+      return 0;
+    }
+  }
   const updater = createFullUpdater({
+    homeDir,
+    compatMode: false,
+    log(line) {
+      appendLog(`Updater: ${line}`, homeDir);
+    },
     notify(state, restore) {
+      lastPersistedUpdateMtime = readUpdateStateMtime();
       for (const entry of sessions.values()) if (entry.ready && !entry.session.closed) {
         showUpdate(entry, state, entry === restore && !!entry.reopen);
       }
     },
   });
+  lastPersistedUpdateMtime = readUpdateStateMtime();
+  async function syncTaskActivity() {
+    let busy = false;
+    let typing = false;
+    let windowCount = 0;
+    const readyEntries = [...sessions.values()].filter(e => e.ready && !e.session.closed);
+    windowCount = readyEntries.length;
+    await Promise.all(readyEntries.map(async entry => {
+      try {
+        const info = await entry.session.evaluate('window.__codexPrismActivity || null', { timeoutMs: 800 });
+        if (info?.busy) busy = true;
+        if (info?.typing) typing = true;
+      } catch {}
+    }));
+    updater.setTaskContext({ busy, typing, windowCount });
+    return { busy, typing, windowCount };
+  }
   let lastDiskCheckAt = Date.now();
+  let lastAutoCheckTickAt = 0;
+  let pendingHealthTriggered = false;
   const discovery = new AbortController();
   const { signal } = discovery;
   const isStopping = () => stopping;
@@ -83,7 +117,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}, io = connection
   const configSync = createConfigBroadcast({ homeDir, sessions, homeStatsReader, isStopping });
   const { computeConfigRev, currentMediaKey, pushStateToSession } = configSync;
   const handleBindingPayload = createBindingRouter({
-    homeDir, isStopping, showUpdate, updater, pushTelemetry, pushHomeStats, configSync, revision,
+    homeDir, isStopping, showUpdate, updater, pushTelemetry, pushHomeStats, configSync, revision, syncTaskActivity,
   });
   const mount = createWindowMount({
     isStopping, showUpdate, updater, pushStateToSession, pushTelemetry, pushHomeStats,
@@ -119,7 +153,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}, io = connection
     watcher = fs.watch(paths.root, (_,name)=>{
       if (stopping) return;
       if (!name || name === path.basename(paths.stopFlagFile)) checkStop();
-      if (!stopping && name === path.basename(paths.wakeFile)) wakePoll(3000);
+      if (!stopping && name === path.basename(paths.wakeFile)) wakePoll(FAST_WINDOW_MS);
     });
     watcher.on('error',()=>watcher.close());
   } catch {}
@@ -154,7 +188,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}, io = connection
     }
     let bundleVersion=lastBundle.version;
     let endpoint = null;
-    if (sessions.size && lastPort) {
+    if (lastPort && (sessions.size || Date.now() < fastUntil)) {
       const fast = await io.verifyLoopbackEndpoint(lastPort, lastWsPath, { verifyProcessOwner: false, homeDir, signal });
       if (stopping) break;
       if (fast) endpoint = { reachable: true, port: fast.port, wsPath: fast.wsPath, browser: fast.browser, source: 'cached' };
@@ -170,10 +204,32 @@ export async function runDaemon({ homeDir = os.homedir() } = {}, io = connection
       lastEndpoint=identity;
       lastPort=endpoint.reachable?endpoint.port:0;
       lastWsPath=endpoint.reachable?endpoint.wsPath:'';
+      // Leave worker startup to the mounted window and Home Studio requests.
+      if (endpoint.reachable) fastUntil = Math.max(fastUntil, Date.now() + 10000);
     }
     if (Date.now() - lastDiskCheckAt >= 20000) {
       lastDiskCheckAt = Date.now();
+      const nextUpdateMtime = readUpdateStateMtime();
+      if (nextUpdateMtime && nextUpdateMtime !== lastPersistedUpdateMtime) {
+        lastPersistedUpdateMtime = nextUpdateMtime;
+        const synced = updater.reloadPersistedState();
+        for (const entry of sessions.values()) if (entry.ready && !entry.session.closed) {
+          showUpdate(entry, synced, false);
+        }
+      }
       void updater.checkDiskUpgrade();
+    }
+    const curUpdateState = updater.state();
+    if (curUpdateState.pendingHealthCheck && !pendingHealthTriggered && Date.now() - startedAt >= 1500) {
+      pendingHealthTriggered = true;
+      void updater.completePendingHealthCheck();
+    }
+    if (curUpdateState.lifecycle === 'waiting-for-idle' || curUpdateState.taskContext?.deferredAutoCheck) {
+      await syncTaskActivity();
+    } else if (cfg.autoCheckUpdates && Date.now() - startedAt >= 30000 && Date.now() - lastAutoCheckTickAt >= 60000) {
+      lastAutoCheckTickAt = Date.now();
+      await syncTaskActivity();
+      void updater.autoCheck();
     }
     let nextPollMs = POLL_MS;
     if (!endpoint.reachable) {
@@ -226,7 +282,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}, io = connection
             }
             if(!entry.ready || live!==bundleVersion || entry.bundleVersion!==bundleVersion){
               await mount(entry,lastBundle,cfg);
-            } else if(nextCfgRev!==revision.current || entry.pushedRevision!==nextCfgRev || entry.pushedMediaKey!==currentMediaKey(cfg)){
+            } else if(nextCfgRev!==revision.current || entry.pushedRevision!==nextCfgRev || (!entry.mediaTimer && entry.pushedMediaKey!==currentMediaKey(cfg))){
               // A binding can change the config during discovery or a previous window's transfer.
               try { await pushStateToSession(entry,readConfig(homeDir)); }
               catch (err) {
@@ -254,6 +310,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}, io = connection
         if (stopping) break;
         for (const [id, entry] of sessions.entries()) {
           if (!activeIds.has(id)) {
+            if (entry.mediaTimer) { clearTimeout(entry.mediaTimer); entry.mediaTimer = null; }
             entry.session.close();
             sessions.delete(id);
           }

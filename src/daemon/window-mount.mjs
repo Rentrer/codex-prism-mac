@@ -34,20 +34,26 @@ export function createWindowMount({ latestConfig, isStopping, showUpdate, update
     };
     entry.attaching=true;
     entry.ready=false;
+    if (entry.mediaTimer) { clearTimeout(entry.mediaTimer); entry.mediaTimer = null; }
     entry.generation=(entry.generation || 0)+1;
     entry.threadId='';
     entry.pendingTelemetryForce=false;
+    entry.pendingHomeStats=undefined;
     entry.pushedTelemetrySig='';
     entry.pushedHomeStatsSig='';
     try {
       if (entry.sync) await entry.sync.catch(() => {});
       ensureOpen();
-      await entry.session.installOnNewDocument(bundle.script, isStopping);
+      const immediate=await entry.session.installOnNewDocument(bundle.script, isStopping);
       ensureOpen();
-      await entry.session.evaluate(bundle.script,{timeoutMs:10000});
+      let live=immediate && await entry.session.evaluate(WINDOW_STATUS);
       ensureOpen();
-      const live=await entry.session.evaluate(WINDOW_STATUS);
-      ensureOpen();
+      if (live!==bundle.version && live!=='skip' && live!=='pending') {
+        await entry.session.evaluate(bundle.script,{timeoutMs:10000});
+        ensureOpen();
+        live=await entry.session.evaluate(WINDOW_STATUS);
+        ensureOpen();
+      }
       if (live!==bundle.version) throw Error('UI health check failed');
       // A different window can change the gallery during injection or transfer.
       let forceMedia=true;
@@ -55,7 +61,7 @@ export function createWindowMount({ latestConfig, isStopping, showUpdate, update
         entry.resyncAfterMount=false;
         entry.forceMediaAfterMount=false;
         if (latestConfig) cfg=latestConfig();
-        await pushStateToSession(entry,cfg,forceMedia);
+        await pushStateToSession(entry,cfg,forceMedia,{deferMedia:true});
         ensureOpen();
         await showUpdate(entry,updater.state());
         ensureOpen();
@@ -65,11 +71,13 @@ export function createWindowMount({ latestConfig, isStopping, showUpdate, update
       entry.bundleVersion=bundle.version;
       entry.ready=true;
       pushTelemetry(entry, Boolean(entry.pendingTelemetryForce), true);
-      // A forced initial refresh covers every Home request received during mount.
-      if (cfg.enabled && cfg.homeStudio) pushHomeStats(entry, true).catch(() => {});
+      if (cfg.enabled && cfg.homeStudio && entry.pendingHomeStats!==undefined) {
+        pushHomeStats(entry, entry.pendingHomeStats, true).catch(() => {});
+      }
     } finally {
       entry.attaching=false;
       entry.pendingTelemetryForce=false;
+      entry.pendingHomeStats=undefined;
       entry.forceMediaAfterMount=false;
       entry.resyncAfterMount=false;
     }

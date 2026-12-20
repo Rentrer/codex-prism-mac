@@ -184,6 +184,38 @@ test('a broken chunk stream is cleared before retry, stop interrupts the next ch
   assert.deepEqual(events,['start','chunk']);
 });
 
+test('window mount reuses immediate injection, falls back on older hosts and reads Home stats only on demand', async t => {
+  const homeDir=isolated(t);
+  const cfg=updateConfigPatch({enabled:true,homeStudio:true},homeDir);
+  const reads=[];
+  const options={homeDir,isStopping:running,updater:{state:()=>({})},showUpdate(){},pushTelemetry(){},
+    configSync:{async pushStateToSession(){}},async pushHomeStats(_,force,deliver){reads.push([force,deliver]);}};
+  const route=createBindingRouter(options);
+  const mount=createWindowMount({...options,pushStateToSession:options.configSync.pushStateToSession});
+  let live='', immediate=true, evaluations=0;
+  const entry={session:{
+    async installOnNewDocument(){live=immediate?'v1':'';return true;},
+    async evaluate(expr){
+      if(expr===WINDOW_STATUS)return live;
+      assert.equal(expr,'inject');
+      evaluations++;
+      live='v1';
+      route(entry,JSON.stringify({type:'requestHomeStats',force:false}));
+    },
+  }};
+  const bundle={script:'inject',version:'v1'};
+  await mount(entry,bundle,cfg);
+  route(entry,JSON.stringify({type:'requestSync'}));
+  assert.equal(evaluations,0);
+  assert.deepEqual(reads,[]);
+  immediate=false;
+  await mount(entry,bundle,cfg);
+  assert.equal(evaluations,1);
+  assert.deepEqual(reads,[[false,true]]);
+  route(entry,JSON.stringify({type:'requestHomeStats',force:true}));
+  assert.deepEqual(reads,[[false,true],[true,true]]);
+});
+
 test('remount recovers from old failures, reconciles writes and merges pending reads only on success', async t => {
   const homeDir = isolated(t);
   const cfg = updateConfigPatch({enabled:true,homeStudio:true,wallpaper:{enabled:false}},homeDir);
@@ -310,11 +342,33 @@ test('close settles connects and sends immediately even without a socket close e
   await Promise.all(pending.map(p=>assert.rejects(p,/closed/)));
 });
 
+test('preload retries only unsupported parameters and cleans up the fallback registration', async () => {
+  for (const unsupported of [true, false]) {
+    const live = session(), attempts = [], removed = [];
+    live.send = async (method, args) => {
+      if (method.startsWith('Page.removeScript')) removed.push(args.identifier);
+      if (!method.startsWith('Page.addScript')) return;
+      attempts.push(args);
+      if (attempts.length === 1) throw Error(unsupported ? 'Invalid parameters' : 'CDP timeout');
+      return {identifier:'fallback'};
+    };
+    const install = live.installOnNewDocument('script');
+    if (unsupported) assert.equal(await install, false);
+    else await assert.rejects(install, /timeout/);
+    await live.removeOnNewDocument();
+    const expected = [{source:'script',runImmediately:true}];
+    if (unsupported) expected.push({source:'script'});
+    assert.deepEqual(attempts, expected);
+    assert.deepEqual(removed, unsupported ? ['fallback'] : []);
+  }
+});
+
 test('cleanup waits for the registration ID of an in-flight preload', async () => {
   const live = session(), sent = Promise.withResolvers(), reply = Promise.withResolvers();
   const removed = [];
+  let registration;
   live.send=async(method,args)=>{
-    if (method.startsWith('Page.addScript')) { sent.resolve(); return reply.promise; }
+    if (method.startsWith('Page.addScript')) { registration=args; sent.resolve(); return reply.promise; }
     if (method.startsWith('Page.removeScript')) removed.push(args.identifier);
   };
   const install = live.installOnNewDocument('script');
@@ -322,6 +376,7 @@ test('cleanup waits for the registration ID of an in-flight preload', async () =
   const remove = live.removeOnNewDocument();
   reply.resolve({identifier:'new'});
   await Promise.all([install,remove]);
+  assert.deepEqual(registration,{source:'script',runImmediately:true});
   assert.deepEqual(removed,['new']);
   assert.equal(live.installedScriptId,null);
 });
@@ -426,3 +481,59 @@ for (const scenario of ['signal','flag','connect']) {
     assert.equal(fs.existsSync(getPaths(dir).stopFlagFile),false);
   });
 }
+
+test('deferred media sync finishes first paint immediately and streams wallpaper in background', async t => {
+  const dir = isolated(t);
+  const {config} = saveWallpaperBuffer({buffer:Buffer.alloc(320000),mime:'image/png',thumb:'/9j/4AAQ'},dir);
+  const events = [];
+  const sync = broadcast(dir);
+  const entry = {generation:1,session:{closed:false,async evaluate(expr){
+    if (expr.includes('IncomingMedia = []')) events.push('media-start');
+    else if (expr.includes('.push(')) events.push('media-chunk');
+    else if (expr.includes('__codexPrismApplyHostState')) {
+      events.push(expr.endsWith(', true)') ? 'apply-media' : 'apply-fast');
+    }
+    return true;
+  }}};
+  await sync.pushStateToSession(entry,config,true,{deferMedia:true});
+  assert.deepEqual(events,['apply-fast']);
+  assert.equal(entry.pushedMediaKey,'');
+  assert.ok(entry.mediaTimer);
+  await new Promise(r=>setTimeout(r,140));
+  if (entry.sync) await entry.sync;
+  assert.equal(events[0],'apply-fast');
+  assert.ok(events.includes('media-start'));
+  assert.ok(events.includes('media-chunk'));
+  assert.equal(events.at(-1),'apply-media');
+  assert.equal(entry.pushedMediaKey,sync.currentMediaKey(config));
+
+  // Stale generation cancels pending background media transfer.
+  const staleEvents = [];
+  const stale = {generation:1,session:{closed:false,async evaluate(expr){
+    staleEvents.push(expr.includes('IncomingMedia') ? 'media' : 'apply');
+    return true;
+  }}};
+  await sync.pushStateToSession(stale,config,true,{deferMedia:true});
+  stale.generation++;
+  await new Promise(r=>setTimeout(r,140));
+  assert.deepEqual(staleEvents,['apply']);
+});
+
+test('spectrum asset cache reuses verified bytes and invalidates on file change', async t => {
+  const { readSpectrumAsset, spectrumPoster } = await import('../src/config/spectrum.mjs');
+  const first = readSpectrumAsset(spectrumPoster);
+  const second = readSpectrumAsset(spectrumPoster);
+  assert.ok(Buffer.isBuffer(first));
+  assert.equal(second, first);
+
+  const dir = isolated(t);
+  const assetDir = path.join(dir, 'assets/spectrum');
+  fs.mkdirSync(assetDir, { recursive: true });
+  const target = path.join(dir, spectrumPoster.file);
+  fs.writeFileSync(target, first);
+  assert.ok(readSpectrumAsset(spectrumPoster, dir));
+  fs.writeFileSync(target, Buffer.alloc(spectrumPoster.size, 1));
+  const future = new Date(Date.now() + 5000);
+  fs.utimesSync(target, future, future);
+  assert.equal(readSpectrumAsset(spectrumPoster, dir), null);
+});

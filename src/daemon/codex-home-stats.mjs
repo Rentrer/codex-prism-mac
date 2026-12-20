@@ -444,24 +444,62 @@ function readCacheFile(cachePath) {
 export function createHomeStatsReader({ homeDir = os.homedir() } = {}) {
   let cachedSnap = null;
   let lastRefreshAt = 0;
-  let pending = null, worker = null;
+  let pending = null, worker = null, serial = 0;
+  let rejectActive = null;
+
+  function dropWorker(err = Error('Stats worker closed')) {
+    const active = worker;
+    worker = null;
+    const rej = rejectActive;
+    rejectActive = null;
+    if (rej) rej(err);
+    return active?.terminate();
+  }
+
+  function ensureWorker() {
+    if (worker) return worker;
+    const active = new Worker(new URL('./stats-worker.mjs', import.meta.url), { workerData: homeDir });
+    worker = active;
+    active.on('error', err => { if (worker === active) void dropWorker(err); });
+    active.on('exit', () => { if (worker === active) void dropWorker(Error('Stats worker closed')); });
+    return active;
+  }
 
   function refresh({ force = false } = {}) {
     if (pending) return pending;
     if (!force && cachedSnap && Date.now() - lastRefreshAt < MIN_REFRESH_MS) return Promise.resolve(cachedSnap);
-    pending = new Promise((resolve,reject) => {
-      worker = new Worker(new URL('./stats-worker.mjs',import.meta.url), { workerData:homeDir });
-      worker.once('message', snap => {
-        cachedSnap = snap;
+    const id = ++serial;
+    pending = new Promise((resolve, reject) => {
+      const active = ensureWorker();
+      active.ref();
+      const onMessage = msg => {
+        if (msg?.id !== id) return;
+        active.off('message', onMessage);
+        rejectActive = null;
+        if (msg.error) return reject(Error(msg.error));
+        cachedSnap = msg.snap;
         lastRefreshAt = Date.now();
-        resolve(snap);
-      });
-      worker.once('error',reject);
-      worker.once('exit',()=>reject(Error('Stats worker closed')));
-    }).finally(()=>{ pending = worker = null; });
+        resolve(msg.snap);
+      };
+      rejectActive = err => {
+        active.off('message', onMessage);
+        reject(err);
+      };
+      active.on('message', onMessage);
+      try {
+        active.postMessage({ id });
+      } catch (err) {
+        active.off('message', onMessage);
+        rejectActive = null;
+        reject(err);
+      }
+    }).finally(() => {
+      pending = null;
+      worker?.unref();
+    });
     return pending;
   }
-  return {refresh, cancel() { cachedSnap = null; return worker?.terminate(); }};
+  return { refresh, cancel() { cachedSnap = null; return dropWorker(); } };
 }
 
 export async function aggregateHomeStats(homeDir) {

@@ -20,12 +20,26 @@ export const spectrumPoster = {
 };
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
+const assetCache = new Map(); // filePath -> { size, mtimeMs, sha256, bytes }
 export function readSpectrumAsset(asset, rootDir = root) {
   try {
-    const path = join(rootDir, asset.file);
-    if (statSync(path).size !== asset.size) return null;
-    const bytes = readFileSync(path);
-    return createHash('sha256').update(bytes).digest('hex') === asset.sha256 ? bytes : null;
+    const filePath = join(rootDir, asset.file);
+    const st = statSync(filePath);
+    if (st.size !== asset.size) {
+      assetCache.delete(filePath);
+      return null;
+    }
+    const hit = assetCache.get(filePath);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size && hit.sha256 === asset.sha256) {
+      return hit.bytes;
+    }
+    const bytes = readFileSync(filePath);
+    if (createHash('sha256').update(bytes).digest('hex') !== asset.sha256) {
+      assetCache.delete(filePath);
+      return null;
+    }
+    assetCache.set(filePath, { size: st.size, mtimeMs: st.mtimeMs, sha256: asset.sha256, bytes });
+    return bytes;
   } catch {
     return null;
   }

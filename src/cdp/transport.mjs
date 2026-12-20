@@ -137,24 +137,42 @@ export class CdpSession {
   }
 
   async ensureBinding(isStopping = () => false) {
-    await this.send('Runtime.enable', {}).catch(() => {});
     if (isStopping()) return;
-    await this.send('Runtime.addBinding', { name: HOST_BINDING_NAME }).catch(() => {});
+    await Promise.all([
+      this.send('Runtime.enable', {}).catch(() => {}),
+      this.send('Runtime.addBinding', { name: HOST_BINDING_NAME }).catch(() => {}),
+    ]);
   }
 
   async installOnNewDocument(script, isStopping = () => false) {
-    await this.send('Page.enable', {}).catch(() => {});
     if (isStopping()) return;
-    await this.ensureBinding(isStopping);
+    await Promise.all([
+      this.send('Page.enable', {}).catch(() => {}),
+      this.send('Runtime.enable', {}).catch(() => {}),
+      this.send('Runtime.addBinding', { name: HOST_BINDING_NAME }).catch(() => {}),
+    ]);
     if (isStopping()) return;
     if (this.installedScriptId) {
       await this.removeOnNewDocument();
       if (isStopping()) return;
     }
-    this.installing = this.send('Page.addScriptToEvaluateOnNewDocument', { source: script });
+    // Register for reloads and run in the existing main world in one transfer.
+    // Older Chromium builds may reject or silently ignore runImmediately.
+    let immediate = true;
+    const register = async () => {
+      try {
+        return await this.send('Page.addScriptToEvaluateOnNewDocument', { source: script, runImmediately: true });
+      } catch (error) {
+        if (isStopping() || !/invalid parameters|runImmediately/i.test(error.message)) throw error;
+        immediate = false;
+        return this.send('Page.addScriptToEvaluateOnNewDocument', { source: script });
+      }
+    };
+    this.installing = register();
     try {
       const res = await this.installing;
       if (res?.identifier) this.installedScriptId = String(res.identifier);
+      return immediate;
     } finally { this.installing = null; }
   }
 

@@ -25,11 +25,12 @@ const LSOF_BIN = '/usr/sbin/lsof';
 
 let cachedProbe = null;
 let cachedProbeAt = 0;
+const bundleCache = new Map(); // cacheKey -> { file, mtimeMs, size, info }
 
 // The daemon must keep handling stop requests while macOS utilities run.
 // Synchronous callers (launch and install) share the same parsers and checks.
 function outputSync(command, args, timeout = 5000) {
-  try { return execFileSync(command, args, {encoding:'utf8', timeout}); }
+  try { return execFileSync(command, args, {encoding:'utf8', timeout, stdio:['ignore','pipe','ignore']}); }
   catch { return ''; }
 }
 
@@ -83,11 +84,39 @@ function describeBundle(bundlePath, raw) {
   };
 }
 
+function bundleCacheKey(homeDir) {
+  return `${path.resolve(homeDir)}|${process.env.CODEX_APP_BUNDLE || ''}`;
+}
+
+function readCachedBundle(homeDir) {
+  const hit = bundleCache.get(bundleCacheKey(homeDir));
+  if (!hit) return null;
+  try {
+    const st = fs.statSync(hit.file);
+    if (st.mtimeMs === hit.mtimeMs && st.size === hit.size && fs.existsSync(hit.info.executablePath)) {
+      return hit.info;
+    }
+  } catch {}
+  bundleCache.delete(bundleCacheKey(homeDir));
+  return null;
+}
+
+function storeCachedBundle(homeDir, file, info) {
+  if (!info?.ok || !file) return info;
+  try {
+    const st = fs.statSync(file);
+    bundleCache.set(bundleCacheKey(homeDir), { file, mtimeMs: st.mtimeMs, size: st.size, info });
+  } catch {}
+  return info;
+}
+
 export function discoverCodexBundleSync(homeDir = os.homedir()) {
+  const cached = readCachedBundle(homeDir);
+  if (cached) return cached;
   function find(candidates) {
     for (const {bundlePath, file} of bundleFiles(candidates)) {
       const found = describeBundle(bundlePath, outputSync(PLUTIL, plistArgs(file)));
-      if (found) return found;
+      if (found) return storeCachedBundle(homeDir, file, found);
     }
   }
   return find(candidateAppBundles(homeDir)) ||
@@ -95,11 +124,13 @@ export function discoverCodexBundleSync(homeDir = os.homedir()) {
 }
 
 async function discoverCodexBundle(homeDir, signal) {
+  const cached = readCachedBundle(homeDir);
+  if (cached) return cached;
   async function find(candidates) {
     for (const {bundlePath, file} of bundleFiles(candidates)) {
       if (signal?.aborted) break;
       const found = describeBundle(bundlePath, await output(PLUTIL, plistArgs(file), signal));
-      if (found) return found;
+      if (found) return storeCachedBundle(homeDir, file, found);
     }
   }
   return await find(candidateAppBundles(homeDir)) ||
@@ -148,7 +179,7 @@ function listeningPorts(out) {
   return ports;
 }
 
-async function verifyPortOwnerAsync(port, bundle, signal) {
+async function verifyPortOwnerAsync(port, bundle, signal, preFetchedRows = null) {
   if (signal?.aborted || !bundle?.ok) return false;
   try {
     const { stdout } = await execFileAsync(
@@ -163,12 +194,15 @@ async function verifyPortOwnerAsync(port, bundle, signal) {
       .filter((n) => Number.isInteger(n) && n > 0);
     if (!pids.length) return false;
 
-    const rows = parseProcessTable(await output(PS_BIN,psArgs,signal));
-    const byPid = new Map(rows.map((r) => [r.pid, r.command]));
-    return pids.some((pid) => {
-      const cmd = byPid.get(pid) || '';
-      return cmd === bundle.executablePath || cmd.startsWith(`${bundle.executablePath} `) || cmd.startsWith(`${bundle.bundlePath}/`);
-    });
+    const matchRows = (rows) => {
+      const byPid = new Map(rows.map((r) => [r.pid, r.command]));
+      return pids.some((pid) => {
+        const cmd = byPid.get(pid) || '';
+        return cmd === bundle.executablePath || cmd.startsWith(`${bundle.executablePath} `) || cmd.startsWith(`${bundle.bundlePath}/`);
+      });
+    };
+    if (Array.isArray(preFetchedRows) && matchRows(preFetchedRows)) return true;
+    return matchRows(parseProcessTable(await output(PS_BIN, psArgs, signal)));
   } catch {
     return false;
   }
@@ -226,7 +260,8 @@ function packageInfo(bundle, mains, ports) {
   if (!bundle.ok) return bundle;
   const pids = mains.map(m => m.pid);
   const cmdPorts = mains.map(m => extractRemoteDebugPortFromCommand(m.command)).filter(Boolean);
-  const cdpPorts = [...new Set([...cmdPorts, ...listeningPorts(ports)])];
+  const verifiedListeningPorts = listeningPorts(ports);
+  const cdpPorts = [...new Set([...cmdPorts, ...verifiedListeningPorts])];
   return {
     ...bundle,
     packageFamily: bundle.bundleId,
@@ -264,7 +299,9 @@ export async function probeCodexPackage({ force = false, homeDir = os.homedir(),
   return cacheProbe(packageInfo(bundle,mains,ports));
 }
 
-export async function verifyLoopbackEndpoint(port, expectedWsPath = '', { verifyProcessOwner = false, homeDir = os.homedir(), signal } = {}) {
+export async function verifyLoopbackEndpoint(port, expectedWsPath = '', {
+  verifyProcessOwner = false, homeDir = os.homedir(), signal, bundle = null, processRows = null, ownerVerified = false,
+} = {}) {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/json/version`, {
       redirect: 'error',
@@ -282,9 +319,9 @@ export async function verifyLoopbackEndpoint(port, expectedWsPath = '', { verify
     ) {
       return null;
     }
-    if (verifyProcessOwner) {
-      const bundle = await discoverCodexBundle(homeDir, signal);
-      const owned = await verifyPortOwnerAsync(port, bundle, signal);
+    if (verifyProcessOwner && !ownerVerified) {
+      const resolvedBundle = bundle?.ok ? bundle : await discoverCodexBundle(homeDir, signal);
+      const owned = await verifyPortOwnerAsync(port, resolvedBundle, signal, processRows);
       if (!owned) return null;
     }
     return { port: Number(port), wsPath: wsUrl.pathname, browser: String(info?.Browser || '') };
@@ -296,34 +333,43 @@ export async function verifyLoopbackEndpoint(port, expectedWsPath = '', { verify
 export async function discoverActiveCodexEndpoint({ verifyProcessOwner = false, homeDir = os.homedir(), signal } = {}) {
   const candidates = [];
   const seen = new Set();
-  const push = (port, wsPath = '', source = '') => {
+  const push = (port, wsPath = '', source = '', ownerVerified = false) => {
     if (!Number.isInteger(port) || port < 1 || port > 65535 || seen.has(port)) return;
     seen.add(port);
-    candidates.push({ port, wsPath, source });
+    candidates.push({ port, wsPath, source, ownerVerified });
   };
 
   // 1. Live listening / CLI debug ports on running official Codex process
-  const pkg = await probeCodexPackage({ force: true, homeDir, signal });
+  const bundle = await discoverCodexBundle(homeDir, signal);
   if (signal?.aborted) return null;
+  const rows = bundle.ok ? parseProcessTable(await output(PS_BIN, psArgs, signal)) : [];
+  if (signal?.aborted) return null;
+  const mains = findCodexMainProcesses(rows, bundle);
+  const rawPorts = mains.length ? await output(LSOF_BIN, listenArgs(mains.map(m => m.pid)), signal, 4000) : '';
+  if (signal?.aborted) return null;
+  const ownedPorts = new Set(listeningPorts(rawPorts));
+  const pkg = cacheProbe(packageInfo(bundle, mains, rawPorts));
   if (pkg?.ok && Array.isArray(pkg.cdpPorts)) {
-    for (const p of pkg.cdpPorts) push(p, '', 'process');
+    for (const p of pkg.cdpPorts) push(p, '', 'process', ownedPorts.has(p));
   }
 
   // 2. Recorded managed port from previous launch
   const managed = readManagedPort(homeDir);
-  if (managed) push(managed, '', 'managed');
+  if (managed) push(managed, '', 'managed', ownedPorts.has(managed));
 
   // 3. Chromium DevToolsActivePort file in Codex user data dir
   const fast = findPortFileFast(homeDir);
   const details = fast ? readPortFileDetails(fast.portFile) : null;
-  if (details) push(details.port, details.wsPath, 'port-file');
+  if (details) push(details.port, details.wsPath, 'port-file', ownedPorts.has(details.port));
 
   // 4. Default macOS port fallback
-  push(DEFAULT_CDP_PORT, '', 'default');
+  push(DEFAULT_CDP_PORT, '', 'default', ownedPorts.has(DEFAULT_CDP_PORT));
 
   for (const cand of candidates) {
     if (signal?.aborted) return null;
-    const verified = await verifyLoopbackEndpoint(cand.port, cand.wsPath, { verifyProcessOwner, homeDir, signal });
+    const verified = await verifyLoopbackEndpoint(cand.port, cand.wsPath, {
+      verifyProcessOwner, homeDir, signal, bundle, processRows: rows, ownerVerified: cand.ownerVerified,
+    });
     if (verified) {
       return {
         reachable: true,
@@ -433,16 +479,23 @@ export async function quitCodexGracefully(timeoutMs = 10000, homeDir = os.homedi
   return { exited: false, wasRunning: true, method: 'timeout' };
 }
 
-export async function launchCodexWithCdp({ port = 0, restart = false, forceStuck = false, homeDir = os.homedir() } = {}) {
+export async function launchCodexWithCdp({ port = 0, restart = false, forceStuck = false, homeDir = os.homedir(), onLaunched = null } = {}) {
   const pkg = probeCodexPackageSync({ force: true, homeDir });
   if (!pkg?.ok) {
     return { ok: false, error: pkg?.error || 'Codex app not found' };
   }
 
-  const active = pkg.cdpPorts.length > 0
-    ? await discoverActiveCodexEndpoint({ verifyProcessOwner: true, homeDir })
-    : { reachable: false };
-  if (active.reachable) {
+  let active = null;
+  if (pkg.cdpPorts.length > 0) {
+    for (const p of pkg.cdpPorts) {
+      const ep = await verifyLoopbackEndpoint(p, '', { verifyProcessOwner: true, homeDir, bundle: pkg });
+      if (ep) {
+        active = { reachable: true, port: ep.port };
+        break;
+      }
+    }
+  }
+  if (active?.reachable) {
     try {
       execFileSync(OPEN_BIN, ['-a', pkg.bundlePath], { stdio: 'ignore', timeout: 5000 });
     } catch {}
@@ -490,14 +543,15 @@ export async function launchCodexWithCdp({ port = 0, restart = false, forceStuck
     ],
     { stdio: 'ignore', timeout: 10000 }
   );
+  try { onLaunched?.(targetPort); } catch {}
 
-  // Wait up to 15s for the CDP endpoint to come online (fast 100ms loopback check,
+  // Wait up to 15s for the CDP endpoint to come online (fast 50ms loopback check,
   // then verify process ownership once the socket responds).
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
     const fastEp = await verifyLoopbackEndpoint(targetPort, '', { verifyProcessOwner: false, homeDir });
     if (fastEp) {
-      const ep = await verifyLoopbackEndpoint(targetPort, fastEp.wsPath, { verifyProcessOwner: true, homeDir });
+      const ep = await verifyLoopbackEndpoint(targetPort, fastEp.wsPath, { verifyProcessOwner: true, homeDir, bundle: pkg });
       if (ep) {
         return {
           ok: true,
@@ -508,7 +562,7 @@ export async function launchCodexWithCdp({ port = 0, restart = false, forceStuck
         };
       }
     }
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 50));
   }
 
   return {

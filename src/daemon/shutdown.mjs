@@ -17,7 +17,9 @@ export function consumeStopFlag(file, id, startedAt) {
 // every window the same deadline, preserving removal order within a window.
 export async function shutdownResources(sessions, workerStops = [], budgetMs = 6000) {
   const windows = [...sessions.values()];
-  const cleanup = async ({session, connecting}) => {
+  const cleanup = async (entry) => {
+    const {session, connecting} = entry;
+    if (entry.mediaTimer) { clearTimeout(entry.mediaTimer); entry.mediaTimer = null; }
     if (session.closed) return;
     if (connecting) { session.close(); return; }
     try { await session.removeOnNewDocument(2500); } catch {}

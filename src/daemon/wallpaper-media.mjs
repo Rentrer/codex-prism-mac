@@ -43,7 +43,7 @@ function boundaries(bytes) {
 
 // Deliver each slice separately so a full base64 string is never allocated by the daemon.
 // The renderer consumes and deletes this per-window queue in __codexPrismApplyHostState.
-export async function transferWallpaper(session, cfg, homeDir, isStopping = () => false) {
+export async function transferWallpaper(session, cfg, homeDir, isStopping = () => false, { yieldMs = 0 } = {}) {
   async function evaluate(expression) {
     if (session.closed || isStopping()) throw Error('Transfer interrupted');
     await session.evaluate(expression);
@@ -67,6 +67,7 @@ export async function transferWallpaper(session, cfg, homeDir, isStopping = () =
       if(slices.length>=slicesPerCall) {
         await evaluate(`${target}.push(${slices.join(',')}); true;`);
         slices.length=0;
+        if (yieldMs > 0) await new Promise(r => setTimeout(r, yieldMs));
       }
     }
     if(slices.length) await evaluate(`${target}.push(${slices.join(',')}); true;`);

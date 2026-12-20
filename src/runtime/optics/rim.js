@@ -561,8 +561,16 @@ const rimCore = (function (root) {
     const offOrHide = () => (isH() ? (hidRim(), 1) : !isRimOn() ? (gM(() => { prOrp(0); offRim(); }), 1) : 0);
     const invalidateMetrics = () => { rstD(1); rstBr(); readWpSpec(); if (!dead()) gM(() => { prOrp(); if (isH()) hidRim(); else if (!isRimOn()) offRim(); else wake(); }); };
     const mountMissing = () => { let n = 0; const mainBox=getActiveBox?.(); for (const b of (mainBox?[mainBox,...spOn]:qsa(`[${PB}="1"]`))) if (!dis(b) && ga(b, CV_A) !== '1') { ensureCv(b); n = 1; } return n; };
-    const mountNewBoxes = () => { rstD(1); if (!dead() && !offOrHide()) gM(() => { prOrp(0); mountMissing(); if (!isWB() && !dragOff() && (ptrIn() || hasLitRim())) { drawAt = 0; schedRaf(); } }); };
-    const rescanNow = () => { rstD(1); clrSb(); readWpSpec(); if (!dead() && !offOrHide()) { const now = pNow(); rfBox(now, ptrIn()); rectAt = ptrIn() ? now : 0; wake(); } };
+    const rescanNow = () => {
+      rstD(1); clrSb(); readWpSpec();
+      if (dead() || offOrHide()) return;
+      // rfBox also mounts canvases. Keep its measurements valid for the next
+      // frame, including a final clear if the pointer has already left.
+      const now = pNow(), inside = ptrIn();
+      rfBox(now, inside);
+      rectAt = inside ? now : 0;
+      if (!isWB() && !dragOff() && (inside || hasLitRim())) { drawAt = 0; schedRaf(); }
+    };
     const markDirty = (deferRaf) => { pD = true; rectAt = 0; clrSb(); rstBr(); rstP(); if (dead()) return; if (deferRaf && raf) { clrRaf(); schedRaf(); } syncSp(0); gM(() => { prOrp(0); if (!isRimOn()) return offRim(); if (!deferRaf && canDraw() && mountMissing()) { rectAt = drawAt = 0; schedRaf(); } }); };
     const teardown = () => {
       clrRaf(); emitComp(null); bindEv('removeEventListener'); shrinkRims(1); trkCvs.clear(); clrSb(); rectAt = 0;
@@ -572,7 +580,7 @@ const rimCore = (function (root) {
       const d = getDoc(); if (d) { qsa(CV_S).forEach?.((n) => n.remove?.()); qsa(`[${CV_A}]`).forEach?.((e) => ra(e, CV_A)); }
       pB = []; oE = wpSpec = null; wpSig = ''; wpPend = 0; rstP();
     };
-    return { onPointerMove, cancelPendingRaf: clrRaf, pauseForOverlay: () => { if (!dead() && isWB()) offRim(); }, teardown, markDirty, invalidateMetrics, invalidateGeometry, mountNewBoxes, rescanNow, refreshWpSpec: onWpVars, getLastPointerPos: () => ptr };
+    return { onPointerMove, cancelPendingRaf: clrRaf, pauseForOverlay: () => { if (!dead() && isWB()) offRim(); }, teardown, markDirty, invalidateMetrics, invalidateGeometry, rescanNow, refreshWpSpec: onWpVars, getLastPointerPos: () => ptr };
   }
   return { createPrismRimCanvasController };
 })(window);

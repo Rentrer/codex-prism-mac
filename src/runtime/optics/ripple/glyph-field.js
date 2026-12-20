@@ -178,7 +178,12 @@ function createRippleGlyphField({ M, isFin, isA, clamp, RIPPLE, INVISIBLE_ALPHA,
       releaseBackingStore() { renderer?.releaseBackingStore?.(); },
       invalidate() { stale = true; },
       resize(nextCols, nextRows, nextWaves, nextDpr) {
-        if (nextWaves) waves = nextWaves;
+        if (nextWaves && waves !== nextWaves) {
+          waves = nextWaves;
+          // A reused grid must not carry a click trail or launch flash into a new pane.
+          if (glowing) { glow.fill(0); wasLit.fill(0); }
+          glowing = false; prismBurst = 0; lastDraw = -Infinity;
+        }
         const nc = clampDim(nextCols), nr = clampDim(nextRows);
         if (!renderer || typeof renderer.resize !== 'function' || nc <= 0 || nr <= 0) return false;
         if (nc === columns && nr === rows) {

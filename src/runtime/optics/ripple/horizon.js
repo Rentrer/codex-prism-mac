@@ -13,7 +13,7 @@ function createRippleHorizon({ M, isFin, _c01, clampFinite, isCanvasDocHidden, p
     if (!canvas) {
       const N = () => {}, F0 = () => false, dA = () => ({ ...DEFAULT_HORIZON_AURA });
       return {
-        mode: 'none', resize: N, invalidate: N, clear: N, draw: N, dispose: N,
+        mode: 'none', resize: N, resetSession: N, invalidate: N, clear: N, draw: N, dispose: N,
         setAuraParams: dA, getAuraParams: dA,
         getExtendedState: () => ({ ...DEFAULT_HORIZON_AURA, spectrum: 'default', semantic: 'none', ambientIntensity: 1, sleeping: true }),
         drawStaticSnapshot: F0, isSleeping: () => true, isContextLost: F0,
@@ -22,7 +22,7 @@ function createRippleHorizon({ M, isFin, _c01, clampFinite, isCanvasDocHidden, p
     const extRen = opts.externalRenderer || null, cf = clampFinite, mx = M.max, mn = M.min;
     const ren = pickRen(canvas, opts, () => createBrandHorizonGLRenderer(canvas), () => createBrandHorizon2DRenderer(canvas));
     const MAX_GLOW_BACKING_PIXELS = 460800;
-    const isConvGlow = opts.conv !== U ? !!opts.conv : /\bcp-conv-glow\b/.test(String(canvas.className || ''));
+    let isConvGlow = opts.conv !== U ? !!opts.conv : /\bcp-conv-glow\b/.test(String(canvas.className || ''));
     let cssW = mx(0, Number(opts.width ?? canvas.clientWidth ?? 0)), cssH = mx(0, Number(opts.height ?? canvas.clientHeight ?? 0));
     const maxDpr = extRen ? 2 : 1.75;
     const capGlowDpr = (nw, nh, rawD) => {
@@ -51,7 +51,8 @@ function createRippleHorizon({ M, isFin, _c01, clampFinite, isCanvasDocHidden, p
     const onCL = (e) => { e?.preventDefault?.(); try { opts?.onContextLost?.(e); } catch {} };
     const onCR = () => { try { ren?.build?.(); } catch {} stale = true; };
     if (!extRen && canvas.addEventListener) { canvas.addEventListener('webglcontextlost', onCL); canvas.addEventListener('webglcontextrestored', onCR); }
-    function syncSize(w, h, ndIn) {
+    function syncSize(w, h, ndIn, conversation = isConvGlow) {
+      isConvGlow = conversation;
       const nw = mx(0, M.round(Number(w || 0))), nh = mx(0, M.round(Number(h || 0)));
       const nd = capGlowDpr(nw, nh, ndIn || dpr || 1);
       if (extRen) {
@@ -122,7 +123,7 @@ function createRippleHorizon({ M, isFin, _c01, clampFinite, isCanvasDocHidden, p
       const ext = !!ex || hasCust, realSec = still ? 0 : mx(0, (nowMs - startMs) / 1000);
       const ramp = still || fStatic || ext ? 1 : -(M.cos(M.PI * _c01(realSec / 1.4)) - 1) * .5;
       const baseP = mx(.22, ramp);
-      const isConv = ex?.conv !== U ? !!ex.conv : (opts.conv !== U ? !!opts.conv : /\bcp-conv-glow\b/.test(String(canvas.className || '')));
+      const isConv = ex?.conv !== U ? !!ex.conv : isConvGlow;
       const dirty = fStatic || dark !== lDark || isConv !== lConv || specC !== lSpec || semC !== lSem || pk !== lPal || M.abs((semC > 0 ? 1 : 0) - semMix) > .005 || M.abs(str - lStr) >= .005 || M.abs(reach - lReach) >= .002 || M.abs(prism - lPrism) >= .002 || M.abs(surge - lSurge) >= .001 || M.abs(speed - lSpeed) >= .005;
       const gap = ren.mode === 'webgl2' || extRen ? 0 : ext ? 14 : baseP < 1 ? 33 : 42;
       if (!extRen && !stale && !dirty && (still || (gap > 0 && M.abs(nowMs - lastDraw) < gap))) { if (fStatic) slp = true; return false; }
@@ -152,6 +153,11 @@ function createRippleHorizon({ M, isFin, _c01, clampFinite, isCanvasDocHidden, p
       mode: ren ? ren.mode : 'none', isContextLost: () => !!(ren?.isContextLost?.()),
       getBufferSize: () => (ren?.getBufferSize ? ren.getBufferSize() : { width: canvas.width || 0, height: canvas.height || 0, dpr }),
       releaseBackingStore() { stale = true; slp = true; ren?.releaseBackingStore?.(); },
+      resetSession() {
+        holdSem = semMix = 0;
+        lastClk = null;
+        stale = true;
+      },
       resize: syncSize, invalidate() { stale = true; }, clear: clearCv, setAuraParams,
       getAuraParams: () => ({ ...aAura }),
       getExtendedState: () => ({ ...aAura, spectrum: aSpec, semantic: aSem, ambientIntensity: aAmb, sleeping: slp || !!(ren?.isSleeping?.()) }),

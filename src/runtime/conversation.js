@@ -7,7 +7,7 @@ function mountConversation() {
   const scene = { skyKey: '', tideAt: 0, sky: null, rim: null, glyphs: null, frameId: 0, last: 0, wakeUntil: 0, rimDirty: true,
     paneRect: null, needsPaint: false, centeredHome: null };
   const activity = { scrolled: false, pickerOpen: false, away: false, typing: false, scrollingList: false };
-  let wasHome = false, rescanId = 0, finishAt = 0;
+  let rescanId = 0, finishAt = 0;
   const { isHomeComposer, resolve } = createSurfaceResolver();
   const syncFooterGutter = createFooterGutter();
   const host = doc.getElementById('root');
@@ -35,7 +35,6 @@ function mountConversation() {
   const studio = mountHomeStudio(() => {
     if (!disposed && scene.rim && !paused()) {
       scene.rim.rescanNow();
-      scene.rim.mountNewBoxes();
     }
   });
   const vial = mountContextVial(
@@ -58,7 +57,7 @@ function mountConversation() {
     anim.onfinish = anim.oncancel = () => active.delete(anim);
   }
   const visuals = createConversationVisuals(session, scene, activity, {
-    pacer, aura, glass, historyWindow, paused: () => paused(), beginScroll: (...args) => beginScroll(...args),
+    pacer, aura, glass, historyWindow, scheduleScan, paused: () => paused(), beginScroll: (...args) => beginScroll(...args),
   });
   const { releaseRim, syncRim, stopDrift, syncDrift, releaseSky, syncHomeLayout, syncSky, wake, onPointer, cancelDraw } = visuals;
   const { paused, focusBudget, hold, endScroll, resume, beginScroll, endTyping, releaseBudget } =
@@ -70,13 +69,16 @@ function mountConversation() {
     rescanId = 0;
     if (disposed || session.sleeping) return;
     const { candidates, next, main } = resolve(host);
-    const same = next && session.composer === next;
+    const same = session.composer === next;
+    const prevHome = session.home;
     session.pendingScan=false;
-    if (session.composer !== next) { endTyping(); endScroll(); releaseRim(); session.composer = next; scene.rimDirty=true;activity.pickerOpen=false; dock?.reposition?.(); }
-    if (session.pane !== main) { releaseSky(); session.pane = main; scene.paneRect = null; }
-    const prevHome = wasHome;
-    session.home = isHomeComposer(session.composer);
-    wasHome = session.home;
+    if (!same) { endTyping(); endScroll(); releaseRim(); session.composer = next; scene.rimDirty=true;activity.pickerOpen=false; dock?.reposition?.(); }
+    session.home = isHomeComposer(next);
+    if (session.pane !== main || !same || session.home !== prevHome) {
+      visuals.resetPane();
+      session.pane = main;
+      aura.reset();
+    }
     syncHomeLayout();
     syncFooterGutter(session.composer);
     const hasWeather = (config.mascot.weather && config.mascot.weather !== 'off') || config.mascot.snow;
@@ -91,9 +93,9 @@ function mountConversation() {
     if(historyWindow.sync(session.pane)) scene.rimDirty=true;
     const task=tasks.read(session.composer,session.pane,historyWindow.last());
     const running=task.busy;
-    const finished = same && session.streaming && !running;
+    const finished = next && same && session.streaming && !running;
     const turnKey = !session.streaming && running ? taskTurnKey(task.turn) : null;
-    const start = same && !session.streaming && running;
+    const start = next && same && !session.streaming && running;
     if (start || finished) readingClock.touch();
     session.streaming = running;
     aura.sync(task.phase, performance.now());
@@ -149,12 +151,19 @@ function mountConversation() {
     onTurnChange: vial.onTurnChange, checkView: vial.checkView,
   });
   observe();
+  const navigationTarget = 'a,[role="link"],[role="tab"],[data-app-action-sidebar-thread-id],' +
+    ':is(' + sidebarSurface + ') :is(button,[role="button"])';
   listen(doc,'pointermove',onPointer,{passive:true});
   listen(doc,'pointerdown', ev => {
     if(activity.scrolled && (ev.target.closest?.(sidebarSurface) || session.composer?.contains(ev.target))){
       endScroll();resume();
     }
     if(ev.target.closest?.(menuTarget)) { hold(260);return; }
+    // Yield to navigation without suppressing the editor's Ultra press animation.
+    if (!session.composer?.contains(ev.target) && ev.target.closest?.(navigationTarget)) {
+      hold(115);
+      return;
+    }
     onPointer(ev);
     const button = ev.target.closest('button');
     if (motion() === 'ultra' && button && session.composer?.contains(button)) {

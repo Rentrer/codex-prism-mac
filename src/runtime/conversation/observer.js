@@ -6,6 +6,8 @@ function createConversationObserver(session, scene, activity, {
   const liveBlock = '[data-live-response-surface] :is(p,li,pre,h1,h2,h3), [data-response-update-host]';
   const baseMarkers = composerSel + ', ' + railSel + ', ' + titlebarSel + ', [data-user-message-bubble], [data-thread-scroll-container], [data-app-shell-main-surface], [data-live-response-surface], ' + taskMarkers + ', ' + TURN_KEY_SEL;
   const detailMarkers = baseMarkers + ',' + taskDetails;
+  const containsMarker = (el, selector) => el.matches(selector) ||
+    (el.firstElementChild && el.querySelector(selector));
   const observer = new MutationObserver(changes => {
     if (disposed || !config.enabled) return;
     const details = needsTaskDetails();
@@ -13,6 +15,10 @@ function createConversationObserver(session, scene, activity, {
     let count = 0;
     let checkedView = false;
     for (const change of changes) {
+      // Caption text and deferred scroll reconciliation still need these records.
+      if (!details && !activity.scrolled && change.type === 'childList' &&
+          change.addedNodes.length <= 1 && change.removedNodes.length <= 1 &&
+          change.addedNodes[0]?.nodeType !== 1 && change.removedNodes[0]?.nodeType !== 1) continue;
       if (change.attributeName === 'data-app-action-sidebar-thread-selected') {
         onTurnChange?.();
         continue;
@@ -66,7 +72,7 @@ function createConversationObserver(session, scene, activity, {
           [...change.removedNodes].some(node=>node.matches?.('[data-thread-scroll-container]'))) scheduleScan();
       if(config.longChat && session.pane && change.removedNodes.length && !change.target.closest?.('[data-turn-transcript],'+composerSel)) {
         for(const node of change.removedNodes) if(node.nodeType===1 &&
-            (node.hasAttribute('data-turn-transcript') || node.querySelector('[data-turn-transcript]'))) {
+            containsMarker(node,'[data-turn-transcript]')) {
           historyWindow.dirty();scheduleScan();break;
         }
       }
@@ -77,17 +83,17 @@ function createConversationObserver(session, scene, activity, {
         if (captionChanged || markerRemoved) scheduleTaskScan();
       }
       if (session.composer && (!session.composer.isConnected || (session.composer.contains(change.target) &&
-          [...change.removedNodes].some(node=>node.nodeType===1 && (node.matches(taskControls) || node.querySelector(taskControls)))))) scheduleTaskScan();
+          [...change.removedNodes].some(node=>node.nodeType===1 && containsMarker(node,taskControls))))) scheduleTaskScan();
       for (const el of change.addedNodes) {
         if (el.nodeType !== 1 || el.matches('canvas,.cp-smooth-caret,.cp-atmosphere,#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-mini-vial,.cp-pulse-bar') || el.closest('#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-pulse-bar')) continue;
-        if (typeof syncDiffContainers === 'function' && (el.matches('diffs-container,[data-search-panel]') || el.querySelector?.('diffs-container,[data-search-panel]'))) {
+        if (typeof syncDiffContainers === 'function' && containsMarker(el,'diffs-container,[data-search-panel]')) {
           syncDiffContainers(el);
         }
-        if (el.matches(watchFor) || el.querySelector(watchFor)) {
-          if (el.matches(TURN_KEY_SEL) || (!session.composer?.contains(el) && el.querySelector(TURN_KEY_SEL))) onTurnChange?.();
-          if (el.matches(titlebarSel) || el.querySelector(titlebarSel)) dock?.schedulePosition();
-          if(config.longChat && (el.hasAttribute('data-turn-transcript') || el.querySelector('[data-turn-transcript]')))historyWindow.dirty();
-          if(el.matches('[data-user-message-bubble]') || el.querySelector('[data-user-message-bubble]')) scene.rimDirty=true;
+        if (containsMarker(el,watchFor)) {
+          if (el.matches(TURN_KEY_SEL) || (el.firstElementChild && !session.composer?.contains(el) && el.querySelector(TURN_KEY_SEL))) onTurnChange?.();
+          if (containsMarker(el,titlebarSel)) dock?.schedulePosition();
+          if(config.longChat && containsMarker(el,'[data-turn-transcript]'))historyWindow.dirty();
+          if(containsMarker(el,'[data-user-message-bubble]')) scene.rimDirty=true;
           if(activity.scrolled && (session.composer?.contains(el) || tasks.affectsTask(change)))scheduleTaskScan();else scheduleScan();
         }
         if (moving() && !config.reduceCodexMotion && !paused() && session.streaming && count < 4 && el.matches(liveBlock) && session.pane?.contains(el) && !el.closest('[data-app-shell-active-page="false"]')) {

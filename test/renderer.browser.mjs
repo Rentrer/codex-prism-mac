@@ -4686,3 +4686,256 @@ test('cross-polarity diffs-container resolves readable text instead of light-on-
   assert.notEqual(result.preColor,'rgb(13, 13, 13)');
   assert.notEqual(result.tokColor,'rgb(13, 13, 13)');
 });
+
+test('conversation observer skips text-only changes and descendant queries on leaves',async t=>{
+  const page=await fixture(t,{taskIsland:false,petWorkbench:false});
+  await afterLayout(page);
+  const counts=await page.evaluate(async()=>{
+    const line=document.createElement('p');
+    line.textContent='start';
+    document.querySelector('main').append(line);
+    await Promise.resolve();
+    let ancestors=0, descendants=0;
+    line.closest=function(s){ ancestors++;return Element.prototype.closest.call(this,s); };
+    for(let i=0;i<50;i++)line.textContent='token '+i;
+    await Promise.resolve();
+    const text=ancestors;
+    for(const tag of ['span','diffs-container','span']){
+      const leaf=document.createElement(tag);
+      leaf.querySelector=function(s){ descendants++;return Element.prototype.querySelector.call(this,s); };
+      line.append(leaf);
+    }
+    line.insertAdjacentHTML('beforeend','<section><div data-search-panel></div></section>');
+    await Promise.resolve();
+    return {text,descendants,themed:line.querySelectorAll('[data-cp-diff-theme]').length};
+  });
+  assert.deepEqual(counts,{text:0,descendants:0,themed:2});
+});
+
+test('conversation rim reuses measured boxes and clears the final highlight',async t=>{
+  const page=await fixture(t,{accent:'iris'});
+  const box=await page.locator('[data-composer-surface-variant]').boundingBox();
+  await page.mouse.move(box.x+40,box.y+2);
+  await page.waitForSelector('.cp-prism-rim-cv',{state:'visible',timeout:2400});
+  await afterLayout(page);
+  const counts=await page.evaluate(async cfg=>{
+    const cv=document.querySelector('.cp-prism-rim-cv'), query=document.querySelectorAll;
+    let scans=0;
+    document.querySelectorAll=function(s){
+      if(s==='[data-codex-prism-prism-box="1"]')scans++;
+      return query.call(this,s);
+    };
+    try {
+      window.__codexPrismApplyHostState(cfg,false);
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r())));
+      return {scans,lit:cv.isConnected && cv.style.display!=='none'};
+    } finally { delete document.querySelectorAll; }
+  },normalizeConfig({accent:'amber',motionLevel:'ultra',mascot:{enabled:false}}));
+  assert.deepEqual(counts,{scans:1,lit:true});
+  await page.locator('html').dispatchEvent('pointerleave');
+  await page.waitForSelector('.cp-prism-rim-cv',{state:'hidden',timeout:2400});
+});
+
+test('conversation navigation yields decorative frames and keeps Ultra composer feedback',async t=>{
+  const page=await fixture(t,{motionLevel:'ultra',reduceCodexMotion:false,liquidGlass:true});
+  await afterLayout(page);
+  const result=await page.evaluate(async()=>{
+    const box=document.querySelector('[data-composer-surface-variant]');
+    const send=document.createElement('button');
+    box.append(send);
+    const press=el=>el.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true}));
+    press(send);
+    const animated=send.getAnimations().some(a=>a.effect.getKeyframes().some(f=>f.scale));
+    const tab=document.createElement('div');
+    tab.setAttribute('role','tab');
+    document.querySelector('main').append(tab);
+    const allowed=press(tab);
+    const r=box.getBoundingClientRect(), light=box.querySelector('.cp-glass-light');
+    const move=()=>box.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:r.left+30,clientY:r.top+10}));
+    move();
+    await new Promise(resolve=>requestAnimationFrame(resolve));
+    const paused=!light.style.getPropertyValue('--cp-hot');
+    await new Promise(resolve=>setTimeout(resolve,160));
+    move();
+    await new Promise(resolve=>requestAnimationFrame(resolve));
+    return {animated,allowed,paused,resumed:!!light.style.getPropertyValue('--cp-hot')};
+  });
+  assert.deepEqual(result,{animated:true,allowed:true,paused:true,resumed:true});
+});
+
+const skySettings={motionLevel:'smooth',ambientGlow:true,ripple:'home',homeLayout:'studio',
+  batterySaver:false,deepSleep:true,mascot:{enabled:false}};
+async function skyFixture(t, settings={}) {
+  const page=await fixture(t,{...skySettings,...settings});
+  await afterLayout(page);
+  await page.evaluate(markup=>{
+    const template=new DOMParser().parseFromString(markup,'text/html').querySelector('main');
+    const frame=document.querySelector('[data-app-shell-frame]');
+    window.switchPane=async kind=>{
+      const old=frame.querySelector('main');
+      if(!kind) old?.remove();
+      else {
+        const pane=template.cloneNode(true);
+        if(kind==='home'){
+          const wrapper=pane.querySelector('[data-composer-placement]');
+          wrapper.dataset.composerPlacement='home';
+          wrapper.style.cssText='width:736px;margin:100px auto 0';
+          const stage=document.createElement('div');
+          stage.style.position='relative';
+          stage.append(wrapper.querySelector('[data-composer-surface-variant]'));
+          wrapper.append(stage);
+          pane.append(wrapper);
+          pane.querySelector('.host-footer').remove();
+        }
+        if(old)old.replaceWith(pane);else frame.append(pane);
+      }
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    };
+  },html);
+  return page;
+}
+
+test('conversation sky keeps one glow and one WebGL home field across pane switches',async t=>{
+  const page=await skyFixture(t);
+  const result=await page.evaluate(async()=>{
+    const glow=document.querySelector('.cp-horizon');
+    await switchPane('home');
+    const field=document.querySelector('.cp-runes');
+    const gl=field.getContext('webgl2');
+    const fullHeight=glow.height;
+    let parked=true, restored=true, single=true, mode=true;
+    for(let i=0;i<4;i++){
+      await switchPane('thread');
+      parked &&= !field.isConnected && (gl ? field.width===1 && field.height===1 && !gl.isContextLost() : true);
+      mode &&= glow.classList.contains('cp-conv-glow') && glow.height<fullHeight;
+      await switchPane('home');
+      const current=document.querySelector('.cp-runes');
+      restored &&= (gl ? field===current : field!==current) && current.width===document.querySelector('main').clientWidth;
+      single &&= glow===document.querySelector('.cp-horizon') && document.querySelectorAll('.cp-atmosphere').length===1 &&
+        document.querySelectorAll('.cp-home-panel .cp-prism-rim-cv').length===1;
+      mode &&= !glow.classList.contains('cp-conv-glow') && glow.height===fullHeight;
+    }
+    return {parked,restored,single,mode};
+  });
+  assert.deepEqual(result,{parked:true,restored:true,single:true,mode:true});
+});
+
+test('conversation sky survives a short gap, cancels expiry and releases after a long gap',async t=>{
+  const page=await skyFixture(t);
+  const state=await page.evaluate(async()=>{
+    const glow=document.querySelector('.cp-horizon');
+    const delay=ms=>new Promise(r=>setTimeout(r,ms));
+    await switchPane(null);
+    const detached=!glow.isConnected && !glow.parentElement?.parentElement;
+    await switchPane('thread');
+    await delay(560);
+    const resumed=glow===document.querySelector('.cp-horizon');
+    const current=document.querySelector('.cp-horizon');
+    await switchPane(null);
+    await delay(560);
+    await switchPane('thread');
+    return {detached,resumed,expired:current!==document.querySelector('.cp-horizon')};
+  });
+  assert.deepEqual(state,{detached:true,resumed:true,expired:true});
+});
+
+test('conversation sky invalidates the parked field on sleep, opt-out, lost context and power saving',async t=>{
+  const page=await skyFixture(t);
+  const patch=opts=>hostPatch(page,{...skySettings,...opts});
+  for(const reason of ['sleep','off','lost','performance','battery','disabled','native','intensity']){
+    await page.evaluate(async()=>{
+      await switchPane('home');
+      window.previousField=document.querySelector('.cp-runes');
+      window.previousGL=previousField.getContext('webgl2');
+      await switchPane('thread');
+    });
+    if(reason==='sleep'){
+      await page.evaluate(()=>{
+        for(const value of [true,false]){
+          Object.defineProperty(document,'hidden',{configurable:true,value});
+          document.dispatchEvent(new Event('visibilitychange'));
+        }
+      });
+    }else if(reason==='lost'){
+      await page.evaluate(()=>previousGL?.getExtension('WEBGL_lose_context')?.loseContext());
+    }else{
+      if(reason==='battery')await page.evaluate(()=>{
+        Object.defineProperty(navigator,'getBattery',{value:async()=>({charging:false})});
+      });
+      await patch({off:{ripple:'off'},performance:{performanceMode:true},battery:{batterySaver:true},
+        disabled:{enabled:false},native:{homeLayout:'native'},intensity:{intensity:0}}[reason]);
+      if(['performance','battery','disabled','intensity'].includes(reason))
+        assert.equal(await page.locator('.cp-atmosphere canvas').count(),0,reason);
+      await patch({});
+    }
+    await page.evaluate(()=>switchPane('home'));
+    assert.equal(await page.evaluate(()=>previousField!==document.querySelector('.cp-runes') &&
+      !!document.querySelector('.cp-runes') && (!previousGL || previousGL.isContextLost())),true,reason);
+  }
+});
+
+test('conversation sky restores a resized ripple without ambient glow and drops 2D buffers',async t=>{
+  const page=await skyFixture(t,{ambientGlow:false});
+  await page.evaluate(async()=>{
+    await switchPane('home');
+    window.firstField=document.querySelector('.cp-runes');
+    await switchPane('thread');
+  });
+  assert.equal(await page.locator('.cp-atmosphere').count(),0);
+  await page.setViewportSize({width:1430,height:840});
+  await page.evaluate(()=>switchPane('home'));
+  assert.equal(await page.evaluate(()=>{
+    const field=document.querySelector('.cp-runes');
+    return (!firstField.getContext('webgl2') || firstField===field) && field.width===document.querySelector('main').clientWidth &&
+      field.height===document.querySelector('main').clientHeight;
+  }),true);
+  await page.evaluate(()=>{window.__agRippleForce2D=true;});
+  await hostPatch(page,{...skySettings,ripple:'off',ambientGlow:false});
+  await hostPatch(page,{...skySettings,ambientGlow:false});
+  assert.equal(await page.evaluate(async()=>{
+    const field=document.querySelector('.cp-runes');
+    await switchPane('thread');
+    await switchPane('home');
+    return !!field.getContext('2d') && field!==document.querySelector('.cp-runes');
+  }),true);
+});
+
+test('conversation sky resets all-page waves and replaces a lost glow without waiting for a resize',async t=>{
+  const page=await skyFixture(t,{ripple:'all'});
+  const result=await page.evaluate(async()=>{
+    const field=document.querySelector('.cp-runes'), glow=document.querySelector('.cp-horizon');
+    const gl=glow.getContext('webgl2');
+    await switchPane('thread');
+    const same=field===document.querySelector('.cp-runes') && glow===document.querySelector('.cp-horizon');
+    const ext=gl?.getExtension('WEBGL_lose_context');
+    if(ext){
+      ext.loseContext();
+      for(let i=0;i<30 && glow.isConnected;i++)await new Promise(r=>requestAnimationFrame(r));
+    }
+    return {same,recovered:!ext || (!glow.isConnected && !!document.querySelector('.cp-horizon')),
+      field:field===document.querySelector('.cp-runes')};
+  });
+  assert.deepEqual(result,{same:true,recovered:true,field:true});
+});
+
+test('conversation sky clears pointer light when a single editor changes from home to thread',async t=>{
+  const page=await skyFixture(t,{ripple:'all'});
+  const result=await page.evaluate(async()=>{
+    await switchPane('home');
+    const field=document.querySelector('.cp-runes'), gl=field.getContext('webgl2');
+    const main=document.querySelector('main');
+    const settle=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    const strength=()=>{
+      const program=gl.getParameter(gl.CURRENT_PROGRAM);
+      return gl.getUniform(program,gl.getUniformLocation(program,'aura'))[3];
+    };
+    main.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:440,clientY:200}));
+    await settle();
+    const lit=!gl || strength()>0;
+    main.querySelector('[data-composer-placement]').dataset.composerPlacement='thread';
+    await settle();
+    return {lit,cleared:!gl || strength()===0,same:field===document.querySelector('.cp-runes'),
+      thread:main.querySelector('.cp-atmosphere').dataset.home==='0'};
+  });
+  assert.deepEqual(result,{lit:true,cleared:true,same:true,thread:true});
+});

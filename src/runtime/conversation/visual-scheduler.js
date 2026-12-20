@@ -1,8 +1,9 @@
 /* Codex Prism · GPL-3.0-only */
 function createConversationVisuals(session, scene, activity, {
-  pacer, aura, glass, historyWindow, paused, beginScroll,
+  pacer, aura, glass, historyWindow, scheduleScan, paused, beginScroll,
 }) {
-  let layer, waves, gridKey;
+  let layer, waves, gridKey, glowCanvas, runeCanvas;
+  let parkedField = null, releaseTimer = 0;
   let wakeTimer = 0, driftTimer = 0, driftFrame = 0, lastGlyph = 0;
   let pointer = null, lastPointer = 0, paneRectAt = 0;
   let lastSkimX = null, lastSkimY = null, lastSkimAt = 0, skimCarry = 0;
@@ -35,7 +36,6 @@ function createConversationVisuals(session, scene, activity, {
       });
     }
     scene.rim.rescanNow();
-    scene.rim.mountNewBoxes();
   }
   // The home field keeps a slow clock of its own. Typing and sidebar
   // traversal may cancel the full scene without cancelling the next glyph.
@@ -64,14 +64,66 @@ function createConversationVisuals(session, scene, activity, {
       });
     }, delay);
   }
-  function releaseSky() {
-    stopDrift(); lastGlyph = 0;
+  function resetPane() {
+    stopDrift();
     cancelDraw();
+    scene.skyKey = '';
+    scene.needsPaint = false;
+    scene.tideAt = scene.wakeUntil = scene.last = 0;
+    scene.paneRect = pointer = lastSkimX = lastSkimY = gridKey = null;
+    lastGlyph = lastPointer = lastSkimAt = skimCarry = paneRectAt = 0;
+    scene.sky?.resetSession();
+  }
+  function dropParkedField() {
+    parkedField?.glyphs.dispose();
+    parkedField = null;
+  }
+  function detachField(park) {
+    stopDrift();
+    runeCanvas?.remove();
+    if (park && scene.glyphs?.mode === 'webgl2' && !scene.glyphs.isContextLost()) {
+      // Keep just the compiled home renderer. A 2D renderer retains a full
+      // ImageData buffer even when its canvas is shrunk, so never park it.
+      runeCanvas.width = runeCanvas.height = 1;
+      parkedField = { canvas: runeCanvas, glyphs: scene.glyphs };
+    } else scene.glyphs?.dispose();
+    lastGlyph = 0;
+    scene.glyphs = runeCanvas = gridKey = waves = pointer = null;
+  }
+  function dropGlow() {
     scene.sky?.dispose();
-    scene.glyphs?.dispose();
+    glowCanvas?.remove();
+    scene.sky = glowCanvas = null;
+  }
+  function releaseSky() {
+    clearTimeout(releaseTimer);
+    releaseTimer = 0;
+    resetPane();
+    dropParkedField();
+    detachField(false);
+    dropGlow();
     layer?.remove();
-    scene.sky = scene.glyphs = waves = layer = gridKey = pointer = null;
-    scene.skyKey=''; scene.needsPaint=false; scene.wakeUntil=scene.last=0;
+    layer = null;
+  }
+  function fitField(w, h) {
+    const cols = Math.ceil(w / rippleCore.RIPPLE.cellWidth), rows = Math.ceil(h / rippleCore.RIPPLE.cellHeight);
+    if (parkedField) {
+      scene.glyphs = parkedField.glyphs;
+      runeCanvas = parkedField.canvas;
+      parkedField = null;
+    }
+    const nextWaves = rippleCore.createWaveField(cols, rows);
+    if (scene.glyphs && !scene.glyphs.resize(cols, rows, nextWaves, 1)) detachField(false);
+    waves = nextWaves;
+    if (!runeCanvas) {
+      runeCanvas = doc.createElement('canvas');
+      runeCanvas.className = 'cp-runes';
+    }
+    if (runeCanvas.width !== w) runeCanvas.width = w;
+    if (runeCanvas.height !== h) runeCanvas.height = h;
+    if (runeCanvas.parentElement !== layer) layer.append(runeCanvas);
+    scene.glyphs ??= rippleCore.createGlyphField(runeCanvas,cols,rows,waves,{onContextLost:scheduleScan});
+    gridKey = w + '/' + h;
   }
   function syncHomeLayout() {
     const next=session.home && config.enabled && config.homeLayout==='centered' ?
@@ -83,14 +135,43 @@ function createConversationVisuals(session, scene, activity, {
     }
   }
   function syncSky() {
-    if (session.home && config.homeLayout==='native') return releaseSky();
-    const field = !perfActive() && (config.ripple === 'all' || (session.home && config.ripple === 'home'));
-    if (perfActive() && (scene.sky || scene.glyphs)) releaseSky();
-    if (!session.pane || !config.enabled || config.intensity === 0 || (!config.ambientGlow && !field)) return releaseSky();
+    if (!config.enabled || !config.intensity || (session.home && config.homeLayout === 'native')) return releaseSky();
+    const limited = perfActive();
+    const homeOnly = config.ripple === 'home' && config.homeLayout !== 'native';
+    const field = !limited && (config.ripple === 'all' || (session.home && homeOnly));
+    if (limited && (scene.sky || scene.glyphs || parkedField)) releaseSky();
+    if (parkedField && (!homeOnly || parkedField.glyphs.isContextLost())) dropParkedField();
+    if (scene.sky && (!config.ambientGlow || scene.sky.isContextLost())) {
+      dropGlow();
+      scene.skyKey = '';
+    }
+    if (scene.glyphs && (!field || scene.glyphs.isContextLost())) {
+      detachField(!limited && homeOnly && !session.home);
+      scene.skyKey = '';
+    }
+    if (!session.pane) {
+      // A replacement pane can arrive a few frames after removal. Never
+      // extend this grace period on unrelated mutations or draw while detached.
+      layer?.remove();
+      if ((layer || parkedField) && !releaseTimer) releaseTimer = setTimeout(releaseSky, 500);
+      return;
+    }
+    clearTimeout(releaseTimer);
+    releaseTimer = 0;
+    if (!config.ambientGlow && !field) {
+      layer?.remove();
+      layer = null;
+      scene.skyKey = '';
+      cancelDraw();
+      return;
+    }
     if (!layer) {
       layer = doc.createElement('div');
       layer.className = 'cp-atmosphere';
       layer.setAttribute('aria-hidden','true');
+    }
+    if (layer.parentElement !== session.pane) {
+      scene.skyKey = '';
       session.pane.prepend(layer);
     }
     setAttr(layer,'data-home',+session.home);
@@ -104,42 +185,24 @@ function createConversationVisuals(session, scene, activity, {
       if (ch > 0) horizonH = Math.min(h || 280, 280, Math.max(76, gap <= 96 ? ch + gap : ch));
     }
     layer.style.setProperty('--cp-horizon-h', horizonH + 'px');
-    if (perfActive()) return;
+    if (limited) return;
     const key=[w,h,horizonH,devicePixelRatio,session.home,field,config.ambientGlow].join('/');
     if (!w || !h || scene.skyKey===key) return;
     scene.skyKey=key;
-    if (config.ambientGlow && !scene.sky) {
-      const skyCv = doc.createElement('canvas');
-      skyCv.className = 'cp-horizon' + (session.home ? '' : ' cp-conv-glow');
-      layer.prepend(skyCv);
-      scene.sky = rippleCore.mountBrandHorizonGlow(skyCv, { width:0, height:0, conv:!session.home });
-    } else if (!config.ambientGlow && scene.sky) {
-      scene.sky.dispose(); scene.sky = null;
-      layer.querySelector('.cp-horizon')?.remove();
-    }
-    scene.sky?.resize(w, session.home ? h : Math.min(h, horizonH), Math.min(.85, devicePixelRatio));
-    scene.sky?.invalidate();
-    if (field && gridKey !== w + '/' + h) {
-      const cols = Math.ceil(w / rippleCore.RIPPLE.cellWidth), rows = Math.ceil(h / rippleCore.RIPPLE.cellHeight);
-      waves = rippleCore.createWaveField(cols,rows);
-      if (scene.glyphs) {
-        const curCv = layer.querySelector('.cp-runes');
-        if (curCv) { curCv.width = w; curCv.height = h; }
-        scene.glyphs.resize(cols,rows,waves,1);
-      } else {
-        const runeCv = layer.querySelector('.cp-runes') || doc.createElement('canvas');
-        runeCv.className = 'cp-runes';
-        if (!runeCv.isConnected) layer.append(runeCv);
-        runeCv.width = w; runeCv.height = h;
-        scene.glyphs = rippleCore.createGlyphField(runeCv,cols,rows,waves,{});
+    if (config.ambientGlow) {
+      if (!scene.sky) {
+        glowCanvas = doc.createElement('canvas');
+        glowCanvas.className = 'cp-horizon';
+        layer.prepend(glowCanvas);
+        scene.sky = rippleCore.mountBrandHorizonGlow(glowCanvas, {
+          width:0, height:0, conv:!session.home, onContextLost:scheduleScan,
+        });
       }
-      gridKey = w + '/' + h;
-    } else if (!field && scene.glyphs) {
-      scene.glyphs.dispose();
-      lastGlyph = 0;
-      scene.glyphs = gridKey = waves = pointer = null;
-      layer.querySelector('.cp-runes')?.remove();
+      glowCanvas.classList.toggle('cp-conv-glow', !session.home);
+      scene.sky.resize(w, session.home ? h : Math.min(h, horizonH), Math.min(.85, devicePixelRatio), !session.home);
+      scene.sky.invalidate();
     }
+    if (field && gridKey !== w + '/' + h) fitField(w, h);
     scene.glyphs?.invalidate();
     updateCalmZones();
     syncDrift();
@@ -164,7 +227,7 @@ function createConversationVisuals(session, scene, activity, {
   }
 
   function wake(duration = 0, delayMs = 0) {
-    if (!layer || doc.hidden || disposed || perfActive()) return;
+    if (!session.pane || !layer || doc.hidden || disposed || perfActive()) return;
     if (paused() && !(activity.away && !scene.last)) {scene.needsPaint=true;return;}
     scene.needsPaint=false;
     if (moving() && doc.hasFocus() && (!session.resting || session.streaming)) scene.wakeUntil = Math.max(scene.wakeUntil, performance.now() + duration);
@@ -183,7 +246,7 @@ function createConversationVisuals(session, scene, activity, {
   }
   function draw(now) {
     scene.frameId = 0;
-    if (disposed || !layer || doc.hidden) return;
+    if (disposed || !session.pane || !layer || doc.hidden) return;
     const dark = mode() === 'dark';
     const auraOpt = aura.optics(now, dark, session.home);
     const tideElapsed = session.home && scene.tideAt > 0 ? now - scene.tideAt : -1;
@@ -309,5 +372,5 @@ function createConversationVisuals(session, scene, activity, {
     scene.glyphs.invalidate();
     wake(press ? 2050 : 1050);
   }
-  return { releaseRim, syncRim, stopDrift, syncDrift, releaseSky, syncHomeLayout, syncSky, wake, onPointer, cancelDraw };
+  return { releaseRim, syncRim, stopDrift, syncDrift, resetPane, releaseSky, syncHomeLayout, syncSky, wake, onPointer, cancelDraw };
 }

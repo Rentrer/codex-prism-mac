@@ -14,6 +14,13 @@ a derivative port of Obsidian Prism (`https://github.com/RMvdesi/obsidian-prism`
 It is NOT affiliated with, sponsored by, or endorsed by OpenAI LLC, XiGuaOhh, or
 RMvdesi.
 
+Notice of Modification (2026-12-20):
+  - Adapted observer filtering and rim measurement reuse from
+    wmy5555/codex-prism (710dd7198d), navigation paint deferral from
+    z65862673-rgb/codex-prism-macos (7d35dea6af), and conversation glow
+    and home ripple reuse from jjj-n/codex-prism (6e3c1563f3).
+    Added macOS lifecycle, power saving and renderer regression coverage.
+
 Notice of Modification (2026-12-19):
   - Adapted the transient-focus caret reuse approach from
     huan646943/obsidian-prism-for-codex (7009f2c, f663add). Added responsive

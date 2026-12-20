@@ -37,7 +37,10 @@ function mountPrismDock() {
   doc.body.append(host);
   const ui = {
     filter:'all',busy:false,toast,hide,ask,refresh:()=>render(true),
-    update:{phase:'idle',current:UI_VERSION,bytes:0},requestUpdate,
+    update:{phase:'idle',lifecycle:'idle',current:UI_VERSION,bytes:0,totalBytes:0,progress:0},
+    updateLogs:null,
+    clearUpdateLogs(){ ui.updateLogs=null; render(true); },
+    requestUpdate,
     pick:()=>upload.click(),
     loading() {
       ui.busy=true;
@@ -207,25 +210,37 @@ function mountPrismDock() {
   function updateState(state,restore=false) {
     clearTimeout(updateTimer);
     ui.update=state;
-    const readyUpdate = state?.phase === 'available' && state.available;
+    const readyUpdate = ['available','ready','waiting-for-idle'].includes(state?.phase) && state.available;
     setAttr(opener, 'data-update-ready', readyUpdate ? '1' : null);
     const shortcutHint = isMac ? '⌥ + ⇧ + P' : 'Alt + Shift + P';
     opener.title = readyUpdate
       ? 'Prism Dock   ·   ' + text('发现新版本 v', 'Update available v') + state.available + '   ·   ' + shortcutHint
       : 'Prism Dock   ·   ' + shortcutHint;
-    if (['checking','updating','verifying','restarting'].includes(state.phase)) {
-      const ms=state.phase==='checking'?15000:state.phase==='updating'?190000:90000;
+    if (['checking','downloading','updating','applying','verifying','restarting','health-check'].includes(state.phase)) {
+      const ms = state.phase === 'checking' ? 15000
+        : state.phase === 'downloading' ? 180000
+        : (state.phase === 'updating' || state.phase === 'applying') ? 190000
+        : 90000;
       updateTimer=setTimeout(()=>updateState({...state,phase:'offline'}),ms);
     }
     if (restore && !open && !doc.hidden) { activeTab='system';setOpen(true); }
     else if (activeTab==='system') render(true);
   }
-  function requestUpdate(event,action,version,current) {
+  function setUpdateLogs(logsText) {
+    ui.updateLogs = String(logsText || '');
+    if (activeTab === 'system') render(true);
+  }
+  function requestUpdate(event,action,version,current,extra) {
     if(!(event instanceof MouseEvent) || !event.isTrusted || !panel.contains(event.currentTarget) ||
        !open || activeTab!=='system' || disposed) return;
-    const phase=action==='check'?'checking':'updating';
-    updateState({...ui.update,phase});
-    if(!sendHost({type:'uiUpdate',action,access:updateAccess,version,current}))updateState({...ui.update,phase:'offline'});
+    const optimistic = action === 'check' ? 'checking'
+      : (action === 'download' || action === 'resume' || action === 'redownload') ? 'downloading'
+      : (action === 'upgrade' || action === 'install') ? 'updating'
+      : (action === 'apply' || action === 'confirmBusy' || action === 'rollback') ? 'applying'
+      : '';
+    if (optimistic) updateState({...ui.update,phase:optimistic});
+    const payload = {type:'uiUpdate',action,access:updateAccess,version,current,...(extra && typeof extra === 'object' ? extra : {})};
+    if(!sendHost(payload)) updateState({...ui.update,phase:'offline'});
   }
   function toast(message,actionLabel,run) {
     clearTimeout(toastTimer);
@@ -271,8 +286,8 @@ function mountPrismDock() {
     if (changed && moving()) main.animate([{opacity:.3,translate:'0 5px'},{opacity:1,translate:'0 0'}],
       {duration:200,easing:'cubic-bezier(.2,.8,.25,1)'});
   }
-  function render(force=false, preload=false) {
-    if ((!open && !preload) || disposed) return;
+  function render(force=false) {
+    if (!open || disposed) return;
     if (config.hiddenTabs.includes(activeTab)) activeTab='system';
     const current=JSON.stringify([activeTab,config,mode(),de.lang,motion(),ui.busy,ui.filter]);
     if (!force && current===lastRender) return;
@@ -390,12 +405,10 @@ function mountPrismDock() {
   listen(win,bondCore.EVENT_NAME,()=>{
     if (open && activeTab==='mascot') main.querySelector('.bond')?.replaceWith(bondPanel(ui));
   });
-  syncPosition();
-  const warmTimer = win.requestIdleCallback
-    ? win.requestIdleCallback(() => { if (!disposed && !open) render(false, true); }, { timeout: 600 })
-    : setTimeout(() => { if (!disposed && !open) render(false, true); }, 180);
+  // Measure once after the theme and the host's title bar have been laid out.
+  schedulePosition();
   return {
-    apply, syncWeather, reposition: schedulePosition, schedulePosition, updateState, toast, offline:()=>mediaError('offline'),mediaError,
+    apply, syncWeather, reposition: schedulePosition, schedulePosition, updateState, setUpdateLogs, toast, offline:()=>mediaError('offline'),mediaError,
     open(tab) { if (tab && views[tab]) show(tab); setOpen(true); },
     synced(media) {
       if (media && ui.busy) {
@@ -410,7 +423,6 @@ function mountPrismDock() {
       if (media || activeTab==='wallpaper') render(true);
     },
     destroy() {
-      if (win.cancelIdleCallback) win.cancelIdleCallback(warmTimer); else clearTimeout(warmTimer);
       clearTimeout(updateTimer); clearTimeout(busyTimer); clearTimeout(toastTimer); cancelAnimationFrame(positionId);
       visibility.disconnect(); watchedBars.clear(); slotObserver.disconnect();
       observer.disconnect(); barWatch.disconnect(); titlebar?.removeAttribute('data-codex-prism-titlebar-anchor');

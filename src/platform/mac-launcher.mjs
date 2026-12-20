@@ -9,12 +9,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appendLog, atomicWriteFileSync, ensureDataDirs, getPaths } from '../config/store.mjs';
 import { daemonStatus } from '../daemon/daemon-lock.mjs';
-import { BASE_VERSION } from '../runtime/bundle-compiler.mjs';
+import { ensureManagedArchiveInstall } from '../updates/managed-install.mjs';
+import { readVersionPointer } from '../updates/state-store.mjs';
 import { CODEX_BUNDLE_ID, launchCodexWithCdp, probeCodexPackageSync } from './codex-env.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const BIN_CLI = path.join(REPO_ROOT, 'bin', 'codex-prism.mjs');
+const BASE_VERSION = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
 
 export const TASK_NAME = 'com.codex-prism.daemon';
 export const LAUNCHER_BUNDLE_ID = 'com.codex-prism.launcher';
@@ -67,8 +69,10 @@ export function detectInstallOrigin(repoRoot = REPO_ROOT) {
     };
   }
 
+  const managed = /[\\/]\.codex-prism[\\/]update[\\/]versions[\\/]/.test(resolved);
   return {
     kind: 'archive',
+    managed,
     repoRoot: resolved,
     stableRoot: resolved,
     stableCli: path.join(resolved, 'bin', 'codex-prism.mjs'),
@@ -79,9 +83,9 @@ export function detectInstallOrigin(repoRoot = REPO_ROOT) {
 }
 
 export function triggerSelfReload(origin, version, {spawnImpl=spawn, timeoutMs=45000}={}) {
-  const cliPath = origin.kind === 'homebrew' && fs.existsSync(origin.stableCli) ? origin.stableCli : BIN_CLI;
-  const nodeExe = origin.kind === 'homebrew' && fs.existsSync(origin.stableNode) ? origin.stableNode : process.execPath;
-  const cwd = fs.existsSync(origin.stableRoot) ? origin.stableRoot : REPO_ROOT;
+  const cliPath = origin?.stableCli && fs.existsSync(origin.stableCli) ? origin.stableCli : BIN_CLI;
+  const nodeExe = origin?.stableNode && fs.existsSync(origin.stableNode) ? origin.stableNode : process.execPath;
+  const cwd = origin?.stableRoot && fs.existsSync(origin.stableRoot) ? origin.stableRoot : REPO_ROOT;
   return new Promise((resolve,reject)=>{
     const child = spawnImpl(nodeExe, [cliPath, 'install', '--expect-version', version], {
       detached: true, stdio: 'ignore', cwd,
@@ -307,7 +311,22 @@ export function installEntrypoints(homeDir = os.homedir()) {
 
   const origin = detectInstallOrigin(REPO_ROOT);
   const nodeExe = origin.kind === 'homebrew' && fs.existsSync(origin.stableNode) ? origin.stableNode : process.execPath;
-  const cliPath = origin.kind === 'homebrew' && fs.existsSync(origin.stableCli) ? origin.stableCli : BIN_CLI;
+  let cliPath = origin.kind === 'homebrew' && fs.existsSync(origin.stableCli) ? origin.stableCli : BIN_CLI;
+  let managedRoot = '';
+  let managedCopied = false;
+
+  // Standard ZIP installs self-host into ~/.codex-prism/update/versions/vX.Y.Z/
+  // so users can safely delete the unzipped download folder and receive unified in-app updates.
+  if (origin.kind === 'archive') {
+    try {
+      const managed = ensureManagedArchiveInstall({ sourceRoot: REPO_ROOT, homeDir });
+      cliPath = managed.managedCli;
+      managedRoot = managed.managedRoot;
+      managedCopied = Boolean(managed.copied);
+    } catch (err) {
+      appendLog(`Managed archive install warning: ${err?.message || err}`, homeDir);
+    }
+  }
 
   // Shell launcher & unmodified official fallback script
   atomicWriteFileSync(paths.launcherSh, buildLauncherScript({ nodeExe, cliPath, interactive: false }));
@@ -364,6 +383,8 @@ export function installEntrypoints(homeDir = os.homedir()) {
     launchAgentLoaded,
     autostartRegistered: launchAgentLoaded || fs.existsSync(plistPath),
     installKind: origin.kind,
+    managedRoot,
+    managedCopied,
     packageFamily: pkg.packageFamily,
     codexVersion: pkg.version,
     codexBundlePath: pkg.bundlePath,
@@ -433,7 +454,13 @@ export function startDaemonDetached(homeDir = os.homedir()) {
       return;
     } catch {}
   }
-  const child = spawn(process.execPath, [BIN_CLI, 'daemon'], {
+  let daemonCli = BIN_CLI;
+  const origin = detectInstallOrigin(REPO_ROOT);
+  if (origin.kind === 'archive') {
+    const activeCli = readVersionPointer(homeDir).active?.cliPath;
+    if (activeCli && fs.existsSync(activeCli)) daemonCli = activeCli;
+  }
+  const child = spawn(process.execPath, [daemonCli, 'daemon'], {
     detached: true,
     stdio: 'ignore',
     cwd: getPaths(homeDir).root,
@@ -443,7 +470,12 @@ export function startDaemonDetached(homeDir = os.homedir()) {
 
 export async function launchCodexAndEnsureDaemon(homeDir = os.homedir(), { restart = false, forceStuck = false, port = 0 } = {}) {
   startDaemonDetached(homeDir);
-  const launchRes = await launchCodexWithCdp({ homeDir, restart, forceStuck, port });
+  const wake = () => {
+    try {
+      atomicWriteFileSync(getPaths(homeDir).wakeFile, Date.now() + '\n');
+    } catch {}
+  };
+  const launchRes = await launchCodexWithCdp({ homeDir, restart, forceStuck, port, onLaunched: wake });
   startDaemonDetached(homeDir);
   return launchRes;
 }

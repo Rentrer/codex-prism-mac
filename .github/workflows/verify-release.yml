@@ -1,0 +1,42 @@
+name: Verify Published Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Expected release version (e.g. 0.3.1)'
+        required: true
+        type: string
+      build:
+        description: 'Expected numeric build number'
+        required: false
+        default: ''
+        type: string
+      commit:
+        description: 'Expected 40-char source commit SHA'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  verify-published-artifacts:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Re-download and verify signed release manifest & ZIP
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BUILD: ${{ inputs.build }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+        run: |
+          VER="${INPUT_VERSION:-${RELEASE_TAG#v}}"
+          ARGS=(src/tools/release-tool.mjs verify-remote --version "$VER")
+          if [ -n "$INPUT_BUILD" ]; then ARGS+=(--build "$INPUT_BUILD"); fi
+          if [ -n "$INPUT_COMMIT" ]; then ARGS+=(--commit "$INPUT_COMMIT"); fi
+          node "${ARGS[@]}"

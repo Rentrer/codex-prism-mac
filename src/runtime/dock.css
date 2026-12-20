@@ -312,12 +312,25 @@ svg { flex:none; }
 }
 .update-version {display:inline-flex;align-items:center;gap:6px;color:var(--accent);font:12px/1.5 var(--font-mono)}
 .update-version i {width:6px;height:6px;border-radius:100%;background:currentColor}
-.update-actions .chip {min-height:32px;gap:6px;flex:auto}
+.update-actions .chip {min-height:32px;gap:6px;flex:1 1 auto;max-width:100%;box-sizing:border-box;text-decoration:none;color:var(--ink-primary)}
+.update-actions .chip.primary {color:var(--ink-on-accent)}
 .update-actions .chip:disabled {opacity:.65;cursor:wait}
-.update-card:is([data-phase="dirty"],[data-phase="failed"],[data-phase="timeout"]) .hint {color:var(--ink-primary)}
+.update-progress {height:5px;width:100%;border-radius:999px;background:var(--hairline);overflow:hidden}
+.update-progress-fill {display:block;height:100%;border-radius:999px;background:var(--accent);transition:width 160ms ease}
+.update-notes {
+  margin:0;padding:8px 10px;border-radius:9px;background:var(--recessed);border:1px solid var(--hairline);
+  font-size:11.5px;line-height:1.5;color:var(--ink-secondary);white-space:pre-wrap;overflow-wrap:anywhere;
+  max-height:110px;overflow:auto;user-select:text;
+}
+.update-log-box {
+  margin:0;padding:8px 10px;border-radius:9px;background:var(--recessed);border:1px solid var(--hairline);
+  font:10.5px/1.42 var(--font-mono);color:var(--ink-muted);white-space:pre-wrap;overflow-wrap:anywhere;
+  max-height:130px;overflow:auto;user-select:text;max-width:100%;box-sizing:border-box;
+}
+.update-card:is([data-phase="dirty"],[data-phase="failed"],[data-phase="timeout"],[data-phase="signature"],[data-phase="checksum"],[data-phase="manifest"],[data-phase="rolled-back"],[data-phase="waiting-for-idle"]) .hint {color:var(--ink-primary)}
 @media (prefers-reduced-motion:no-preference) {
-  :host([data-motion="smooth"]) .update-card:is([data-phase="checking"],[data-phase="updating"],[data-phase="restarting"]) svg,
-  :host([data-motion="ultra"]) .update-card:is([data-phase="checking"],[data-phase="updating"],[data-phase="restarting"]) svg {
+  :host([data-motion="smooth"]) .update-card:is([data-phase="checking"],[data-phase="downloading"],[data-phase="updating"],[data-phase="applying"],[data-phase="restarting"],[data-phase="health-check"]) svg,
+  :host([data-motion="ultra"]) .update-card:is([data-phase="checking"],[data-phase="downloading"],[data-phase="updating"],[data-phase="applying"],[data-phase="restarting"],[data-phase="health-check"]) svg {
     animation:cp-update-turn 1.25s linear infinite;
   }
 }

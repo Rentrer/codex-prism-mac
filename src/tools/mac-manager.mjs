@@ -23,9 +23,9 @@ import {
   uninstallEntrypoints,
 } from '../platform/mac-launcher.mjs';
 import { BASE_VERSION } from '../runtime/bundle-compiler.mjs';
-import { latestReleaseTag } from '../updates/github.mjs';
-import { performFullUpgrade } from '../updates/full-updater.mjs';
-import { compare } from '../updates/release.mjs';
+import { createFullUpdater } from '../updates/full-updater.mjs';
+import { selectReleaseNote } from '../updates/manifest.mjs';
+import { readUpdateState } from '../updates/state-store.mjs';
 import { probeCodexCompat } from './probe-codex-compat.mjs';
 
 const ISSUE_LABELS = Object.freeze({
@@ -91,6 +91,11 @@ export async function collectDoctorReport(homeDir = os.homedir()) {
   const launcherAppPath = getLauncherAppPath(homeDir);
   const launcherAppExists = fs.existsSync(launcherAppPath);
   const installOrigin = detectInstallOrigin();
+  const updateState = readUpdateState(homeDir, {
+    currentVersion: BASE_VERSION,
+    installKind: installOrigin.kind,
+    rootPath: installOrigin.stableRoot || installOrigin.repoRoot,
+  });
   let probeRes = null;
   if (endpoint.reachable) {
     probeRes = await probeCodexCompat({ port: endpoint.port }).catch((err) => ({
@@ -114,6 +119,7 @@ export async function collectDoctorReport(homeDir = os.homedir()) {
     scheduledTask: task,
     endpoint,
     state,
+    updateState,
     compatProbe: probeRes,
     wallpaperConfigured: Boolean(cfg?.wallpaper?.file),
     wallpaperEnabled: Boolean(cfg?.wallpaper?.enabled),
@@ -136,6 +142,14 @@ export function formatDoctorReport(report, { color = false, homeDir = os.homedir
     const verStr = report?.prismVersion ? `v${report.prismVersion}` : `v${BASE_VERSION}`;
     const kindStr = kindLabels[report?.installKind] || report?.installKind || '未知';
     lines.push(`  ✅ Codex Prism: ${verStr}（安装方式: ${kindStr}）`);
+  }
+  if (report?.updateState?.lifecycle && report.updateState.lifecycle !== 'idle') {
+    const u = report.updateState;
+    const extra = u.available ? ` -> v${u.available}` : '';
+    lines.push(`  ℹ️ 更新协调器状态: ${u.lifecycle}${extra}`);
+    if (u.lifecycle === 'rolled-back') {
+      tips.push('最近一次更新未能启动并已自动回滚，建议选菜单 [8] 查看守护进程日志。');
+    }
   }
   const nodeMajor = parseNodeMajor(report?.nodeVersion);
   if (nodeMajor >= 22) {
@@ -298,7 +312,7 @@ async function waitForDaemonReady(homeDir = os.homedir(), maxLoops = 24) {
         state.status === 'waiting-for-codex' ||
         state.status === 'bare-codex-running')
     ) {
-      if (state.attachedWindows > 0 || i >= 8) break;
+      if (state.attachedWindows > 0 || state.status === 'waiting-for-codex' || state.status === 'bare-codex-running') break;
     }
     await new Promise((r) => setTimeout(r, 250));
   }
@@ -405,46 +419,92 @@ async function doDoctorAndAutoFix(rl) {
 async function doCheckAndUpgrade(rl) {
   const c = makeAnsi(Boolean(process.stdout.isTTY));
   const origin = detectInstallOrigin();
-  console.log(c.cyan(`\n▶ 正在检查 GitHub 最新正式版（当前 v${BASE_VERSION}，安装方式: ${origin.kind}）...`));
-  let latestInfo;
-  try {
-    latestInfo = await latestReleaseTag();
-  } catch (err) {
-    const code = err?.message || 'network';
+  const homeDir = os.homedir();
+  const updater = createFullUpdater({ homeDir, origin, compatMode: false });
+  const before = updater.state();
+
+  if (before.lifecycle === 'rolled-back') {
+    console.log(c.yellow('\n⚠️ 上一次更新未能正常启动，已恢复到上一个可用版本。可选择菜单 [8] 查看日志。'));
+  } else if (before.canRollback && before.previous?.version && before.previous.version !== BASE_VERSION) {
+    const wantRollback = await askYesNo(rl, `检测到可恢复的上一版本 v${before.previous.version}，是否回滚到上一版？（选 N 继续检查新版本）`, false);
+    if (wantRollback) {
+      console.log(c.cyan(`▶ 正在恢复到 v${before.previous.version}...`));
+      const rb = await updater.command(null, { action: 'rollback' });
+      if (rb?.ok) {
+        console.log(c.green(`✅ 已恢复到 v${before.previous.version}，壁纸与配置保持不变。`));
+      } else {
+        console.log(c.red(`❌ 回滚失败: ${updater.state().error?.detail || rb?.code || 'unknown'}`));
+      }
+      return;
+    }
+  }
+
+  console.log(c.cyan(`\n▶ 正在检查正式版更新清单（当前 v${BASE_VERSION}，安装方式: ${origin.kind}）...`));
+  const checkRes = await updater.command(null, { action: 'check' });
+  const st = updater.state();
+
+  if (!checkRes?.ok) {
+    const code = st.phase || checkRes?.code || 'network';
     if (code === 'unpublished') {
       console.log(c.dim('ℹ️ 仓库暂未发布正式 Release。'));
+    } else if (['signature', 'checksum', 'manifest'].includes(code)) {
+      console.log(c.red(`❌ 更新清单校验失败 (${code})，当前版本没有变化。`));
+      console.log(c.dim(`   发布页: ${st.releaseUrl}`));
+    } else if (code === 'incompatible') {
+      console.log(c.yellow(`⚠️ 当前环境不满足新版要求：${st.error?.detail || ''}`));
     } else {
-      console.log(c.red(`❌ 检查更新失败 (${code})，请检查网络后重试。`));
+      console.log(c.red(`❌ 暂时无法连接更新服务器 (${code})，当前版本仍可使用。`));
+      console.log(c.dim(`   发布页: ${st.releaseUrl}`));
     }
     return;
   }
-  if (compare(latestInfo.version, BASE_VERSION) <= 0) {
-    console.log(c.green(`✅ 当前已是最新版本（本机 v${BASE_VERSION} / 线上 v${latestInfo.version}）。`));
+
+  if (!checkRes.available || !st.available) {
+    console.log(c.green(`✅ 当前已是最新版本（本机 v${BASE_VERSION} / 线上 v${st.published || BASE_VERSION}）。`));
     return;
   }
-  console.log(c.green(`✨ 发现新版本 v${latestInfo.version}：${latestInfo.releaseUrl}`));
-  if (origin.kind === 'archive') {
-    console.log(c.yellow('ℹ️ 当前为独立压缩包解压安装，请从上方链接下载新版压缩包，解压后双击 Codex-Prism-Manager.command 选 [1] 覆盖安装（壁纸与配置会自动保留）。'));
+
+  console.log(c.green(`✨ 发现新版本 v${st.available}：${st.releaseUrl}`));
+  const noteText = selectReleaseNote(st.releaseNotes, 'zh-CN');
+  if (noteText) {
+    console.log(c.dim('\n更新说明：'));
+    console.log(noteText.split('\n').slice(0, 12).map(l => '  ' + l).join('\n'));
+    console.log('');
+  }
+
+  if (origin.kind === 'archive' && !st.hasVerifiedAsset) {
+    console.log(c.yellow('ℹ️ 当前版本尚未附带签名压缩包清单，请从上方链接下载新版压缩包，解压后双击 Codex-Prism-Manager.command 选 [1] 覆盖安装（壁纸与配置会自动保留）。'));
     return;
   }
-  const ok = await askYesNo(rl, `是否立即通过 ${origin.kind} 统一升级到 v${latestInfo.version} 并自动热重启后台？`, true);
+
+  const methodLabel = origin.kind === 'archive' ? '签名压缩包校验安装' : origin.kind;
+  const ok = await askYesNo(rl, `是否立即通过 ${methodLabel} 升级到 v${st.available}？（应用时只会重新加载 Prism，Codex 不会退出）`, true);
   if (!ok) {
     console.log(c.dim('已取消升级。'));
     return;
   }
-  console.log(c.cyan(`▶ 正在升级并验证 v${latestInfo.version}...`));
-  try {
-    const up = await performFullUpgrade({ origin, targetVersion:latestInfo.version, tag:latestInfo.tag });
-    console.log(c.green(`升级完成，后台已接管 v${up.diskVersion}。`));
-  } catch (err) {
-    const code = err?.message || 'failed';
-    if (code === 'dirty') {
-      console.log(c.yellow('⚠️ 检测到当前 Git 目录存在未提交的本地修改，为保护你的改动未自动拉取。请先提交或暂存后重试。'));
-    } else {
-      console.log(c.red(`❌ 自动升级失败: ${code}`));
-      if (origin.upgradeCommand) {
-        console.log(c.dim(`   可在终端手动运行: ${origin.upgradeCommand}`));
-      }
+  console.log(c.cyan(`▶ 正在下载/校验并应用 v${st.available}...`));
+  const applyRes = await updater.command(null, { action: 'apply', version: st.available, confirmBusy: true });
+  const after = updater.state();
+  if (applyRes?.ok && after.lifecycle === 'succeeded') {
+    console.log(c.green(`✅ 升级完成，后台已接管 v${st.available}。`));
+    return;
+  }
+  if (after.lifecycle === 'rolled-back') {
+    console.log(c.yellow('⚠️ 新版无法正常启动。已恢复到上一个可用版本。请选菜单 [8] 查看日志。'));
+    return;
+  }
+  const code = after.phase || applyRes?.code || 'failed';
+  if (code === 'dirty') {
+    console.log(c.yellow('⚠️ 检测到 Git 工作区有未提交修改。Prism 没有改动你的文件。'));
+    console.log(c.dim('   可在仓库目录执行: git status --short'));
+  } else if (['signature', 'checksum', 'manifest'].includes(code)) {
+    console.log(c.red('❌ 更新包校验失败。文件已删除，当前版本没有变化。'));
+    console.log(c.dim(`   发布页: ${after.releaseUrl}`));
+  } else {
+    console.log(c.red(`❌ 自动升级失败 (${code}): ${after.error?.detail || ''}`));
+    if (origin.upgradeCommand) {
+      console.log(c.dim(`   可在终端手动运行: ${origin.upgradeCommand}`));
     }
   }
 }
@@ -489,7 +549,7 @@ export async function runInteractiveManager() {
       console.log('  [1] 🚀 一键安装 / 更新并启动 Codex (Prism)');
       console.log('  [2] ▶️  启动 / 重启 Codex (Prism)（含卡死启动恢复）');
       console.log('  [3] 🩺 一键体检与 Codex 26.1212 兼容诊断（支持自动修复）');
-      console.log('  [4] ⬆️  检查并一键统一升级到最新版本（Homebrew / Git）');
+      console.log('  [4] ⬆️  检查并一键统一升级 / 回滚（ZIP / Git / Homebrew）');
       console.log('  [5] ⏹️  停止后台守护进程');
       console.log('  [6] 🧹 卸载（保留壁纸与个人设置）');
       console.log('  [7] 🗑️  彻底卸载（同时删除壁纸与全部本地配置）');

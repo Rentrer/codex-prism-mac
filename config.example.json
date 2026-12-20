@@ -1,5 +1,6 @@
 {
   "enabled": true,
+  "autoCheckUpdates": true,
   "language": "auto",
   "themeMode": "auto",
   "darkPalette": "obsidian",

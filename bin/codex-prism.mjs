@@ -1,35 +1,27 @@
 #!/usr/bin/env node
 /**
  * Codex Prism CLI
- * Subcommands: install [--launch] | uninstall [--purge] | launch [--restart] | manage | daemon | stop | status | doctor [--json] | probe
+ * Subcommands: install [--launch] | uninstall [--purge] | launch [--restart] | manage | daemon | stop | status | doctor [--json] | probe | update [status|check|download|apply|rollback|dismiss]
  * Licensed under GPL-3.0-only
  */
 import fs from 'node:fs';
-import { BASE_VERSION, compileRuntimeBundle } from '../src/runtime/bundle-compiler.mjs';
-import { getPaths, readConfig, readRuntimeState } from '../src/config/store.mjs';
-import { runDaemon } from '../src/daemon/daemon.mjs';
-import { daemonStatus, readExistingDaemonPid, stopDaemonAndWait } from '../src/daemon/daemon-lock.mjs';
-import { discoverActiveCodexEndpoint } from '../src/platform/codex-env.mjs';
-import {
-  getScheduledTaskStatus,
-  installEntrypoints,
-  isInstalled,
-  launchCodexAndEnsureDaemon,
-  startDaemonDetached,
-  uninstallEntrypoints,
-} from '../src/platform/mac-launcher.mjs';
-import { probeCodexCompat } from '../src/tools/probe-codex-compat.mjs';
-import {
-  collectDoctorReport,
-  formatDoctorReport,
-  runInteractiveManager,
-} from '../src/tools/mac-manager.mjs';
 
 const args = process.argv.slice(2);
 const cmd = args[0] || 'status';
 const flags = new Set(args.slice(1));
 
 async function cmdInstall() {
+  const [
+    { BASE_VERSION, compileRuntimeBundle },
+    { readConfig, readRuntimeState },
+    { readExistingDaemonPid, stopDaemonAndWait },
+    { installEntrypoints, launchCodexAndEnsureDaemon, startDaemonDetached },
+  ] = await Promise.all([
+    import('../src/runtime/bundle-compiler.mjs'),
+    import('../src/config/store.mjs'),
+    import('../src/daemon/daemon-lock.mjs'),
+    import('../src/platform/mac-launcher.mjs'),
+  ]);
   const expected = flags.has('--expect-version') ? args[args.indexOf('--expect-version')+1] : BASE_VERSION;
   if (expected !== BASE_VERSION) throw Error('Unexpected installation version');
   compileRuntimeBundle();
@@ -46,13 +38,51 @@ async function cmdInstall() {
     daemonPid = readExistingDaemonPid();
     state = readRuntimeState();
     if (daemonPid && state?.daemonPid===daemonPid && (state.attachedWindows > 0 || state.status === 'waiting-for-codex' || state.status === 'bare-codex-running')) {
-      if (state.attachedWindows > 0 || i >= 8) break;
+      break;
     }
     await new Promise((r) => setTimeout(r, 250));
   }
 
   const ok=!!daemonPid && state?.daemonPid===daemonPid && state.instance && state.instance!==previous &&
     state.uiVersion===expected && ['ready','waiting-for-codex','waiting-for-window','bare-codex-running'].includes(state.status);
+  let rolledBackTo = null;
+  if (!ok && flags.has('--expect-version') && !flags.has('--no-rollback')) {
+    try {
+      const [
+        { execFileSync },
+        osMod,
+        { appendLog },
+        { buildFailureInfo, readUpdateState, readVersionPointer, writeUpdateState, writeVersionPointer },
+      ] = await Promise.all([
+        import('node:child_process'),
+        import('node:os'),
+        import('../src/config/store.mjs'),
+        import('../src/updates/state-store.mjs'),
+      ]);
+      const homeDir = osMod.default.homedir();
+      const upState = readUpdateState(homeDir);
+      const pointer = readVersionPointer(homeDir);
+      const prev = upState.previous?.cliPath ? upState.previous : pointer.previous;
+      if (prev?.cliPath && prev?.version && prev.version !== BASE_VERSION && fs.existsSync(prev.cliPath)) {
+        appendLog(`Install health check failed for v${BASE_VERSION}; rolling back to v${prev.version}`, homeDir);
+        await stopDaemonAndWait(5000, homeDir).catch(() => {});
+        writeVersionPointer({ active: prev, previous: null, history: pointer.history }, homeDir);
+        writeUpdateState({
+          ...upState,
+          lifecycle: 'rolled-back',
+          phase: 'rolled-back',
+          pendingHealthCheck: false,
+          ownerPid: 0,
+          error: buildFailureInfo('rolled-back', `v${BASE_VERSION} failed to start during install`),
+        }, homeDir);
+        execFileSync(process.execPath, [prev.cliPath, 'install', '--expect-version', prev.version, '--no-rollback'], {
+          stdio: 'ignore',
+          timeout: 30000,
+        });
+        rolledBackTo = prev.version;
+      }
+    } catch {}
+  }
   let launch = null;
   if (ok && flags.has('--launch')) {
     launch = await launchCodexAndEnsureDaemon(undefined, { restart: flags.has('--restart') });
@@ -66,6 +96,7 @@ async function cmdInstall() {
         daemonPid,
         daemonAlive: Boolean(daemonPid),
         state,
+        ...(rolledBackTo ? { rolledBackTo } : {}),
         ...(launch ? { launch } : {}),
       },
       null,
@@ -75,6 +106,10 @@ async function cmdInstall() {
 }
 
 async function cmdUninstall() {
+  const [{ stopDaemonAndWait }, { uninstallEntrypoints }] = await Promise.all([
+    import('../src/daemon/daemon-lock.mjs'),
+    import('../src/platform/mac-launcher.mjs'),
+  ]);
   const purge = flags.has('--purge');
   const stopRes = await stopDaemonAndWait();
   const rmRes = uninstallEntrypoints({ purge });
@@ -82,6 +117,17 @@ async function cmdUninstall() {
 }
 
 async function cmdStatus() {
+  const [
+    { getPaths, readConfig, readRuntimeState },
+    { daemonStatus },
+    { discoverActiveCodexEndpoint },
+    { getScheduledTaskStatus, isInstalled },
+  ] = await Promise.all([
+    import('../src/config/store.mjs'),
+    import('../src/daemon/daemon-lock.mjs'),
+    import('../src/platform/codex-env.mjs'),
+    import('../src/platform/mac-launcher.mjs'),
+  ]);
   const paths = getPaths();
   const {pid:daemonPid,issue:daemonLockIssue} = daemonStatus();
   const state = readRuntimeState();
@@ -109,12 +155,45 @@ async function cmdStatus() {
 }
 
 async function cmdDoctor() {
+  const { collectDoctorReport, formatDoctorReport } = await import('../src/tools/mac-manager.mjs');
   const report = await collectDoctorReport();
   if (flags.has('--json')) {
     console.log(JSON.stringify(report, null, 2));
     return;
   }
   console.log(formatDoctorReport(report, { color: Boolean(process.stdout.isTTY) }));
+}
+
+async function cmdUpdate() {
+  const [
+    osMod,
+    { createFullUpdater },
+  ] = await Promise.all([
+    import('node:os'),
+    import('../src/updates/full-updater.mjs'),
+  ]);
+  const sub = args[1] && !args[1].startsWith('--') ? args[1] : 'status';
+  const updater = createFullUpdater({ homeDir: osMod.default.homedir(), compatMode: false });
+  if (sub === 'status') {
+    console.log(JSON.stringify(updater.state(), null, 2));
+    return;
+  }
+  const allowed = new Set(['check', 'download', 'resume', 'redownload', 'apply', 'upgrade', 'rollback', 'dismiss']);
+  if (!allowed.has(sub)) {
+    console.log('Usage: node bin/codex-prism.mjs update <status|check|download|resume|apply|rollback|dismiss> [--confirm-busy]');
+    process.exitCode = 1;
+    return;
+  }
+  const versionFlagIdx = args.indexOf('--version');
+  const version = versionFlagIdx >= 0 ? (args[versionFlagIdx + 1] || '') : '';
+  const res = await updater.command(null, {
+    action: sub,
+    version,
+    confirmBusy: flags.has('--confirm-busy'),
+  });
+  const state = updater.state();
+  console.log(JSON.stringify({ ok: res?.ok !== false && state.lifecycle !== 'failed', result: res, state }, null, 2));
+  if (res?.ok === false || state.lifecycle === 'failed') process.exitCode = 1;
 }
 
 switch (cmd) {
@@ -124,18 +203,26 @@ switch (cmd) {
   case 'uninstall':
     await cmdUninstall();
     break;
-  case 'launch':
+  case 'launch': {
+    const { launchCodexAndEnsureDaemon } = await import('../src/platform/mac-launcher.mjs');
     console.log(JSON.stringify(await launchCodexAndEnsureDaemon(undefined, { restart: flags.has('--restart'), forceStuck: flags.has('--force-stuck') }), null, 2));
     break;
-  case 'manage':
+  }
+  case 'manage': {
+    const { runInteractiveManager } = await import('../src/tools/mac-manager.mjs');
     await runInteractiveManager();
     break;
-  case 'daemon':
+  }
+  case 'daemon': {
+    const { runDaemon } = await import('../src/daemon/daemon.mjs');
     await runDaemon();
     break;
-  case 'stop':
+  }
+  case 'stop': {
+    const { stopDaemonAndWait } = await import('../src/daemon/daemon-lock.mjs');
     console.log(JSON.stringify(await stopDaemonAndWait(), null, 2));
     break;
+  }
   case 'status':
     await cmdStatus();
     break;
@@ -143,12 +230,16 @@ switch (cmd) {
     await cmdDoctor();
     break;
   case 'probe': {
+    const { probeCodexCompat } = await import('../src/tools/probe-codex-compat.mjs');
     const res = await probeCodexCompat();
     console.log(JSON.stringify(res, null, 2));
     if (!res.ok) process.exitCode = 1;
     break;
   }
+  case 'update':
+    await cmdUpdate();
+    break;
   default:
-    console.log('Usage: node bin/codex-prism.mjs <install [--launch] [--restart]|uninstall [--purge]|launch [--restart]|manage|daemon|stop|status|doctor [--json]|probe>');
+    console.log('Usage: node bin/codex-prism.mjs <install [--launch] [--restart]|uninstall [--purge]|launch [--restart]|manage|daemon|stop|status|doctor [--json]|probe|update>');
     break;
 }

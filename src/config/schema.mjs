@@ -59,6 +59,7 @@ function performanceRestore(value) {
 export function createDefaultConfig() {
   return {
     enabled: true,
+    autoCheckUpdates: true,
     language: 'auto',
     themeMode: 'auto',
     darkPalette: 'obsidian',
@@ -213,6 +214,7 @@ export function normalizeConfig(raw) {
 
   return {
     enabled: typeof src.enabled === 'boolean' ? src.enabled : def.enabled,
+    autoCheckUpdates: typeof src.autoCheckUpdates === 'boolean' ? src.autoCheckUpdates : def.autoCheckUpdates,
     language: pickEnum(src.language, LANGUAGES, def.language),
     themeMode: pickEnum(src.themeMode, ['auto', 'dark', 'light'], def.themeMode),
     accent: pickEnum(src.accent, ['follow', 'cobalt', 'iris', 'amber', 'mono'], def.accent),

@@ -22,6 +22,7 @@ export function getDataRoot(homeDir = os.homedir()) {
 
 export function getPaths(homeDir = os.homedir()) {
   const root = getDataRoot(homeDir);
+  const updateDir = path.join(root, 'update');
   return {
     root,
     configFile: path.join(root, 'config.json'),
@@ -35,6 +36,13 @@ export function getPaths(homeDir = os.homedir()) {
     portHintFile: path.join(root, 'cdp-port'),
     launcherSh: path.join(root, 'LaunchCodexPrism.sh'),
     officialSh: path.join(root, 'LaunchOfficialCodex.command'),
+    updateDir,
+    updateStateFile: path.join(updateDir, 'state.json'),
+    updateLockDir: path.join(updateDir, 'cycle.lock'),
+    updateDownloadsDir: path.join(updateDir, 'downloads'),
+    updateVersionsDir: path.join(updateDir, 'versions'),
+    updateStagingDir: path.join(updateDir, 'staging'),
+    updateCurrentFile: path.join(updateDir, 'current.json'),
   };
 }
 

@@ -1,4 +1,46 @@
-# Codex Prism (macOS) 升级指南 · Upgrading
+# Codex Prism (macOS) 安装与在线更新指南 · Updates
+
+## 推荐方式：统一托管安装 + 应用内一键在线更新
+
+首次安装完成后，Prism 会自动把运行程序托管到 `~/.codex-prism/update/versions/`，并将 `~/Applications/Codex (Prism).app` 与后台 LaunchAgent 指向当前托管版本。**安装完成后可直接删除原下载的压缩包和解压目录**，配置与壁纸始终独立保存在 `~/.codex-prism/`。
+
+### 首次安装（或从 v0.3.0 升级到签名更新版）
+
+1. 准备好 macOS 版 Codex Desktop 和 **Node.js 22 或更高版本**（无需运行 `npm install`）。
+2. 从 [GitHub Releases](https://github.com/Rentrer/codex-prism-mac/releases) 下载最新 `Codex-Prism-macOS-vX.Y.Z.zip` 与 `SHA256SUMS.txt` 并校验解压。
+3. 双击解压目录中的 `Codex-Prism-Manager.command`，选择 **[1]** 安装并启动（或在终端执行 `npm run install:codex`）。
+
+### 日常在线更新（应用内一键热重载）
+
+1. 打开 Prism Dock（**⌥ + ⇧ + P**）→ **系统 → 软件更新**。
+2. 开启 **自动检查更新** 后，后台仅在 Codex 空闲时静默检查签名版本清单（不自动下载或安装，也不抢焦点）。
+3. 发现新版本后点击 **「立即更新到 vX.Y.Z」**：
+   - 自动在线下载（支持暂停与断点续传，临时网络故障时可回退至维护者官方镜像）
+   - 严格校验 **Ed25519 签名**、**SHA-256**、安全解压与新进程编译
+   - 自动切换版本目录并热重载后台与页面，**Codex 不会退出**，已打开窗口、草稿、壁纸与配置完整保留
+   - 若检测到 Codex 正在执行任务或正在输入，会先提醒并支持任务结束后自动应用
+   - 若新版健康检查未通过，自动回滚到上一个可用版本，也可随时手动「恢复上一版」
+
+### 开发者源码模式（Git）
+
+面向本地开发或二次修改的源码克隆用户：Prism 检测到 `.git` 时不会覆盖你的开发目录。保持工作区干净、`origin` 指向 `Rentrer/codex-prism-mac` 即可通过 Dock 或以下命令快进更新：
+
+```bash
+git fetch origin --tags && git merge --ff-only refs/tags/vX.Y.Z && npm run install:codex
+```
+
+若工作区有未提交修改，更新器会主动停止并保留你的改动。
+
+### English
+
+- **Recommended (Managed ZIP & In-App Online Updates)** — Download the release ZIP once and run `Codex-Prism-Manager.command` (**[1]**) or `npm run install:codex` with Node.js 22+. Prism copies its runtime into `~/.codex-prism/update/versions/` so you can safely delete the unzipped download folder while keeping all settings and wallpapers under `~/.codex-prism/`.
+- **One-Click Hot Reload Updates** — Open Prism Dock (**⌥ + ⇧ + P**) → **System → Software updates**. Click **Check for updates** (or enable idle-only **Auto-check updates**), then click **Update to vX.Y.Z**. Prism downloads with resume support, verifies the Ed25519 signature and SHA-256 checksum, extracts safely, switches the active version pointer, runs post-update health checks, and hot-reloads without quitting Codex — rolling back automatically if anything fails to start.
+- **Git Developer Checkout** — Cloned `.git` checkouts remain untouched on disk and protect uncommitted local edits (`dirty` check) before fast-forwarding to a signed tag.
+
+---
+
+<details>
+<summary>历史版本说明（v0.3.0 升级步骤与上游 Windows 参考）</summary>
 
 ## v0.3.0
 
@@ -18,21 +60,11 @@ shasum -a 256 -c SHA256SUMS.txt
 
 ### Git 安装
 
-如已克隆本项目，先确认工作区干净、`origin` 指向 `Rentrer/codex-prism-mac` 且当前在 `main`。以下命令只获取这个版本并尝试快进。若本地已有同名上游标签或分支已分叉，请保留本地改动，改用独立目录安装完整包。
-
 ```bash
 git fetch origin tag v0.3.0 && git merge --ff-only refs/tags/v0.3.0 && npm run manage
 ```
 
-在管理工具中选择 **[1]** 更新启动器和后台。以后可在「系统 → 软件更新」检查正式版。Git 安装要求工作区干净，Homebrew 安装依赖相应配方已更新，ZIP 安装则下载新版完整包。
-
-### English
-
-The v0.3.0 release updates the UI, daemon and configuration together. Users of v0.2.x need the full release. Keep your settings and wallpapers in `~/.codex-prism/`. No uninstall or `npm install` is required.
-
-- **ZIP** — Download the ZIP and checksums into one folder. Run the checksum command above, check for `OK`, then extract to a permanent location. Open `Codex-Prism-Manager.command` or run `npm run manage` with Node.js 22+. Select **[1]**. Save your work before restarting Codex if prompted.
-- **Git** — In a clean `main` checkout with this macOS repository as `origin`, run the Git command above and choose **[1]**. If a tag conflicts or a fast-forward fails, keep your checkout intact and install the ZIP in a separate folder.
-- **After installation** — Press **⌥ ⇧ P** to open Prism Dock. Choose **[3]** in the manager for diagnostics. Future checks are available under **System → Software updates**.
+</details>
 
 ---
 

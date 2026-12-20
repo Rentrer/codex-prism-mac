@@ -1021,6 +1021,9 @@ html:is([data-codex-prism-motion="off"],[data-codex-prism-motion="reduced"]) .cp
   width:var(--cp-weather-width,100%); display:block; pointer-events:none; user-select:none;
   -webkit-app-region:no-drag;
 }
+/* Non-snow atmosphere scenes stay above the composer top edge, avoiding 90px of extra canvas
+   overlap with the liquid-glass SVG displacement filter. */
+.cp-snow-scene:not([data-weather="snow"]) { height:134px; }
 /* Keep even landing animations and falling snow out of the project controls.
    The stage is 84px tall. The snow ridge is 132px down a 224px canvas. */
 :is(.cp-dual-stage,.cp-snow-scene)[data-cp-above-rail] {
@@ -1032,6 +1035,7 @@ html:is([data-codex-prism-motion="off"],[data-codex-prism-motion="reduced"]) .cp
 .cp-snow-scene[data-cp-above-rail] {
   top:calc(-134px - var(--cp-rail-rise)); clip-path:inset(0 0 90px);
 }
+.cp-snow-scene[data-cp-above-rail]:not([data-weather="snow"]) { clip-path:none; }
 /* Scoped to direct-child Radix/dialog portals on body so streaming DOM mutations inside #root never invalidate root :has(). */
 body:has(> [role="dialog"][aria-modal="true"]:not([hidden]), > [data-radix-portal] [role="dialog"][aria-modal="true"]:not([hidden]), > [data-radix-popper-content-wrapper] [role="menu"][data-state="open"]) .cp-dual-stage { visibility:hidden; }
 

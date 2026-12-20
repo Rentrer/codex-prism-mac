@@ -488,3 +488,385 @@ test('PR #469 + #471: mascot mount suppresses initial transition from x=0 and cl
     hDrag.stage.dispose();
   }
 });
+
+test('mascot companion reuses stage and rig across switches, parks for 500ms, preserves pop-in and disposes after timeout or disable', () => {
+  const companionSrc = fs.readFileSync(new URL('../../src/runtime/mascot-companion.js', import.meta.url), 'utf8');
+  const timers = new Map();
+  let nextTimer = 1, nextRaf = 1;
+  const rafs = new Map();
+  const makeNode = (tag, rect = { left: 0, top: 0, width: 720, height: 84 }) => {
+    const attrs = new Map(), styles = new Map();
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      dataset: {},
+      children: [],
+      parentElement: null,
+      isConnected: false,
+      rect,
+      style: {
+        setProperty(k, v) { styles.set(k, String(v)); },
+        removeProperty(k) { styles.delete(k); },
+        getPropertyValue(k) { return styles.get(k) || ''; },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); if (k === 'data-cp-hop') this.dataset.cpHop = String(v); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); if (k === 'data-cp-hop') delete this.dataset.cpHop; },
+      append(...els) {
+        for (const el of els) {
+          if (el.parentElement) el.parentElement.children = el.parentElement.children.filter((c) => c !== el);
+          el.parentElement = node;
+          el.isConnected = node.isConnected;
+          node.children.push(el);
+        }
+      },
+      remove() {
+        if (node.parentElement) {
+          node.parentElement.children = node.parentElement.children.filter((c) => c !== node);
+          node.parentElement = null;
+        }
+        node.isConnected = false;
+      },
+      cloneNode() {
+        const c = makeNode(tag, rect);
+        c.id = node.id;
+        c.className = node.className;
+        return c;
+      },
+      querySelectorAll() { return []; },
+      getBoundingClientRect() { return { ...node.rect, right: node.rect.left + node.rect.width, bottom: node.rect.top + node.rect.height }; },
+      get offsetWidth() { return node.rect.width; },
+    };
+    return node;
+  };
+
+  const doc = {
+    hidden: false,
+    hasFocus: () => true,
+    createElement: (tag) => makeNode(tag),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const de = makeNode('html');
+  de.isConnected = true;
+  const events = [];
+  let mountCount = 0, worldMounts = 0, worldDestroys = 0;
+  const mockRig = {
+    encodeMascotSpec: (r) => JSON.stringify(r),
+    mountDualMascotStage(stageEl) {
+      mountCount += 1;
+      const inst = {
+        id: mountCount,
+        stageEl,
+        parked: false,
+        disposed: false,
+        setState() { events.push(`setState:${inst.id}`); },
+        setHabitatPreview() {},
+        setQuiet() {},
+        scrollHold() {},
+        rest() {},
+        notify() {},
+        setRimLight() {},
+        triggerDemo(k) { events.push(`demo:${k}`); },
+        park(on = true) { inst.parked = !!on; events.push(`park:${inst.id}:${!!on}`); },
+        resume() { inst.parked = false; events.push(`resume:${inst.id}`); },
+        dispose() { inst.disposed = true; events.push(`dispose:${inst.id}`); },
+      };
+      return inst;
+    },
+  };
+  const cfg = normalizeConfig({
+    enabled: true,
+    motionLevel: 'ultra',
+    mascot: { enabled: true, group: 'pair', season: 'spring', weather: 'off', snow: false },
+  });
+  const ctx = vm.createContext({
+    win: { innerWidth: 1200, addEventListener() {}, removeEventListener() {} },
+    doc,
+    de,
+    config: cfg,
+    dock: null,
+    effects: { scheduleScan() {} },
+    disposed: false,
+    editorSel: '[contenteditable]',
+    composerSel: '[data-composer-surface-variant]',
+    moving: () => true,
+    perfActive: () => false,
+    mode: () => 'dark',
+    spectrum: () => 'violet',
+    inactiveSurface: () => false,
+    setAttr: (el, k, v) => (v == null ? el.removeAttribute(k) : el.setAttribute(k, v)),
+    listen: () => {},
+    getComputedStyle: () => ({ position: 'static' }),
+    createFramePacer: () => ({ gap: () => 16 }),
+    mascotRig: mockRig,
+    petWorld: {
+      resolve: () => ({ season: 'spring', period: 'noon', next: Date.now() + 3600000 }),
+      weather: () => 'sakura',
+      routine: () => null,
+      mount() {
+        worldMounts += 1;
+        return { update() {}, sync() {}, current: () => ({ season: 'spring', period: 'noon' }), destroy() { worldDestroys += 1; } };
+      },
+    },
+    snowSceneCore: { supports: () => false },
+    bondCore: { readSnapshot: () => null },
+    performance,
+    setTimeout(fn, ms) { const id = nextTimer++; timers.set(id, { fn, ms }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    requestAnimationFrame(fn) { const id = nextRaf++; rafs.set(id, fn); return id; },
+    cancelAnimationFrame(id) { rafs.delete(id); },
+    Math, Number, String, Boolean, Date, RegExp, JSON, Object, Array, Set, Map,
+  });
+  const flushRafs = () => {
+    for (let i = 0; i < 4 && rafs.size; i++) {
+      const batch = [...rafs.entries()];
+      rafs.clear();
+      for (const [, fn] of batch) fn();
+    }
+  };
+  const flushTimersByMs = (ms) => {
+    for (const [id, t] of [...timers.entries()]) {
+      if (t.ms === ms) { timers.delete(id); t.fn(); }
+    }
+  };
+
+  vm.runInContext(companionSrc, ctx);
+  const mascot = vm.runInContext('mountMascotCompanion()', ctx);
+
+  const anchorA = makeNode('div', { left: 100, top: 400, width: 700, height: 84 });
+  anchorA.isConnected = true;
+  const composerA = makeNode('div', { left: 100, top: 400, width: 700, height: 84 });
+  anchorA.append(composerA);
+
+  const anchorB = makeNode('div', { left: 260, top: 400, width: 700, height: 84 });
+  anchorB.isConnected = true;
+  const composerB = makeNode('div', { left: 260, top: 400, width: 700, height: 84 });
+  anchorB.append(composerB);
+
+  const anchorC = makeNode('div', { left: 180, top: 400, width: 700, height: 84 });
+  anchorC.isConnected = true;
+  const composerC = makeNode('div', { left: 180, top: 400, width: 700, height: 84 });
+  anchorC.append(composerC);
+
+  // Initial mount (deferred 1 rAF by firstStage)
+  mascot.apply(composerA, 'idle', '', false);
+  flushRafs();
+  assert.equal(mountCount, 1);
+  assert.equal(worldMounts, 1);
+  const stageEl = anchorA.children.find((c) => c.id === 'codex-prism-mascot-host');
+  assert.ok(stageEl);
+  assert.equal(anchorA.hasAttribute('data-cp-stage-parent'), true);
+
+  // 1) Direct switch anchorA -> anchorB reuses the exact stage + rig + world and keeps dive-out / pop-in
+  mascot.apply(composerB, 'idle', '', false);
+  assert.equal(mountCount, 1, 'direct pane switch must reuse rig');
+  assert.equal(worldMounts, 1, 'direct pane switch must reuse pet world');
+  assert.equal(worldDestroys, 0);
+  assert.equal(stageEl.parentElement, anchorB);
+  assert.equal(anchorA.hasAttribute('data-cp-stage-parent'), false);
+  assert.equal(anchorB.hasAttribute('data-cp-stage-parent'), true);
+  assert.ok(anchorA.children.some((c) => c.getAttribute('data-cp-hop') === 'dive-out'), 'dive-out ghost spawned on previous anchor');
+  assert.ok(events.includes('resume:1'));
+  flushRafs();
+  assert.equal(stageEl.getAttribute('data-cp-hop'), 'pop-in', 'pop-in transition triggered on reused stage');
+
+  // 2) Transient detach (!target) parks rig & detaches stage without disposing, and blocks play/preview while parked
+  events.length = 0;
+  mascot.apply(null, 'idle', '', false);
+  assert.equal(stageEl.parentElement, null);
+  assert.equal(anchorB.hasAttribute('data-cp-stage-parent'), false);
+  assert.deepEqual(events, ['park:1:true']);
+  assert.equal(mascot.play('wave'), false, 'play returns false while parked');
+  assert.equal(mascot.previewTask('done'), false, 'previewTask returns false while parked');
+
+  // Re-attach within 500ms to anchorC resumes the same rig BEFORE setState and triggers pop-in
+  events.length = 0;
+  mascot.apply(composerC, 'idle', '', false);
+  assert.equal(mountCount, 1, 're-attach within 500ms must reuse parked rig');
+  assert.equal(stageEl.parentElement, anchorC);
+  assert.ok(events.indexOf('resume:1') !== -1 && events.indexOf('resume:1') < events.indexOf('setState:1'), 'resume must run before setState');
+  assert.equal(mascot.play('wave'), true, 'play works again after resume');
+  flushRafs();
+  assert.equal(stageEl.getAttribute('data-cp-hop'), 'pop-in');
+
+  // 3) Sustained detach > 500ms disposes rig and pet world
+  events.length = 0;
+  mascot.apply(null, 'idle', '', false);
+  assert.ok(events.includes('park:1:true'));
+  assert.ok(!events.includes('dispose:1'));
+  flushTimersByMs(500);
+  assert.ok(events.includes('dispose:1'), 'rig disposed after 500ms park timeout');
+  assert.equal(worldDestroys, 1, 'pet world destroyed after 500ms park timeout');
+
+  // 4) Explicit disable while parked disposes immediately without waiting 500ms
+  mascot.apply(composerA, 'idle', '', false);
+  assert.equal(mountCount, 2);
+  events.length = 0;
+  mascot.apply(null, 'idle', '', false);
+  assert.ok(events.includes('park:2:true'));
+  cfg.mascot.enabled = false;
+  mascot.apply(null, 'idle', '', false);
+  assert.ok(events.includes('dispose:2'), 'disabling mascot disposes parked rig immediately');
+});
+
+test('mascot rig park() clears drags/sbYield and reclaims VRAM, while resume() restores canvases even when window is blurred', () => {
+  const winterSrc = fs.readFileSync(new URL('../../src/runtime/optics/winter.js', import.meta.url), 'utf8');
+  const rigSrc = runtimeParts(rigParts);
+  const makeNode = (tag) => {
+    const attrs = new Map(), children = [];
+    const node = {
+      tagName: tag.toUpperCase(), clientWidth: 720, width: 96, height: 84, className: '',
+      dataset: {}, style: {}, children, isConnected: true,
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(c) { c.parentNode = node; children.push(c); return c; },
+      removeChild(c) { const i = children.indexOf(c); if (i >= 0) children.splice(i, 1); c.parentNode = null; return c; },
+      remove() { node.isConnected = false; node.parentNode?.removeChild?.(node); },
+      contains(target) { return target === node || children.some((c) => c.contains?.(target)); },
+      addEventListener() {}, removeEventListener() {},
+      getBoundingClientRect() { return { left: 0, top: 0, width: 720, height: 84, right: 720, bottom: 84 }; },
+      getContext() {
+        return {
+          imageSmoothingEnabled: false, fillStyle: '',
+          setTransform() {}, clearRect() {}, fillRect() {},
+          save() {}, restore() {}, translate() {}, scale() {}, rotate() {},
+          beginPath() {}, rect() {}, clip() {},
+        };
+      },
+      get offsetWidth() { return 96; },
+    };
+    return node;
+  };
+  const doc = {
+    documentElement: makeNode('html'), body: makeNode('body'), head: makeNode('head'),
+    hidden: false, createElement: (t) => makeNode(t), getElementById: () => null,
+    addEventListener() {}, removeEventListener() {},
+  };
+  const host = makeNode('div');
+  host.ownerDocument = doc;
+  doc.body.appendChild(host);
+  const winListeners = new Map();
+  const mockWin = {
+    document: doc, devicePixelRatio: 1,
+    addEventListener(t, fn) { if (!winListeners.has(t)) winListeners.set(t, new Set()); winListeners.get(t).add(fn); },
+    removeEventListener(t, fn) { winListeners.get(t)?.delete(fn); },
+    setTimeout: () => 0, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    performance: { now: () => 1000 },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  };
+  const ctx = vm.createContext({
+    window: mockWin, document: doc, performance: mockWin.performance,
+    setTimeout: () => 0, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    requestAnimationFrame: mockWin.requestAnimationFrame, cancelAnimationFrame: mockWin.cancelAnimationFrame,
+    bondCore: { createStore: () => ({ record() {}, state: () => null, flush: () => false, dispose() {} }) },
+    Map, Set, WeakMap, WeakSet, Array, Object, Math, Number, String, Boolean, Date, RegExp, JSON, encodeURIComponent,
+  });
+  vm.runInContext(winterSrc + '\n' + rigSrc, ctx);
+  const rig = vm.runInContext('mascotRig', ctx);
+  const stage = rig.mountDualMascotStage(host, { mascot: 'dual', camp: 'claude', reducedMotion: false, window: mockWin });
+  try {
+    // Stack cat onto clawd before parking
+    assert.equal(stage.stackOnto('cat', 'clawd'), true);
+    assert.equal(stage.getLayoutSnapshot().actors.find((a) => a.id === 'cat').stackedOn, 'clawd');
+    // Simulate blurred window + park
+    for (const fn of winListeners.get('blur') || []) fn();
+    stage.park(true);
+    const parkedSnap = stage.getLayoutSnapshot();
+    assert.equal(parkedSnap.perf.vramReclaimed, true);
+    assert.equal(parkedSnap.perf.timerPaused, true);
+    // Resume while window is still blurred -> canvases must still redraw and stack must remain intact
+    stage.resume();
+    const resumedSnap = stage.getLayoutSnapshot();
+    assert.equal(resumedSnap.perf.vramReclaimed, false, 'resume must restore reclaimed VRAM canvases even while blurred');
+    assert.equal(resumedSnap.actors.find((a) => a.id === 'cat').stackedOn, 'clawd', 'stack preserved across park/resume');
+  } finally {
+    stage.dispose();
+  }
+});
+
+test('snow-scene trims non-snow canvas height to 134px, supports retarget() and detach(), and mascot companion reuses it across switches', () => {
+  const snowSrc = fs.readFileSync(new URL('../../src/runtime/optics/snow-scene.js', import.meta.url), 'utf8');
+  const fakeCtx = {
+    globalAlpha: 1, lineWidth: 1, fillStyle: '', strokeStyle: '',
+    setTransform() {}, clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+    quadraticCurveTo() {}, bezierCurveTo() {}, closePath() {}, arc() {}, fill() {}, stroke() {}, drawImage() {},
+    save() {}, restore() {}, translate() {}, rotate() {}, scale() {},
+    createLinearGradient() { return { addColorStop() {} }; },
+    createRadialGradient() { return { addColorStop() {} }; },
+  };
+  let canvasCreates = 0;
+  const makeNode = (tag, id = '') => {
+    const node = {
+      tag, id, className: '', attrs: {}, dataset: {}, children: [], isConnected: true, clientWidth: 720,
+      parentElement: null, nextSibling: null,
+      setAttribute(k, v) { this.attrs[k] = String(v); if (k.startsWith('data-')) this.dataset[k.slice(5)] = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      getContext() { return fakeCtx; },
+      getBoundingClientRect() { return { left: 0, top: 0, width: 720, height: this.height || 134 }; },
+      querySelector(sel) { return this.children.find((c) => '#' + c.id === sel) || null; },
+      insertBefore(el, ref) {
+        if (el.parentElement) el.parentElement.children = el.parentElement.children.filter((c) => c !== el);
+        const i = this.children.indexOf(ref);
+        if (i >= 0) this.children.splice(i, 0, el);
+        else this.children.push(el);
+        el.parentElement = this; el.isConnected = this.isConnected;
+      },
+      append(el) {
+        if (el.parentElement) el.parentElement.children = el.parentElement.children.filter((c) => c !== el);
+        this.children.push(el);
+        el.parentElement = this; el.isConnected = this.isConnected;
+      },
+      remove() {
+        if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+        this.parentElement = null; this.isConnected = false;
+      },
+    };
+    return node;
+  };
+  const win = {
+    devicePixelRatio: 1,
+    getComputedStyle: () => ({ borderTopLeftRadius: '18px' }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+  };
+  const doc = {
+    createElement(tag) { if (tag === 'canvas') canvasCreates += 1; return makeNode(tag); },
+  };
+  const core = vm.runInNewContext(snowSrc + '\nsnowSceneCore', { window: win, document: doc, performance });
+  const hostA = makeNode('div', 'hostA');
+  const hostB = makeNode('div', 'hostB');
+  const compA = makeNode('div', 'compA');
+  const compB = makeNode('div', 'compB');
+
+  // Non-snow weather uses 134px (SKY_H + 2), not 224px
+  const scene = core.createSnowScene(hostA, compA, { win, doc, moving: true, dark: true, paused: false, weather: 'rain' });
+  assert.equal(scene.canvas.height, core.SKY_H + 2, 'rain canvas trims height to SKY_H + 2');
+  assert.equal(scene.getStats().height, 134);
+  const createdAfterInit = canvasCreates;
+
+  // Switching to snow grows backing store to full CANVAS_H (224px); switching back to sakura trims to 134px
+  scene.update({ weather: 'snow' });
+  assert.equal(scene.canvas.height, core.CANVAS_H, 'snow expands to full 224px');
+  scene.update({ weather: 'sakura' });
+  assert.equal(scene.canvas.height, core.SKY_H + 2, 'sakura trims back to 134px');
+
+  // retarget() moves the exact same canvas without creating new canvases or rebaking sprites
+  scene.retarget(hostB, compB);
+  assert.equal(scene.canvas.parentElement, hostB);
+  assert.equal(canvasCreates, createdAfterInit, 'retarget must not recreate canvas or sprites');
+
+  // detach() pauses and removes canvas, then retarget() restores it
+  scene.detach();
+  assert.equal(scene.canvas.parentElement, null);
+  assert.equal(scene.getStats().paused, true);
+  scene.retarget(hostA, compA);
+  scene.update({ paused: false });
+  assert.equal(scene.canvas.parentElement, hostA);
+  assert.equal(scene.getStats().paused, false);
+  scene.destroy();
+});

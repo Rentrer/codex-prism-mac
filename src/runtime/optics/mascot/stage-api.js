@@ -25,7 +25,7 @@ function createMascotStageApi({
   clips: { startClip, rstEnt, freezeMotion, triggerPoke },
   duets: { isLateNight, pickDuet, stageBusy, runDuet },
   physics: { detachWithGravitySettle, dismountRidersSideHop, triggerObstacleEncounter, startEntityBallistic },
-  interaction: { schedTypeRender, cAF, feedActor },
+  interaction: { releaseAllDrags, setSbYield, schedTypeRender, cAF, feedActor },
   scheduler: { isQS, syncHeartbeat, markActivity, startDoze, bumpSeq },
   notifications: { runSlashTheater, NOTIFY, syncVis, handleNotify },
   stageState: { effects, timers, behavior, power, prefs, layout, pointerState, rim, perfStats },
@@ -354,8 +354,17 @@ function createMascotStageApi({
         }, max(0, delay));
       }
     },
-    park(on = true) { if (!power.disposed) { power.parked = !!on; syncVis(); } },
-    resume() { if (!power.disposed) { power.parked = false; syncHeartbeat(); if (canDrawNow()) renderAllFrames(); } },
+    park(on = true) {
+      if (power.disposed) return;
+      power.parked = !!on;
+      if (power.parked) { setSbYield(false); releaseAllDrags(); }
+      syncVis();
+    },
+    resume() {
+      if (power.disposed) return;
+      power.parked = false;
+      syncVis();
+    },
     syncPowerState: syncPwr, getHopBridge: getHopApi,
     getBondState() { return gB()?.state() || null; },
     flushBond() { return gB()?.flush() || false; },

@@ -103,16 +103,18 @@ const snowSceneCore = (() => {
   function createSnowScene(host, composer, opts = {}) {
     const w = opts.win || window;
     const d = opts.doc || document;
+    let hostEl = host, composerEl = composer;
     const canvas = d.createElement('canvas');
     canvas.id = 'codex-prism-snow-scene';
     canvas.className = 'cp-snow-scene';
     canvas.setAttribute('aria-hidden', 'true');
-    const stageSibling = host.querySelector?.('#codex-prism-mascot-host');
-    if (stageSibling) host.insertBefore(canvas, stageSibling);
-    else host.append(canvas);
+    const stageSibling = hostEl.querySelector?.('#codex-prism-mascot-host');
+    if (stageSibling) hostEl.insertBefore(canvas, stageSibling);
+    else hostEl.append(canvas);
 
     const ctx = canvas.getContext('2d', { alpha: true });
-    let width = 0, dpr = 1, cols = 0, radius = 18;
+    let width = 0, height = 0, dpr = 1, cols = 0, radius = 18;
+    const targetHeight = () => weather === 'snow' ? CANVAS_H : SKY_H + 2;
     let base = new Float32Array(0);
     let back = new Float32Array(0);
     let heights = new Float32Array(0);
@@ -173,9 +175,9 @@ const snowSceneCore = (() => {
       };
     }
 
-    function readCornerRadius() {
+    function readCornerRadius(el = composerEl) {
       try {
-        const raw = composer ? w.getComputedStyle?.(composer)?.borderTopLeftRadius : '';
+        const raw = el ? w.getComputedStyle?.(el)?.borderTopLeftRadius : '';
         const parsed = parseFloat(raw);
         return Number.isFinite(parsed) && parsed > 0 ? Math.min(28, parsed) : 18;
       } catch {
@@ -197,37 +199,42 @@ const snowSceneCore = (() => {
       return 0;
     }
 
-    function resize(force = false) {
+    function resize(force = false, preWidth = 0, preRadius = 0) {
       if (destroyed || !ctx) return false;
       // The upper project rail can resize independently of the editor.
-      const nextW = canvas.clientWidth;
+      const nextW = preWidth >= 40 ? Math.round(preWidth) : canvas.clientWidth;
       if (nextW < 40) return false;
+      const nextH = targetHeight();
       const nextDpr = 1;
-      const nextRadius = readCornerRadius();
-      if (!force && nextW === width && nextDpr === dpr && Math.abs(nextRadius - radius) < 0.5) return false;
+      const nextRadius = preRadius > 0 ? preRadius : readCornerRadius();
+      const widthChanged = nextW !== width || nextDpr !== dpr || Math.abs(nextRadius - radius) >= 0.5;
+      if (!force && !widthChanged && nextH === height) return false;
       width = nextW;
+      height = nextH;
       dpr = nextDpr;
       radius = nextRadius;
       cachedRect = null;
       cachedRectAt = 0;
       canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(CANVAS_H * dpr);
+      canvas.height = Math.round(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      cols = Math.max(2, Math.floor(width / STEP) + 1);
-      base = buildSnowProfile(cols, radius, STEP, 2.3);
-      back = buildSnowProfile(cols, radius, STEP, 5.1);
-      heights = new Float32Array(base);
-      layoutFoliage();
-      const target = flakeCount(width);
-      flakes = Array.from({ length: target }, () => makeFlake(true));
-      rainDrops = RAIN_TABLE.map(([xPct, period, phase, size, intensity], i) => {
-        const x = (xPct / 100) * width;
-        const inset = i === 0 || i === RAIN_TABLE.length - 1 ? 4 : 0;
-        return [x, period, phase, size, intensity, inset];
-      });
-      fireflies = FIREFLY_TABLE.map(([xPct, yPct, period, phase, dist, intensity]) => [
-        (xPct / 100) * width, (yPct / 100) * SKY_H, period, phase, dist, intensity,
-      ]);
+      if (force || widthChanged) {
+        cols = Math.max(2, Math.floor(width / STEP) + 1);
+        base = buildSnowProfile(cols, radius, STEP, 2.3);
+        back = buildSnowProfile(cols, radius, STEP, 5.1);
+        heights = new Float32Array(base);
+        layoutFoliage();
+        const target = flakeCount(width);
+        flakes = Array.from({ length: target }, () => makeFlake(true));
+        rainDrops = RAIN_TABLE.map(([xPct, period, phase, size, intensity], i) => {
+          const x = (xPct / 100) * width;
+          const inset = i === 0 || i === RAIN_TABLE.length - 1 ? 4 : 0;
+          return [x, period, phase, size, intensity, inset];
+        });
+        fireflies = FIREFLY_TABLE.map(([xPct, yPct, period, phase, dist, intensity]) => [
+          (xPct / 100) * width, (yPct / 100) * SKY_H, period, phase, dist, intensity,
+        ]);
+      }
       return true;
     }
 
@@ -549,7 +556,7 @@ const snowSceneCore = (() => {
         const swayVx = p.sway ? Math.sin(p.age * p.freq + p.phase) * p.sway : 0;
         p.x += (p.vx + swayVx) * dt;
         p.y += p.vy * dt;
-        if (p.y > CANVAS_H + 24 || p.x < -32 || p.x > width + 32) continue;
+        if (p.y > (height || CANVAS_H) + 24 || p.x < -32 || p.x > width + 32) continue;
         pool[writeIdx++] = p;
       }
       pool.length = writeIdx;
@@ -688,7 +695,7 @@ const snowSceneCore = (() => {
     function paint() {
       if (destroyed || !ctx || !width) return;
       ensureSprites();
-      ctx.clearRect(0, 0, width, CANVAS_H);
+      ctx.clearRect(0, 0, width, height || CANVAS_H);
       const canDrawImg = typeof ctx.drawImage === 'function' && mistSprite && dustSprite && rainSprite && fireflySprite;
 
       if (falling()) {
@@ -782,7 +789,7 @@ const snowSceneCore = (() => {
         const progress = p.age / p.life;
         const rem = 1 - progress;
         const fadeIn = p.age < 0.06 ? p.age / 0.06 : 1;
-        const bottomFade = p.y > CANVAS_H - 22 ? Math.max(0, (CANVAS_H - p.y) / 22) : 1;
+        const bottomFade = weather === 'snow' && p.y > (height || CANVAS_H) - 22 ? Math.max(0, ((height || CANVAS_H) - p.y) / 22) : 1;
         const a = p.alpha * fadeIn * rem * rem * bottomFade;
         if (a <= 0.005) continue;
         ctx.globalAlpha = a;
@@ -831,7 +838,7 @@ const snowSceneCore = (() => {
       ensureLoop();
     }
 
-    function update(next = {}) {
+    function update(next = {}, preWidth = 0, preRadius = 0) {
       if (destroyed) return;
       const nextMoving = next.moving !== undefined ? !!next.moving : moving;
       const nextDark = next.dark !== undefined ? !!next.dark : dark;
@@ -849,7 +856,7 @@ const snowSceneCore = (() => {
         pool.length = 0;
         writeCursor = 0;
       }
-      const resized = resize();
+      const resized = resize(false, preWidth, preRadius);
       cachedRect = null;
       cachedRectAt = 0;
       if (!moving || paused) {
@@ -865,8 +872,40 @@ const snowSceneCore = (() => {
       ensureLoop();
     }
 
-    const observer = typeof w.ResizeObserver === 'function' ? new w.ResizeObserver(() => {
-      if (resize()) paint();
+    function retarget(nextHost, nextComposer, nextOpts) {
+      if (destroyed || !nextHost) return;
+      // Measure clean geometry BEFORE moving the canvas to avoid a forced sync reflow.
+      const preW = (nextComposer?.clientWidth >= 40 ? nextComposer.clientWidth : nextHost.clientWidth) || 0;
+      const preR = readCornerRadius(nextComposer || null);
+      hostEl = nextHost;
+      composerEl = nextComposer || null;
+      const stageSibling = hostEl.querySelector?.('#codex-prism-mascot-host');
+      if (canvas.parentElement !== hostEl || (stageSibling && canvas.nextSibling !== stageSibling)) {
+        if (stageSibling) hostEl.insertBefore(canvas, stageSibling);
+        else hostEl.append(canvas);
+      }
+      cachedRect = null;
+      cachedRectAt = 0;
+      lastPointerX = null;
+      if (nextOpts) update(nextOpts, preW, preR);
+      else if (resize(false, preW, preR)) paint();
+    }
+
+    function detach() {
+      if (destroyed) return;
+      paused = true;
+      stopLoop();
+      cachedRect = null;
+      cachedRectAt = 0;
+      lastPointerX = null;
+      composerEl = null;
+      hostEl = null;
+      canvas.remove();
+    }
+
+    const observer = typeof w.ResizeObserver === 'function' ? new w.ResizeObserver((entries) => {
+      const rw = entries?.[entries.length - 1]?.contentRect?.width || 0;
+      if (resize(false, rw)) paint();
     }) : null;
     observer?.observe(canvas);
 
@@ -877,6 +916,8 @@ const snowSceneCore = (() => {
     return {
       canvas,
       update,
+      retarget,
+      detach,
       onType,
       onBurst,
       onPointer,
@@ -892,7 +933,7 @@ const snowSceneCore = (() => {
       getStats: () => {
         let mist = 0, dust = 0;
         for (const p of pool) { if (p.kind === 0) mist++; else dust++; }
-        return { weather, width, cols, flakes: flakes.length, drops: rainDrops.length, fireflies: fireflies.length, shed: dust, puffs: mist, particles: pool.length, moving, paused, active: !!frameId };
+        return { weather, width, height, cols, flakes: flakes.length, drops: rainDrops.length, fireflies: fireflies.length, shed: dust, puffs: mist, particles: pool.length, moving, paused, active: !!frameId };
       },
       destroy() {
         if (destroyed) return;

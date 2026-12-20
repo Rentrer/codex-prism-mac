@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { createDefaultConfig, normalizeConfig, SCENES } from '../../src/config/schema.mjs';
-import { compileRuntimeBundle, rigParts, conversationParts } from '../../src/runtime/bundle-compiler.mjs';
+import { compileRuntimeBundle, rigParts, conversationParts, rippleParts } from '../../src/runtime/bundle-compiler.mjs';
 import { runtimeParts } from './fixture.mjs';
 
 test('smooth caret prioritizes the measured height on first paint and font changes',()=>{
@@ -405,7 +405,11 @@ test('cross-polarity diffs-container and search-panel lock color-scheme, tokens,
   assert.equal(diffEl.shadowRoot.adoptedStyleSheets.length, 1);
   assert.equal(searchEl.shadowRoot.adoptedStyleSheets.length, 1);
   assert.match(diffEl.shadowRoot.adoptedStyleSheets[0].css, /color-scheme:dark!important/);
+  assert.match(diffEl.shadowRoot.adoptedStyleSheets[0].css, /--diffs-bg:var\(--codex-diffs-surface,var\(--cp-bg\)\)!important/);
+  assert.match(diffEl.shadowRoot.adoptedStyleSheets[0].css, /--diffs-bg-addition-override:color-mix\(in lab,var\(--cp-bg\) 80%/);
   assert.match(diffEl.shadowRoot.adoptedStyleSheets[0].css, /--diffs-fg:var\(--cp-ink\)!important/);
+  assert.match(diffEl.shadowRoot.adoptedStyleSheets[0].css, /color:#008809" i\].*?color:#85df7b!important/);
+  assert.match(diffEl.shadowRoot.adoptedStyleSheets[0].css, /color:#85df7b" i\].*?color:#008809!important/);
   assert.match(diffEl.shadowRoot.adoptedStyleSheets[0].css, /--diffs-search-panel-fg:var\(--cp-ink\)!important/);
 
   // Same polarity (light host + light Prism) keeps native syntax tokens untouched.
@@ -441,4 +445,196 @@ test('cross-polarity diffs-container and search-panel lock color-scheme, tokens,
   assert.equal(diffEl.getAttribute('data-cp-diff-cross'), null);
   assert.equal(diffEl.shadowRoot.adoptedStyleSheets.length, 0, 'dispose must clean up shadow sheets');
   assert.equal(searchEl.shadowRoot.adoptedStyleSheets.length, 0, 'dispose must clean up search-panel sheets');
+});
+
+test('idle wave-field skips array fills, throttled sky budget preserves 120Hz pacer, and glass settles tail frame', () => {
+  // 1. Wave-field zero-write idle early exit
+  const waveSrc = runtimeParts(rippleParts);
+  let fills = 0;
+  class TrackedFloat32Array extends Float32Array {
+    fill(...args) { fills++; return super.fill(...args); }
+  }
+  const waveCtx = vm.createContext({
+    window: {}, Math, Number, Float32Array: TrackedFloat32Array, Uint8Array, Int32Array, Object, Map, Set, Array,
+  });
+  const field = vm.runInContext(waveSrc + '\nrippleCore.createWaveField(64, 32)', waveCtx);
+  fills = 0;
+  for (let i = 0; i < 10; i++) field.advance(0.05, 12);
+  assert.equal(fills, 0, 'settled wave field must not clear buffers repeatedly');
+  field.disturb(10, 10, { delay: 0.03 });
+  assert.equal(field.active(), true);
+  field.advance(0.05, 12);
+  assert.equal(field.active(), true, 'delayed wave source must remain active');
+
+  // 2. Pacer budget() isolation from 30Hz sky cadence
+  const schedSrc = fs.readFileSync(new URL('../../src/runtime/scheduling.js', import.meta.url), 'utf8');
+  const pace = vm.runInNewContext(schedSrc + '\ncreateFramePacer()', {
+    config: { highRefresh: true, adaptiveFps: true },
+    motion: () => 'ultra',
+  });
+  let now = 0;
+  for (let i = 0; i < 60; i++) { now += 1000 / 120; pace.gap(now); }
+  assert.deepEqual({ ...pace.stats() }, { hz: 120, tier: 0 });
+  for (let i = 0; i < 60; i++) {
+    now += 33.3;
+    assert.ok(pace.budget('sky') > 10);
+  }
+  assert.deepEqual({ ...pace.stats() }, { hz: 120, tier: 0 }, 'budget() queries must not demote 120Hz pacer tier');
+
+  // 3. Liquid Glass trailing frame settles after pointer leaves inside gapMs
+  const glassSrc = fs.readFileSync(new URL('../../src/runtime/optics/glass.js', import.meta.url), 'utf8');
+  let rafQueue = [], timers = [];
+  const styleProps = new Map();
+  const specular = {
+    className: '', isConnected: true, setAttribute() {}, remove() { this.isConnected = false; },
+    style: {
+      setProperty(k, v) { styleProps.set(k, v); },
+      removeProperty(k) { styleProps.delete(k); },
+    },
+  };
+  const box = {
+    isConnected: true, offsetWidth: 400, offsetHeight: 80,
+    querySelectorAll: () => [],
+    append() {},
+    removeAttribute() {},
+    setAttribute() {},
+    getBoundingClientRect: () => ({ x: 100, y: 100, width: 400, height: 80 }),
+  };
+  const gCtx = vm.createContext({
+    Math, Number, String, Object, Map,
+    CSS: { supports: () => false },
+    doc: {
+      body: { append() {} },
+      querySelectorAll: () => [],
+      createElement: () => specular,
+    },
+    de: {},
+    win: { matchMedia: () => ({ matches: false }) },
+    config: { enabled: true, liquidGlass: true, glassStrength: 50 },
+    disposed: false,
+    perfActive: () => false,
+    moving: () => true,
+    setAttr() {},
+    styleVar() {},
+    listen() {},
+    getComputedStyle: () => ({ borderTopLeftRadius: '18px' }),
+    requestAnimationFrame: fn => { rafQueue.push(fn); return rafQueue.length; },
+    cancelAnimationFrame() {},
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout() {},
+  });
+  const glass = vm.runInContext(glassSrc + '\nmountLiquidGlass({ gap: () => 20 }, () => false)', gCtx);
+  glass.apply(box);
+  glass.move({ pointerType: 'mouse', clientX: 200, clientY: 120 });
+  rafQueue.shift()(100);
+  assert.ok(styleProps.has('--cp-hot'));
+  // Pointer jumps away 5ms later (inside 20ms gapMs)
+  glass.move({ pointerType: 'mouse', clientX: 900, clientY: 900 });
+  rafQueue.shift()(105);
+  assert.ok(styleProps.has('--cp-hot'), 'throttled before gap elapsed');
+  assert.equal(timers.length, 1, 'trailing timer must be scheduled');
+  timers.shift().fn();
+  rafQueue.shift()(125);
+  assert.equal(styleProps.has('--cp-hot'), false, 'trailing frame must clear highlight after pointer leaves');
+
+  // 4. Liquid Glass reuses SVG + specular across composer switches, caches >4 sizes, and skips far pointermove rAF
+  const farMovesBefore = rafQueue.length;
+  glass.move({ pointerType: 'mouse', clientX: 950, clientY: 950 });
+  assert.equal(rafQueue.length, farMovesBefore, 'far pointer move (>150px) with unlit highlight must not schedule rAF');
+  glass.move({ pointerType: 'mouse', clientX: 220, clientY: 120 });
+  assert.equal(rafQueue.length, farMovesBefore + 1, 'near pointer move must schedule rAF');
+  rafQueue.length = 0;
+
+  let svgBuilds = 0, specularBuilds = 0, pngEncodes = 0;
+  const makeBox = (w, h) => {
+    const attrs = new Map();
+    const children = [];
+    return {
+      isConnected: true, offsetWidth: w, offsetHeight: h, attrs, children,
+      querySelectorAll: () => children.filter((c) => c.className === 'cp-glass-light'),
+      append(n) { n.parentElement = this; n.isConnected = true; if (!children.includes(n)) children.push(n); },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      getBoundingClientRect: () => ({ x: 100, y: 100, width: w, height: h }),
+    };
+  };
+  const bodyChildren = [];
+  const reuseTimers = [];
+  const reuseCtx = vm.createContext({
+    Math, Number, String, Object, Map,
+    CSS: { supports: () => true },
+    doc: {
+      body: {
+        append(n) { n.isConnected = true; bodyChildren.push(n); },
+      },
+      querySelectorAll: () => [],
+      createElement(tag) {
+        if (tag === 'canvas') {
+          return {
+            width: 0, height: 0,
+            getContext: () => ({ createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData() {} }),
+            toDataURL: () => { pngEncodes += 1; return `data:image/png;base64,enc${pngEncodes}`; },
+          };
+        }
+        specularBuilds += 1;
+        return {
+          className: '', isConnected: false, parentElement: null,
+          style: { setProperty() {}, removeProperty() {} },
+          setAttribute() {},
+          remove() { this.isConnected = false; this.parentElement = null; },
+        };
+      },
+      createElementNS(_ns, tag) {
+        if (tag === 'svg') svgBuilds += 1;
+        const attrs = new Map();
+        return {
+          tag, isConnected: false, style: {},
+          setAttribute(k, v) { attrs.set(k, String(v)); },
+          getAttribute(k) { return attrs.get(k) ?? null; },
+          append() {},
+          remove() { this.isConnected = false; },
+        };
+      },
+    },
+    de: {},
+    win: { matchMedia: () => ({ matches: false }) },
+    config: { enabled: true, liquidGlass: true, glassStrength: 60 },
+    disposed: false,
+    perfActive: () => false,
+    moving: () => true,
+    setAttr: (el, k, v) => (v == null ? el.removeAttribute?.(k) : el.setAttribute?.(k, v)),
+    styleVar() {},
+    listen() {},
+    getComputedStyle: () => ({ borderTopLeftRadius: '18px' }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    setTimeout: (fn, ms) => { reuseTimers.push({ fn, ms }); return reuseTimers.length; },
+    clearTimeout() {},
+  });
+  const glass2 = vm.runInContext(glassSrc + '\nmountLiquidGlass({ gap: () => 16 }, () => false)', reuseCtx);
+  const box1 = makeBox(680, 96);
+  const box2 = makeBox(680, 96);
+  glass2.apply(box1);
+  assert.equal(svgBuilds, 1);
+  assert.equal(specularBuilds, 1);
+  assert.equal(pngEncodes, 1);
+  assert.equal(box1.getAttribute('data-cp-glass'), 'lens');
+  // Switching to same-size composer reuses SVG + specular + cached lens with 0 rebuilds and 0 re-encodes
+  glass2.apply(box2);
+  assert.equal(svgBuilds, 1, 'SVG filter must be reused across composer switches');
+  assert.equal(specularBuilds, 1, 'specular node must be reused across composer switches');
+  assert.equal(pngEncodes, 1, 'identical geometry switch must not re-encode PNG');
+  assert.equal(box1.getAttribute('data-cp-glass'), null);
+  assert.equal(box2.getAttribute('data-cp-glass'), 'lens');
+  // Cache holds >4 sizes (up to 16) without evicting earlier entries
+  for (const h of [120, 144, 168, 192, 216]) {
+    box2.offsetHeight = h;
+    glass2.apply(box2);
+    reuseTimers.pop().fn();
+  }
+  assert.equal(pngEncodes, 6);
+  box2.offsetHeight = 96;
+  glass2.apply(box2);
+  assert.equal(pngEncodes, 6, 'original 680x96 lens must remain cached beyond 4 entries');
 });

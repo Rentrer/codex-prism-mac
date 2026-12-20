@@ -32,8 +32,10 @@ function lensMap(w,h,radius) {
 }
 
 function mountLiquidGlass(pacer, deferring) {
-  const ns='http://www.w3.org/2000/svg', id='codex-prism-lens';
-  let box, specular, svg, image, displacement, geometry='', frame=0, pointer=null, boxRect=null, boxRectAt=0;
+  const ns='http://www.w3.org/2000/svg', id='codex-prism-lens', MAX_MAPS=16;
+  const wallNow=()=>typeof performance!=='undefined' ? performance.now() : Date.now();
+  let box, specular, svg, image, displacement, geometry='', frame=0, pointer=null;
+  let boxRect=null, boxRectAt=0, boundsAt=-Infinity, lit=false;
   const maps=new Map();
   let pending=0, deferred;
   const reduced=win.matchMedia('(prefers-reduced-transparency: reduce)');
@@ -52,30 +54,36 @@ function mountLiquidGlass(pacer, deferring) {
     filter.append(image,displacement); defs.append(filter); svg.append(defs);
     doc.body.append(svg);
   }
+  function invalidateBounds() {
+    boxRect=null; boxRectAt=0; boundsAt=-Infinity;
+  }
   function suspend() {
     pointer=null;
+    cancelTail();
     cancelAnimationFrame(frame); frame=0;
   }
   function resetLight() {
     suspend();
+    lit=false;
     if (!specular) return;
     specular.style.removeProperty('--cp-hot');
+  }
+  function clearStaleHosts(keep) {
+    for (const clone of doc.querySelectorAll('#root [data-cp-glass]')) {
+      if (clone===keep) continue;
+      clone.querySelectorAll(':scope > .cp-glass-light').forEach(node=>node.remove());
+      clone.removeAttribute('data-cp-glass');
+    }
   }
   function release(){
     clearTimeout(pending); pending=0;
     deferred=null;
     resetLight();
     // History navigation may clone the decorated editor before hiding it.
-    if (box || svg) {
-      for (const clone of doc.querySelectorAll('#root [data-cp-glass]')) {
-        if (clone===box) continue;
-        clone.querySelectorAll(':scope > .cp-glass-light').forEach(node=>node.remove());
-        clone.removeAttribute('data-cp-glass');
-      }
-    }
+    if (box || svg) clearStaleHosts(box);
     box?.removeAttribute('data-cp-glass');
     specular?.remove(); svg?.remove();
-    box=specular=svg=image=displacement=null; geometry=''; boxRect=null; boxRectAt=0;
+    box=specular=svg=image=displacement=null; geometry=''; invalidateBounds();
   }
   function refreshMap(w,h,radius,key){
     pending=0;
@@ -83,10 +91,16 @@ function mountLiquidGlass(pacer, deferring) {
     if (deferring() && !maps.has(key)) { deferred=[w,h,radius,key]; return; }
     try {
       if(!svg?.isConnected) build();
-      const src=maps.get(key) || lensMap(w,h,radius);
-      if(!src) return;
-      if(!maps.has(key) && maps.size>=4) maps.delete(maps.keys().next().value);
-      maps.set(key,src);
+      let src=maps.get(key);
+      if (src) {
+        maps.delete(key);
+        maps.set(key,src);
+      } else {
+        src=lensMap(w,h,radius);
+        if(!src) return;
+        if(maps.size>=MAX_MAPS) maps.delete(maps.keys().next().value);
+        maps.set(key,src);
+      }
       if(image.getAttribute('href')!==src) image.setAttribute('href',src);
       setAttr(displacement,'scale',(config.glassStrength/100*22).toFixed(2));
       setAttr(box,'data-cp-glass','lens');
@@ -94,66 +108,109 @@ function mountLiquidGlass(pacer, deferring) {
   }
   function apply(next) {
     const on=config.enabled && !perfActive() && config.liquidGlass && config.glassStrength>0 && !reduced.matches;
-    setAttr(de,'data-codex-prism-glass',on?'1':null);
-    if (!on || !next) return release();
+    if (!on || !next) {
+      setAttr(de,'data-codex-prism-glass',on?'1':null);
+      return release();
+    }
+    // Read layout geometry BEFORE mutating DOM/attributes to avoid a forced
+    // synchronous reflow on large conversation trees.
+    const radius=parseFloat(getComputedStyle(next).borderTopLeftRadius)||18;
+    const w=next.offsetWidth, h=next.offsetHeight;
+    setAttr(de,'data-codex-prism-glass','1');
     const power=config.glassStrength/100;
     styleVar('glass',String(power));
-    if (next!==box || !specular?.isConnected) {
-      release();
+    const switched = next !== box;
+    if (switched || !specular?.isConnected) {
+      clearTimeout(pending); pending=0;
+      deferred=null;
+      resetLight();
+      if (box && switched) {
+        clearStaleHosts(next);
+        box.removeAttribute('data-cp-glass');
+      }
       box=next;
-      box.querySelectorAll(':scope > .cp-glass-light').forEach(node=>node.remove());
-      specular=doc.createElement('i');
-      specular.className='cp-glass-light';
-      specular.setAttribute('aria-hidden','true');
+      if (!specular) {
+        specular=doc.createElement('i');
+        specular.className='cp-glass-light';
+        specular.setAttribute('aria-hidden','true');
+      }
+      box.querySelectorAll(':scope > .cp-glass-light').forEach(node=>{ if (node!==specular) node.remove(); });
       box.append(specular);
     }
     if (!moving()) resetLight();
-    const radius=parseFloat(getComputedStyle(box).borderTopLeftRadius)||18;
-    const w=box.offsetWidth, h=box.offsetHeight;
     if (w<4 || h<4) return;
     const key=[w,h,radius].join('/');
-    boxRect=null;
+    invalidateBounds();
+    const supportsLens=CSS.supports('backdrop-filter','url("#'+id+'")');
     if (geometry!==key) {
       const initial=!geometry;
+      const hadLens=Boolean(svg?.isConnected && maps.size);
       geometry=key;
       clearTimeout(pending); pending=0;
-      if (initial) setAttr(box,'data-cp-glass','frost');
-      if (CSS.supports('backdrop-filter','url("#'+id+'")')) {
+      if (initial || switched) setAttr(box,'data-cp-glass','frost');
+      if (supportsLens) {
         // Reuse the prior lens while the editor is animating to its new size.
         // Encode only the final rectangle after a burst of resize notifications.
-        if(initial || maps.has(key)) refreshMap(w,h,radius,key);
-        else pending=setTimeout(()=>refreshMap(w,h,radius,key),180);
+        if ((initial && !maps.size) || maps.has(key)) refreshMap(w,h,radius,key);
+        else pending=setTimeout(()=>refreshMap(w,h,radius,key), switched && hadLens ? 80 : 180);
+      }
+    } else if (switched) {
+      if (supportsLens && svg?.isConnected && maps.has(key)) setAttr(box,'data-cp-glass','lens');
+      else {
+        setAttr(box,'data-cp-glass','frost');
+        if (supportsLens) refreshMap(w,h,radius,key);
       }
     }
     if (displacement) setAttr(displacement,'scale',(power*22).toFixed(2));
   }
-  let paintedAt=0;
+  let paintedAt=0, tailTimer=0;
+  function cancelTail() {
+    if (tailTimer) { clearTimeout(tailTimer); tailTimer=0; }
+  }
   function paint(now) {
     frame=0;
     if (!pointer || !specular || !box?.isConnected) return;
     const gapMs=pacer.gap(now);
-    if (now-paintedAt<gapMs) return;
+    const wait=gapMs-(now-paintedAt);
+    if (wait>0) {
+      if (!tailTimer) {
+        tailTimer=setTimeout(()=>{
+          tailTimer=0;
+          if (!disposed && pointer && specular && box?.isConnected && !frame) frame=requestAnimationFrame(paint);
+        }, Math.ceil(wait));
+      }
+      return;
+    }
+    cancelTail();
     paintedAt=now;
-    if (!boxRect || now-boxRectAt>350) { boxRect=box.getBoundingClientRect(); boxRectAt=now; }
+    if (!boxRect || now-boxRectAt>350) { boxRect=box.getBoundingClientRect(); boxRectAt=now; boundsAt=wallNow(); }
     const r=boxRect;
-    const x=pointer.x-r.x, y=pointer.y-r.y;
+    const x=pointer.x-(r.left??r.x), y=pointer.y-(r.top??r.y);
     const gap=Math.hypot(Math.max(-x,0,x-r.width),Math.max(-y,0,y-r.height));
     const s=specular.style;
-    if (gap>=125) { s.removeProperty('--cp-hot'); return; }
+    if (gap>=125) { lit=false; s.removeProperty('--cp-hot'); return; }
+    lit=true;
     s.setProperty('--cp-hot',(1-gap/125).toFixed(2));
     s.setProperty('--cp-x',Math.round(x)+'px');
     s.setProperty('--cp-y',Math.round(y)+'px');
   }
   function move(e) {
     if (!box || !moving() || e.pointerType==='touch') return;
-    pointer={x:e.clientX,y:e.clientY};
+    const x=e.clientX, y=e.clientY;
+    if (!frame && !tailTimer && !lit && boxRect && wallNow()-boundsAt<350) {
+      const left=boxRect.left??boxRect.x, top=boxRect.top??boxRect.y;
+      if (x<left-150 || x>left+boxRect.width+150 || y<top-150 || y>top+boxRect.height+150) return;
+    }
+    pointer={x,y};
     if (!frame) frame=requestAnimationFrame(paint);
   }
   listen(win,'blur',resetLight);
+  listen(win,'resize',invalidateBounds);
+  listen(win,'scroll',invalidateBounds,{capture:true,passive:true});
   listen(doc,'pointerleave',resetLight);
   listen(reduced,'change',()=>effects?.apply());
   function flush() {
-    boxRect=null;
+    invalidateBounds();
     const draft=deferred; deferred=null;
     if (draft) refreshMap(...draft);
   }

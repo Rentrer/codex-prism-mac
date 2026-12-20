@@ -9,12 +9,13 @@ function petLineup(pet) {
 }
 function mountMascotCompanion() {
   const weatherPacer = createFramePacer();
-  let stage, anchor, rig, world, sleepOnIdle, habitat, lastType = 0;
+  let stage, anchor, parkedAnchor, rig, world, sleepOnIdle, habitat, lastType = 0;
   let placementFrame, hopTimer, ghostTimer, ghostStage = null;
   let lastAnchorRect = null, lastRoofTop = null;
-  let snowScene, snowAnchor, snowBox, weatherTimer = 0, brushTimer = 0;
+  let snowScene, snowAnchor, snowBox, weatherTimer = 0, brushTimer = 0, snowReleaseTimer = 0;
   let weatherFrame = 0, typingEditor = null, strongType = false, pointer = null;
-  let previewTimer, preview, live='idle', station='';
+  let previewTimer, releaseTimer = 0, preview, live='idle', station='';
+  let firstStage = true, stageFrame = 0, pendingStage;
   const species = { cat: 'k', clawd: 'c', whale: 'w', dragon: 'd' };
   const camps = { cat: 'gemini', clawd: 'claude', whale: 'deepseek', dragon: 'gpt' };
   function clearGhost() {
@@ -79,8 +80,12 @@ function mountMascotCompanion() {
     if (node && node !== anchor && node !== snowAnchor) node.removeAttribute('data-cp-stage-parent');
   }
   function releasePet(keepLastRect = false) {
+    clearTimeout(releaseTimer);
+    releaseTimer = 0;
     cancelAnimationFrame(placementFrame);
+    placementFrame = 0;
     clearTimeout(previewTimer);
+    previewTimer = 0;
     clearHop();
     clearGhost();
     preview=null; live='idle';station='';
@@ -88,9 +93,26 @@ function mountMascotCompanion() {
     rig?.dispose();
     stage?.remove();
     const prev = anchor;
-    stage = anchor = rig = habitat = null;
+    stage = anchor = parkedAnchor = rig = habitat = null;
     if (!keepLastRect) { lastAnchorRect = null; lastRoofTop = null; }
     clearStageParent(prev);
+  }
+  function parkPet() {
+    if (!stage) return;
+    cancelAnimationFrame(placementFrame);
+    placementFrame = 0;
+    clearTimeout(previewTimer);
+    previewTimer = 0;
+    clearHop();
+    clearGhost();
+    preview = null; live = 'idle'; station = '';
+    const prev = anchor;
+    if (prev) parkedAnchor = prev;
+    stage.remove();
+    anchor = null;
+    clearStageParent(prev);
+    rig?.park(true);
+    if (!releaseTimer) releaseTimer = setTimeout(() => releasePet(), 500);
   }
   function resolveWeather(pet) {
     const pref = pet.weather || (pet.snow ? 'snow' : 'off');
@@ -102,6 +124,8 @@ function mountMascotCompanion() {
     return snowSceneCore.supports(pref) ? pref : 'off';
   }
   function releaseSnow() {
+    clearTimeout(snowReleaseTimer);
+    snowReleaseTimer = 0;
     cancelWeatherInput();
     clearTimeout(brushTimer);
     brushTimer = 0;
@@ -112,7 +136,23 @@ function mountMascotCompanion() {
     snowScene = snowAnchor = snowBox = null;
     clearStageParent(prev);
   }
+  function parkSnow() {
+    cancelWeatherInput();
+    clearTimeout(brushTimer);
+    brushTimer = 0;
+    clearTimeout(weatherTimer);
+    weatherTimer = 0;
+    if (!snowScene) return;
+    const prev = snowAnchor;
+    snowScene.detach?.();
+    snowAnchor = snowBox = null;
+    clearStageParent(prev);
+    if (!snowReleaseTimer) snowReleaseTimer = setTimeout(releaseSnow, 500);
+  }
   function release() {
+    cancelAnimationFrame(stageFrame);
+    stageFrame = 0;
+    pendingStage = null;
     releasePet();
     releaseSnow();
   }
@@ -135,13 +175,16 @@ function mountMascotCompanion() {
     clearTimeout(weatherTimer);
     weatherTimer = 0;
     const target = composer?.parentElement;
-    const active = config.enabled && target ? resolveWeather(config.mascot) : 'off';
+    const configured = config.enabled ? resolveWeather(config.mascot) : 'off';
+    const active = target ? configured : 'off';
     if (active !== 'off' && config.mascot.weather === 'auto' && active !== snowScene?.canvas.dataset.weather) {
       dock?.syncWeather(active);
     }
-    if (active === 'off' || !target) return releaseSnow();
-    if (snowAnchor !== target || snowBox !== composer || !snowScene?.canvas?.isConnected) {
-      releaseSnow();
+    if (configured === 'off') return releaseSnow();
+    if (!target) return parkSnow();
+    clearTimeout(snowReleaseTimer);
+    snowReleaseTimer = 0;
+    if (!snowScene) {
       snowAnchor = target;
       snowBox = composer;
       if (getComputedStyle(snowAnchor).position === 'static') snowAnchor.setAttribute('data-cp-stage-parent', '');
@@ -149,6 +192,14 @@ function mountMascotCompanion() {
         win, doc, moving: moving(), dark: mode() === 'dark', paused: snowPaused(), weather: active, onBrush: wakeWeather,
         frameGap: now => perfActive() ? 32 : weatherPacer.gap(now, 'sky'),
       });
+    } else if (snowAnchor !== target || snowBox !== composer || snowScene.canvas.parentElement !== target) {
+      const prev = snowAnchor;
+      const needStageParent = getComputedStyle(target).position === 'static';
+      snowAnchor = target;
+      snowBox = composer;
+      snowScene.retarget(snowAnchor, composer, { moving: moving(), dark: mode() === 'dark', paused: snowPaused(), weather: active });
+      clearStageParent(prev);
+      if (needStageParent) snowAnchor.setAttribute('data-cp-stage-parent', '');
     } else {
       snowScene.update({ moving: moving(), dark: mode() === 'dark', paused: snowPaused(), weather: active });
     }
@@ -194,7 +245,7 @@ function mountMascotCompanion() {
     return rise > 0;
   }
   function avoidDock() {
-    if (!stage) return 0;
+    if (!stage || !stage.isConnected) return 0;
     let offset = 0;
     if (de.dataset.codexPrismOpen && !de.dataset.codexPrismDocked) {
       const rect = stage.getBoundingClientRect();
@@ -216,7 +267,7 @@ function mountMascotCompanion() {
     if (phase==='stopped') notify('task-stop');
   }
   function previewTask(phase) {
-    if (!rig || !moving() || !config.mascot.taskReactions) return false;
+    if (!rig || !anchor || !stage?.isConnected || !moving() || !config.mascot.taskReactions) return false;
     clearTimeout(previewTimer);
     preview=phase;
     rest(idle);
@@ -240,7 +291,7 @@ function mountMascotCompanion() {
     scrolling=value;
     syncStrolling();
     value=value && config.adaptiveFps;
-    if(!rig || !stage || stage.hasAttribute('data-cp-scroll-hold')===value)return;
+    if(!rig || !stage || !anchor || stage.hasAttribute('data-cp-scroll-hold')===value)return;
     setAttr(stage,'data-cp-scroll-hold',value?'':null);
     rig.scrollHold(value);
   }
@@ -249,7 +300,7 @@ function mountMascotCompanion() {
     quiet=reading;
     syncStrolling();
     snowScene?.setPaused(snowPaused());
-    if (!stage || !rig) return;
+    if (!stage || !rig || !anchor) return;
     const hold=idle && !preview && live==='idle' && !station;
     if (stage.hasAttribute('data-cp-resting')===hold) return;
     setAttr(stage,'data-cp-resting',hold?'':null);
@@ -258,14 +309,43 @@ function mountMascotCompanion() {
   function apply(composer, task, activity, demo=false) {
     const pet = config.mascot;
     const target = composer?.parentElement;
-    if (!config.enabled || !pet.enabled || !target) {
+    // Keep task feedback live, but let the editor paint before building the
+    // first sprite rig and weather canvas. A replacement scan supersedes it.
+    if (firstStage && !perfActive() && !demo && config.enabled && target &&
+        (pet.enabled || (pet.weather && pet.weather !== 'off') || pet.snow)) {
+      pendingStage = { composer, task, activity };
+      if (!stageFrame) stageFrame = requestAnimationFrame(() => {
+        stageFrame = 0;
+        const next = pendingStage;
+        pendingStage = null;
+        if (disposed || doc.hidden || !next?.composer.isConnected || inactiveSurface(next.composer)) return;
+        firstStage = false;
+        apply(next.composer, next.task, next.activity);
+        effects?.scheduleScan();
+      });
+      return;
+    }
+    if (stageFrame) {
+      cancelAnimationFrame(stageFrame);
+      stageFrame = 0;
+      pendingStage = null;
+    }
+    if (target && config.enabled) firstStage = false;
+    if (!config.enabled || !pet.enabled) {
       releasePet();
       syncSnow(composer);
       return;
     }
-    let didTransfer = false, hopDir = 1;
-    if (anchor !== target || sleepOnIdle !== pet.sleepOnIdle || !stage?.isConnected) {
-      const prevAnchor = anchor;
+    if (!target) {
+      parkPet();
+      syncSnow(composer);
+      return;
+    }
+    clearTimeout(releaseTimer);
+    releaseTimer = 0;
+    let didTransfer = false, hopDir = 1, reusedStage = false;
+    if (!stage || sleepOnIdle !== pet.sleepOnIdle) {
+      const prevAnchor = anchor || parkedAnchor;
       const prevStage = stage;
       const prevRect = prevAnchor?.isConnected ? prevAnchor.getBoundingClientRect?.() : lastAnchorRect;
       const nextRect = target.getBoundingClientRect?.();
@@ -288,12 +368,45 @@ function mountMascotCompanion() {
       stage.setAttribute('data-cp-placing','');
       placementFrame=requestAnimationFrame(()=>{
         placementFrame=requestAnimationFrame(()=>{
+          placementFrame=0;
           stage?.removeAttribute('data-cp-placing');
           if (didTransfer) triggerHop('pop-in', { dir: hopDir });
         });
       });
       if (getComputedStyle(anchor).position === 'static') anchor.setAttribute('data-cp-stage-parent', '');
       anchor.append(stage);
+    } else if (anchor !== target || stage.parentElement !== target) {
+      const prevAnchor = anchor || parkedAnchor;
+      parkedAnchor = null;
+      const prevRect = prevAnchor?.isConnected ? prevAnchor.getBoundingClientRect?.() : lastAnchorRect;
+      const nextRect = target.getBoundingClientRect?.();
+      didTransfer = Boolean(prevAnchor && prevAnchor !== target && moving());
+      if (didTransfer && prevRect && nextRect) {
+        const dx = (nextRect.left + nextRect.width * 0.5) - (prevRect.left + prevRect.width * 0.5);
+        hopDir = dx < -12 ? -1 : 1;
+        spawnDiveGhost(stage, prevAnchor, hopDir);
+      }
+      cancelAnimationFrame(placementFrame);
+      placementFrame = 0;
+      clearTimeout(previewTimer);
+      previewTimer = 0;
+      preview = null;
+      clearHop();
+      anchor = target;
+      clearStageParent(prevAnchor);
+      lastAnchorRect = nextRect || null;
+      lastRoofTop = nextRect ? Math.round(nextRect.top) : null;
+      stage.setAttribute('data-cp-placing','');
+      placementFrame=requestAnimationFrame(()=>{
+        placementFrame=requestAnimationFrame(()=>{
+          placementFrame=0;
+          stage?.removeAttribute('data-cp-placing');
+          if (didTransfer) triggerHop('pop-in', { dir: hopDir });
+        });
+      });
+      if (getComputedStyle(anchor).position === 'static') anchor.setAttribute('data-cp-stage-parent', '');
+      anchor.append(stage);
+      reusedStage = true;
     } else if (moving() && !stage.hasAttribute('data-cp-placing')) {
       const curRect = target.getBoundingClientRect?.();
       if (curRect && curRect.height > 10) {
@@ -315,7 +428,7 @@ function mountMascotCompanion() {
     live=nextTask;
     station=config.petWorkbench && moving() && task==='working' ? (activity||'working') : '';
     setAttr(stage,'data-workbench',station||null);
-    stage.dataset.size = pet.size;
+    setAttr(stage,'data-size',pet.size);
     const lineup=petLineup(pet);
     const roster = { minis:pet.minis };
     for(const kind of lineup)roster[species[kind]]=1;
@@ -331,8 +444,11 @@ function mountMascotCompanion() {
       state.dailyPose = kind => petWorld.routine(world?.current(),kind,Math.random(),stage.dataset.weather);
       rig = mascotRig.mountDualMascotStage(stage, state);
       scrollHold(scrolling);
+    } else {
+      if (reusedStage) rig.resume();
+      rig.setState(state);
+      if (reusedStage) scrollHold(scrolling);
     }
-    else rig.setState(state);
     if (pet.season==='off') {
       world?.destroy(); world=null;
     } else {
@@ -427,7 +543,7 @@ function mountMascotCompanion() {
     sendWeather() { snowScene?.onBurst(); },
     light: rim => rig?.setRimLight(rim),
     play(kind) {
-      if (!rig) return false;
+      if (!rig || !anchor || !stage?.isConnected) return false;
       rig.triggerDemo('wake');
       if (kind === 'switch') rig.triggerDemo('campSwitch');
       else if (kind === 'slash') rig.triggerDemo('slash:plan');

@@ -11,7 +11,7 @@ import readline from 'node:readline/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getPaths, readConfig, readRuntimeState } from '../config/store.mjs';
 import { daemonStatus, readExistingDaemonPid, stopDaemonAndWait } from '../daemon/daemon-lock.mjs';
-import { discoverActiveCodexEndpoint, probeCodexPackage } from '../platform/codex-env.mjs';
+import { discoverActiveCodexEndpoint, probeCodexPackage, probeCodexPackageSync } from '../platform/codex-env.mjs';
 import {
   detectInstallOrigin,
   getLauncherAppPath,
@@ -24,6 +24,7 @@ import {
 } from '../platform/mac-launcher.mjs';
 import { BASE_VERSION } from '../runtime/bundle-compiler.mjs';
 import { createFullUpdater } from '../updates/full-updater.mjs';
+import { runRuntimeHealthCheck } from '../updates/health-check.mjs';
 import { selectReleaseNote } from '../updates/manifest.mjs';
 import { readUpdateState } from '../updates/state-store.mjs';
 import { probeCodexCompat } from './probe-codex-compat.mjs';
@@ -428,7 +429,15 @@ async function doCheckAndUpgrade(rl) {
   const c = makeAnsi(Boolean(process.stdout.isTTY));
   const origin = detectInstallOrigin();
   const homeDir = os.homedir();
-  const updater = createFullUpdater({ homeDir, origin, compatMode: false });
+  const updater = createFullUpdater({
+    homeDir,
+    origin,
+    compatMode: false,
+    getCodexVersion: () => {
+      try { return probeCodexPackageSync({ homeDir })?.version || ''; } catch { return ''; }
+    },
+    healthCheckImpl: (opts) => runRuntimeHealthCheck(opts),
+  });
   const before = updater.state();
 
   if (before.lifecycle === 'rolled-back') {
@@ -473,10 +482,33 @@ async function doCheckAndUpgrade(rl) {
   }
 
   console.log(c.green(`✨ 发现新版本 v${st.available}：${st.releaseUrl}`));
-  const noteText = selectReleaseNote(st.releaseNotes, 'zh-CN');
-  if (noteText) {
-    console.log(c.dim('\n更新说明：'));
-    console.log(noteText.split('\n').slice(0, 12).map(l => '  ' + l).join('\n'));
+  const cleanNoteLines = (raw) => String(raw || '')
+    .split(/\r?\n/)
+    .filter(l => {
+      const t = l.trim();
+      if (/^-{3,}$/.test(t)) return false;
+      if (/^\*\*\[(?:下载|Download)[^\]]*\]\(https?:\/\/[^)]+\)\*\*/i.test(t)) return false;
+      if (/^\[(?:中文指南|English guide|SHA-256|签名清单|完整安装包)[^\]]*\]\(https?:\/\/[^)]+\)(?:\s*[·|]\s*\[[^\]]+\]\([^)]+\))+$/i.test(t)) return false;
+      return true;
+    })
+    .map(l => l.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1'));
+  const entries = Array.isArray(st.changelog) && st.changelog.length
+    ? st.changelog
+    : (st.releaseNotes ? [{ version: st.available, date: '', notes: st.releaseNotes }] : []);
+  if (entries.length) {
+    console.log(c.dim(entries.length > 1 ? `\n更新说明（汇总 ${entries.length} 个版本）：` : '\n更新说明：'));
+    let printed = 0;
+    for (const item of entries) {
+      if (printed >= 18) break;
+      const bodyLines = cleanNoteLines(selectReleaseNote(item.notes, 'zh-CN')).filter(l => l.trim());
+      if (!bodyLines.length) continue;
+      console.log(c.bold(`  [v${item.version}${item.date ? ' · ' + item.date : ''}]`));
+      for (const l of bodyLines) {
+        if (printed >= 18) break;
+        console.log('    ' + l);
+        printed++;
+      }
+    }
     console.log('');
   }
 

@@ -30,6 +30,7 @@ import {
   MINIMUM_NODE_VERSION,
   PROJECT,
   RUNTIME_PROTOCOL_VERSION,
+  compare,
   readBuildMetadata,
   validBuildNumber,
   validCommitSha,
@@ -181,24 +182,71 @@ function createZipArchive(sourceFolder, zipPath) {
   throw Error('No ZIP creation tool available');
 }
 
-function extractVersionReleaseNotes(changelogText, version) {
-  const text = String(changelogText || '');
-  const re = new RegExp(`^##\\s+\\[?v?${version.replaceAll('.', '\\.')}\\]?\\b[^\\n]*$`, 'm');
-  const match = re.exec(text);
-  if (!match) return null;
-  const start = match.index + match[0].length;
-  const rest = text.slice(start);
-  const nextHeading = rest.search(/^#{1,2}\s+/m);
-  const section = (nextHeading >= 0 ? rest.slice(0, nextHeading) : rest).trim();
-  if (!section) return null;
+function cleanReleaseNoteBlock(raw) {
+  const lines = String(raw || '').split(/\r?\n/);
+  const kept = [];
+  for (const line of lines) {
+    const t = line.trim();
+    if (/^-{3,}$/.test(t)) continue;
+    // Strip top release download/checksum/compare link bar and bottom guide/credits link bar.
+    if (/^\*\*\[(?:下载|Download)[^\]]*\]\(https?:\/\/[^)]+\)\*\*/i.test(t)) continue;
+    if (/^\[(?:中文指南|English guide|SHA-256|签名清单|完整安装包)[^\]]*\]\(https?:\/\/[^)]+\)(?:\s*[·|]\s*\[[^\]]+\]\([^)]+\))+$/i.test(t)) continue;
+    kept.push(line);
+  }
+  return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 8000);
+}
+
+function splitBilingualSection(section) {
+  const cleanAll = cleanReleaseNoteBlock(section);
+  if (!cleanAll) return null;
   const enSplit = section.search(/^###\s+English\b/m);
   if (enSplit > 0) {
-    const zhPart = section.slice(0, enSplit).trim().slice(0, 8000);
-    const enPart = section.slice(enSplit).replace(/^###\s+English[^\n]*\n?/, '').trim().slice(0, 8000);
+    const zhPart = cleanReleaseNoteBlock(section.slice(0, enSplit));
+    const enPart = cleanReleaseNoteBlock(section.slice(enSplit).replace(/^###\s+English[^\n]*\n?/, ''));
+    if (!zhPart && !enPart) return null;
     return { 'zh-CN': zhPart || enPart, en: enPart || zhPart };
   }
-  const clipped = section.slice(0, 8000);
-  return { 'zh-CN': clipped, en: clipped };
+  return { 'zh-CN': cleanAll, en: cleanAll };
+}
+
+export function extractRecentChangelogEntries(changelogText, latestVersion = '', maxEntries = 10) {
+  const text = String(changelogText || '');
+  const headingRe = /^##\s+(?:\[?v?(\d+\.\d+\.\d+)\]?(?:\([^)]*\))?)(?:[^\n]*?(\d{4}-\d{2}-\d{2}))?[^\n]*$/gm;
+  const matches = [];
+  let m;
+  while ((m = headingRe.exec(text)) !== null) {
+    matches.push({
+      version: m[1],
+      date: m[2] || '',
+      bodyStart: m.index + m[0].length,
+      headingStart: m.index,
+    });
+  }
+  const entries = [];
+  const seen = new Set();
+  for (let i = 0; i < matches.length && entries.length < maxEntries; i++) {
+    const cur = matches[i];
+    if (!validVersion(cur.version) || seen.has(cur.version)) continue;
+    if (latestVersion && validVersion(latestVersion) && compare(cur.version, latestVersion) > 0) continue;
+    const rawSlice = text.slice(cur.bodyStart, i + 1 < matches.length ? matches[i + 1].headingStart : text.length);
+    const nextH1 = rawSlice.search(/^#\s+/m);
+    const body = (nextH1 >= 0 ? rawSlice.slice(0, nextH1) : rawSlice).trim();
+    const notes = splitBilingualSection(body);
+    if (!notes) continue;
+    seen.add(cur.version);
+    entries.push({
+      version: cur.version,
+      ...(cur.date ? { date: cur.date } : {}),
+      notes,
+    });
+  }
+  entries.sort((a, b) => compare(b.version, a.version));
+  return entries;
+}
+
+function extractVersionReleaseNotes(changelogText, version) {
+  const found = extractRecentChangelogEntries(changelogText, version, 16).find(e => e.version === version);
+  return found ? found.notes : null;
 }
 
 export async function packReleaseArtifacts({
@@ -247,8 +295,9 @@ export async function packReleaseArtifacts({
   }
 
   const changelogPath = path.join(rootDir, 'CHANGELOG.md');
-  const changelog = fs.existsSync(changelogPath) ? fs.readFileSync(changelogPath, 'utf8') : '';
-  const extractedNotes = extractVersionReleaseNotes(changelog, version);
+  const changelogText = fs.existsSync(changelogPath) ? fs.readFileSync(changelogPath, 'utf8') : '';
+  const recentChangelog = extractRecentChangelogEntries(changelogText, version, 10);
+  const extractedNotes = extractVersionReleaseNotes(changelogText, version);
   if (requireChangelogMatch && !extractedNotes && !releaseNotes) {
     throw Error(`CHANGELOG.md does not contain a section for v${version}`);
   }
@@ -257,6 +306,9 @@ export async function packReleaseArtifacts({
     'zh-CN': `Codex Prism v${version}`,
     en: `Codex Prism v${version}`,
   };
+  const changelogEntries = recentChangelog.length
+    ? recentChangelog.map(entry => (entry.version === version ? { ...entry, notes } : entry))
+    : [{ version, date: publishedAt.slice(0, 10), notes }];
 
   const targetOutDir = outDir || path.join(rootDir, 'dist', `v${version}`);
   const zipName = `Codex-Prism-macOS-v${version}.zip`;
@@ -308,6 +360,7 @@ export async function packReleaseArtifacts({
       configSchema: CONFIG_SCHEMA_VERSION,
       runtimeProtocol: RUNTIME_PROTOCOL_VERSION,
       releaseNotes: notes,
+      changelog: changelogEntries,
       releaseUrl: `https://github.com/${PROJECT}/releases/tag/v${version}`,
       assets: [
         {

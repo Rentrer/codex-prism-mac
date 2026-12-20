@@ -105,6 +105,31 @@ export function clearAssetDownloadFiles(homeDir, assetName) {
   removeIfExists(filePath);
 }
 
+export function pruneOldDownloadFiles(homeDir = os.homedir(), keepNames = []) {
+  const paths = ensureUpdateDirs(homeDir);
+  const keep = new Set();
+  for (const name of Array.isArray(keepNames) ? keepNames : []) {
+    if (!name || typeof name !== 'string') continue;
+    keep.add(name);
+    keep.add(name + '.part');
+    keep.add(name + '.meta.json');
+  }
+  const removed = [];
+  if (!fs.existsSync(paths.updateDownloadsDir)) return removed;
+  for (const ent of fs.readdirSync(paths.updateDownloadsDir, { withFileTypes: true })) {
+    if (keep.has(ent.name)) continue;
+    const full = path.join(paths.updateDownloadsDir, ent.name);
+    try {
+      const st = fs.lstatSync(full);
+      if (st.isFile() || st.isSymbolicLink()) {
+        fs.unlinkSync(full);
+        removed.push(full);
+      }
+    } catch {}
+  }
+  return removed;
+}
+
 async function downloadFromSingleSource({
   source,
   asset,

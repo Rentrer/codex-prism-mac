@@ -66,7 +66,7 @@ export async function runRuntimeHealthCheck({
   targetVersion,
   minimumNode = MINIMUM_NODE_VERSION,
   previousInstance = '',
-  waitMs = 6000,
+  waitMs = 8000,
   pollIntervalMs = 250,
   requireLaunchAgent = false,
   checkWindows = true,
@@ -206,46 +206,69 @@ export async function runRuntimeHealthCheck({
         checks.multiWindow = { ok: acceptable, total: 0, healthy: 0 };
         if (!acceptable) failures.push('windowStatus');
       } else {
+        // Retry window probes until the shared deadline so newly restarted daemons
+        // have time to finish mounting every open main/detached Codex window.
         let eligibleCount = 0;
         let healthyCount = 0;
         let allDock = true;
         let allBinding = true;
         let allStatus = true;
-        const windowReports = [];
+        let windowReports = [];
+        let currentPages = pages;
 
-        for (const page of pages) {
-          let result;
-          try {
-            if (probePage) {
-              result = await probePage(page, endpoint.port);
-            } else {
-              const session = new CdpSession(page.webSocketDebuggerUrl, endpoint.port);
-              try {
-                await session.connect();
-                result = await session.evaluate(WINDOW_HEALTH_PROBE, { timeoutMs: 3000 });
-              } finally {
-                session.close();
-              }
-            }
-          } catch (err) {
-            result = { status: 'error', error: err?.message || String(err) };
-          }
-          if (result?.status === 'skip') continue;
-          eligibleCount++;
+        while (true) {
+          eligibleCount = 0;
+          healthyCount = 0;
+          allDock = true;
+          allBinding = true;
+          allStatus = true;
+          windowReports = [];
+
+          const freshState = readState(homeDir);
+          if (freshState?.uiVersion === targetVersion) runtimeState = freshState;
           const expectedBundle = runtimeState?.bundleVersion || '';
-          const versionOk = !expectedBundle || !result?.version || result.version === expectedBundle;
-          const ok = result?.status === 'ready' && Boolean(result.hasDock) && Boolean(result.hasBinding) && versionOk;
-          if (ok) healthyCount++;
-          if (!result?.hasDock) allDock = false;
-          if (!result?.hasBinding) allBinding = false;
-          if (!ok) allStatus = false;
-          windowReports.push({
-            id: page.id,
-            ok,
-            status: result?.status || 'unknown',
-            hasDock: Boolean(result?.hasDock),
-            hasBinding: Boolean(result?.hasBinding),
-          });
+
+          for (const page of currentPages) {
+            let result;
+            try {
+              if (probePage) {
+                result = await probePage(page, endpoint.port);
+              } else {
+                const session = new CdpSession(page.webSocketDebuggerUrl, endpoint.port);
+                try {
+                  await session.connect();
+                  result = await session.evaluate(WINDOW_HEALTH_PROBE, { timeoutMs: 3000 });
+                } finally {
+                  session.close();
+                }
+              }
+            } catch (err) {
+              result = { status: 'error', error: err?.message || String(err) };
+            }
+            if (result?.status === 'skip') continue;
+            eligibleCount++;
+            const versionOk = !expectedBundle || !result?.version || result.version === expectedBundle;
+            const ok = result?.status === 'ready' && Boolean(result.hasDock) && Boolean(result.hasBinding) && versionOk;
+            if (ok) healthyCount++;
+            if (!result?.hasDock) allDock = false;
+            if (!result?.hasBinding) allBinding = false;
+            if (!ok) allStatus = false;
+            windowReports.push({
+              id: page.id,
+              ok,
+              status: result?.status || 'unknown',
+              hasDock: Boolean(result?.hasDock),
+              hasBinding: Boolean(result?.hasBinding),
+            });
+          }
+
+          const allReady = eligibleCount === 0 || (allStatus && allDock && allBinding && healthyCount === eligibleCount);
+          if (allReady || Date.now() >= deadline) break;
+          await sleep(pollIntervalMs);
+          try {
+            const refreshed = await listPages(endpoint.port);
+            if (Array.isArray(refreshed) && refreshed.length > 0) currentPages = refreshed;
+          } catch {}
         }
 
         const hasWindows = eligibleCount > 0;

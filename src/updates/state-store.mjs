@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { assertNoSymlink, atomicWriteFileSync, ensureDataDirs, getPaths } from '../config/store.mjs';
-import { PROJECT } from './release.mjs';
+import { PROJECT, validVersion } from './release.mjs';
 
 export const UPDATE_STATE_SCHEMA = 1;
 
@@ -112,6 +112,7 @@ export function createInitialUpdateState({
     },
     published: null,
     available: null,
+    skippedVersion: '',
     releaseUrl: `https://github.com/${PROJECT}/releases`,
     target: null,
     download: null,
@@ -159,6 +160,7 @@ export function normalizeUpdateState(raw, defaults = {}) {
     },
     published: typeof raw.published === 'string' ? raw.published : null,
     available: typeof raw.available === 'string' ? raw.available : null,
+    skippedVersion: validVersion(raw.skippedVersion) ? raw.skippedVersion : '',
     releaseUrl: typeof raw.releaseUrl === 'string' && raw.releaseUrl.startsWith('https://')
       ? raw.releaseUrl
       : base.releaseUrl,

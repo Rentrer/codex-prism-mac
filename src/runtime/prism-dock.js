@@ -6,7 +6,7 @@ function mountPrismDock() {
   host.id = 'codex-prism-dock-host';
   const shadow = host.attachShadow({mode:'open'});
   let open = false, activeTab = 'appearance', previous, titlebar, endSlot;
-  let importing = false, updateTimer;
+  let importing = false, updateTimer, modalOpen = false, manualCheckPending = false, floatToastTimer;
   let toastTimer, busyTimer, confirmNode, dragging, lastRender, lastWidth, positionId;
   const views = {appearance:appearanceView,wallpaper:wallpaperView,motion:motionView,mascot:mascotView,system:systemView};
   const isMac=/Mac|iPhone|iPad/i.test(navigator.platform||navigator.userAgent);
@@ -30,16 +30,27 @@ function mountPrismDock() {
   panel.tabIndex=-1;
   panel.inert = true;
   host.dataset.dockOpen='0';
+  const modal = el('div', 'update-modal-root');
+  modal.hidden = true;
+  modal.inert = true;
+  const floatToast = el('div', 'update-floating-toast');
+  floatToast.setAttribute('role', 'status');
+  floatToast.hidden = true;
   const upload = el('input');
   upload.type='file'; upload.hidden=true;
   upload.accept='image/png,image/jpeg,image/webp,image/gif,image/avif,video/mp4,video/webm';
-  shadow.append(el('style','',DOCK_CSS),opener,panel,upload);
+  shadow.append(el('style','',DOCK_CSS),opener,panel,floatToast,modal,upload);
   doc.body.append(host);
   const ui = {
     filter:'all',busy:false,toast,hide,ask,refresh:()=>render(true),
     update:{phase:'idle',lifecycle:'idle',current:UI_VERSION,bytes:0,totalBytes:0,progress:0},
     updateLogs:null,
-    clearUpdateLogs(){ ui.updateLogs=null; render(true); },
+    modalRollbackConfirm:false,
+    clearUpdateLogs(){ ui.updateLogs=null; render(true); renderUpdateModal(); },
+    openUpdateModal,
+    closeUpdateModal,
+    renderUpdateModal,
+    isUpdateModalOpen: () => modalOpen,
     requestUpdate,
     pick:()=>upload.click(),
     loading() {
@@ -207,38 +218,127 @@ function mountPrismDock() {
       previous=null;
     }
   }
+  function renderUpdateModal() {
+    if (!modalOpen || disposed || typeof updateModalView !== 'function') return;
+    const prevScroll = modal.querySelector?.('.um-notes-scroll')?.scrollTop || 0;
+    modal.replaceChildren(updateModalView(ui));
+    const nextScroll = modal.querySelector?.('.um-notes-scroll');
+    if (nextScroll && prevScroll) nextScroll.scrollTop = prevScroll;
+  }
+  function openUpdateModal() {
+    if (disposed || typeof updateModalView !== 'function') return;
+    const wasOpen = modalOpen;
+    modalOpen = true;
+    modal.hidden = false;
+    modal.inert = false;
+    if (!wasOpen) {
+      modal.classList?.add?.('is-opening');
+      setTimeout(() => modal.classList?.remove?.('is-opening'), 220);
+    }
+    renderUpdateModal();
+    modal.querySelector?.('.um-window')?.focus?.({ preventScroll: true });
+    if (activeTab === 'system') render(true);
+  }
+  function showFloatingUpdateToast(message, actionLabel, onAction) {
+    clearTimeout(floatToastTimer);
+    floatToast.hidden = false;
+    const kids = [el('span', 'uft-msg', message)];
+    if (actionLabel && typeof onAction === 'function') {
+      kids.push(button('text-button', actionLabel, () => {
+        floatToast.hidden = true;
+        clearTimeout(floatToastTimer);
+        onAction();
+      }));
+    }
+    kids.push(action('close', text('关闭', 'Close'), () => {
+      floatToast.hidden = true;
+      clearTimeout(floatToastTimer);
+    }));
+    floatToast.replaceChildren(...kids);
+    floatToastTimer = setTimeout(() => { floatToast.hidden = true; }, 5500);
+  }
+  function closeUpdateModal() {
+    if (!modalOpen) return;
+    modalOpen = false;
+    ui.modalRollbackConfirm = false;
+    modal.hidden = true;
+    modal.inert = true;
+    modal.classList?.remove?.('is-opening');
+    modal.replaceChildren();
+    if (open && activeTab === 'system') render(true);
+    if (open) panel.focus({ preventScroll: true });
+  }
   function updateState(state,restore=false) {
     clearTimeout(updateTimer);
+    if (ui.update?.phase !== state?.phase) ui.modalRollbackConfirm = false;
     ui.update=state;
-    const readyUpdate = ['available','ready','waiting-for-idle'].includes(state?.phase) && state.available;
+    const isSkipped = Boolean(state?.skippedVersion && state.available && state.skippedVersion === state.available);
+    const readyUpdate = ['available','ready','waiting-for-idle'].includes(state?.phase) && state.available && !isSkipped;
     setAttr(opener, 'data-update-ready', readyUpdate ? '1' : null);
     const shortcutHint = isMac ? '⌥ + ⇧ + P' : 'Alt + Shift + P';
     opener.title = readyUpdate
       ? 'Prism Dock   ·   ' + text('发现新版本 v', 'Update available v') + state.available + '   ·   ' + shortcutHint
       : 'Prism Dock   ·   ' + shortcutHint;
     if (['checking','downloading','updating','applying','verifying','restarting','health-check'].includes(state.phase)) {
-      const ms = state.phase === 'checking' ? 15000
+      const ms = state.phase === 'checking' ? 60000
         : state.phase === 'downloading' ? 180000
         : (state.phase === 'updating' || state.phase === 'applying') ? 190000
         : 90000;
       updateTimer=setTimeout(()=>updateState({...state,phase:'offline'}),ms);
     }
-    if (restore && !open && !doc.hidden) { activeTab='system';setOpen(true); }
+    const hasRichModalInfo = Boolean(state?.hasVerifiedAsset || state?.releaseNotes || state?.changelog?.length);
+    if (manualCheckPending && state.phase !== 'checking') {
+      manualCheckPending = false;
+      if (['available', 'ready', 'manual'].includes(state.phase) && state.available && hasRichModalInfo && !doc.hidden) {
+        openUpdateModal();
+      }
+    }
+    const ageMs = state?.updatedAt ? Math.abs(Date.now() - Date.parse(state.updatedAt)) : Infinity;
+    const announceKey = state?.cycleId ? `${state.cycleId}:${state.phase}` : '';
+    if (announceKey && !doc.hidden && win.__codexPrismUpdateAnnounced !== announceKey) {
+      if (state.phase === 'rolled-back' && ageMs < 180000) {
+        win.__codexPrismUpdateAnnounced = announceKey;
+        if (!modalOpen) openUpdateModal();
+      } else if (state.phase === 'succeeded' && ageMs < 90000) {
+        win.__codexPrismUpdateAnnounced = announceKey;
+        if (!modalOpen) {
+          showFloatingUpdateToast(
+            text('✓ Codex Prism 已热更新至 v' + (state.current || UI_VERSION), '✓ Codex Prism hot-reloaded to v' + (state.current || UI_VERSION)),
+            text('详情', 'Details'),
+            () => openUpdateModal()
+          );
+        }
+      }
+    }
+    if (modalOpen && state.phase === 'idle') closeUpdateModal();
+    else if (modalOpen) renderUpdateModal();
+    if (restore && !open && !doc.hidden && !modalOpen) { activeTab='system';setOpen(true); }
     else if (activeTab==='system') render(true);
   }
   function setUpdateLogs(logsText) {
     ui.updateLogs = String(logsText || '');
+    if (modalOpen) renderUpdateModal();
     if (activeTab === 'system') render(true);
   }
   function requestUpdate(event,action,version,current,extra) {
-    if(!(event instanceof MouseEvent) || !event.isTrusted || !panel.contains(event.currentTarget) ||
-       !open || activeTab!=='system' || disposed) return;
+    if(!(event instanceof MouseEvent) || !event.isTrusted || disposed) return;
+    const fromPanel = panel.contains(event.currentTarget) && open && activeTab === 'system';
+    const fromModal = modal.contains(event.currentTarget) && modalOpen;
+    if (!fromPanel && !fromModal) return;
+    if (action === 'check') manualCheckPending = true;
+    if (action === 'skip') {
+      closeUpdateModal();
+      if (version) toast(text('已跳过 v' + version, 'Skipped v' + version));
+    }
     const needsDownload = action === 'apply' && ui.update?.installKind === 'archive' && !ui.update?.staged;
     const optimistic = action === 'check' ? 'checking'
       : (action === 'download' || action === 'resume' || action === 'redownload' || needsDownload) ? 'downloading'
       : (action === 'upgrade' || action === 'install') ? 'updating'
       : (action === 'apply' || action === 'confirmBusy' || action === 'rollback') ? 'applying'
       : '';
+    if (action === 'apply' && ui.update?.installKind === 'archive' && !modalOpen && (ui.update?.hasVerifiedAsset || ui.update?.staged)) {
+      openUpdateModal();
+    }
     if (optimistic) updateState({...ui.update,phase:optimistic});
     const payload = {type:'uiUpdate',action,access:updateAccess,version,current,...(extra && typeof extra === 'object' ? extra : {})};
     if(!sendHost(payload)) updateState({...ui.update,phase:'offline'});
@@ -389,6 +489,11 @@ function mountPrismDock() {
       if (!ev.repeat) setOpen(!open);
       return;
     }
+    if (ev.key==='Escape' && modalOpen) {
+      ev.preventDefault();ev.stopPropagation();
+      closeUpdateModal();
+      return;
+    }
     if (!open || !inside || ev.isComposing || ev.altKey || ev.ctrlKey || ev.metaKey) return;
     if (ev.key==='Escape') {
       ev.preventDefault();ev.stopPropagation();
@@ -399,6 +504,7 @@ function mountPrismDock() {
     }
   },{capture:true});
   listen(doc,'pointerdown',ev=>{
+    if (modalOpen) return;
     if (open && !config.keepOpen && !ev.composedPath().includes(host)) setOpen(false,false);
   },{capture:true});
   listen(win,'resize',schedulePosition);
@@ -424,7 +530,7 @@ function mountPrismDock() {
       if (media || activeTab==='wallpaper') render(true);
     },
     destroy() {
-      clearTimeout(updateTimer); clearTimeout(busyTimer); clearTimeout(toastTimer); cancelAnimationFrame(positionId);
+      clearTimeout(updateTimer); clearTimeout(busyTimer); clearTimeout(toastTimer); clearTimeout(floatToastTimer); cancelAnimationFrame(positionId);
       visibility.disconnect(); watchedBars.clear(); slotObserver.disconnect();
       observer.disconnect(); barWatch.disconnect(); titlebar?.removeAttribute('data-codex-prism-titlebar-anchor');
       titlebar?.removeAttribute('data-cp-fixed-title');

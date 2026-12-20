@@ -11,6 +11,7 @@ import { createDefaultConfig } from '../src/config/schema.mjs';
 import { getPaths, readConfig, updateConfigPatch } from '../src/config/store.mjs';
 import { dockParts } from '../src/runtime/bundle-compiler.mjs';
 import {
+  extractRecentChangelogEntries,
   generateReleaseKeyPair,
   packReleaseArtifacts,
   verifyPublishedRelease,
@@ -20,6 +21,7 @@ import { createUpdateCoordinator } from '../src/updates/coordinator.mjs';
 import { computeFileSha256, downloadAndVerifyAsset } from '../src/updates/downloader.mjs';
 import { runRuntimeHealthCheck } from '../src/updates/health-check.mjs';
 import {
+  collectMissedChangelog,
   exportRawPublicKeyBase64,
   generateEd25519KeyPair,
   selectReleaseNote,
@@ -804,7 +806,7 @@ test('Dock updateCard renders auto-check switch, release notes, progress bar, bu
       ask() {},
     });
 
-  // 1. Auto-check switch + signed ZIP available + localized release notes + single Status-Trio primary button
+  // 1. Auto-check switch + compact Dock card + dedicated floating Update Modal with multi-version notes
   const availCard = renderCard({
     phase: 'available',
     current: '0.3.0',
@@ -814,9 +816,59 @@ test('Dock updateCard renders auto-check switch, release notes, progress bar, bu
     releaseNotes: { 'zh-CN': '新增签名更新与回滚', en: 'Signed updates' },
   });
   assert.match(allText(availCard), /自动检查更新/);
-  assert.match(allText(availCard), /新增签名更新与回滚/);
   assert.match(allText(availCard), /立即更新到 v0\.4\.0/);
   assert.doesNotMatch(allText(availCard), /下载并应用/);
+
+  const renderModal = (update, updateLogs = null) =>
+    vm.runInContext('updateModalView', ctx)({
+      update,
+      updateLogs,
+      clearUpdateLogs() {},
+      closeUpdateModal() {},
+      openUpdateModal() {},
+      requestUpdate() {},
+      toast() {},
+      ask() {},
+    });
+  const modalTree = renderModal({
+    phase: 'available',
+    current: '0.3.1',
+    available: '0.3.4',
+    installKind: 'archive',
+    hasVerifiedAsset: true,
+    totalBytes: 27 * 1024 * 1024,
+    changelog: [
+      {
+        version: '0.3.4',
+        date: '2026-12-25',
+        notes: {
+          'zh-CN': '**[下载 macOS 完整包](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.4/a.zip)** · [SHA-256](https://github.com/a)\n\n### 新特性\n- **独立更新弹窗**：像 Status Trio 一样居中展示。',
+          en: '### New\n- Floating update sheet.',
+        },
+      },
+      {
+        version: '0.3.3',
+        date: '2026-12-23',
+        notes: { 'zh-CN': '- 修复主题细节。', en: '- Theme fixes.' },
+      },
+      {
+        version: '0.3.2',
+        date: '2026-12-22',
+        notes: { 'zh-CN': '- 新增跳过此版本。', en: '- Skip version support.' },
+      },
+    ],
+  });
+  const modalText = allText(modalTree);
+  assert.match(modalText, /发现新版本 Codex Prism/);
+  assert.match(modalText, /汇总 3 个版本更新/);
+  assert.match(modalText, /v0\.3\.4/);
+  assert.match(modalText, /v0\.3\.3/);
+  assert.match(modalText, /v0\.3\.2/);
+  assert.match(modalText, /独立更新弹窗/);
+  assert.doesNotMatch(modalText, /下载 macOS 完整包/);
+  assert.match(modalText, /跳过此版本/);
+  assert.match(modalText, /稍后提醒/);
+  assert.match(modalText, /立即更新/);
 
   const pausedCard = renderCard({ phase: 'paused', current: '0.3.0', available: '0.4.0', bytes: 1024, totalBytes: 2048, progress: 50 });
   assert.match(allText(pausedCard), /继续更新/);
@@ -1002,5 +1054,329 @@ test('checksum failure resets stale download byte counters before subsequent dow
   const ok = await coord.command(null, { action: 'download' });
   assert.equal(ok.ok, true);
   assert.equal(coord.state().lifecycle, 'ready');
+});
+
+test('multi-version changelog aggregation collects intermediate versions and skip-version silences only background checks', async (t) => {
+  // 1. Changelog extractor strips raw download link headers and parses multiple versions
+  const sampleChangelog = [
+    '# 更新日志 · Changelog',
+    '## [v0.3.4](https://github.com/Rentrer/codex-prism-mac/releases/tag/v0.3.4) · 2026-12-25',
+    '**[下载 macOS 完整包](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.4/x.zip)** · [SHA-256](https://github.com/x)',
+    '### 亮点',
+    '- 支持跨版本日志聚合。',
+    '### English',
+    '- Multi-version changelog aggregation.',
+    '---',
+    '## [v0.3.3](https://github.com/Rentrer/codex-prism-mac/releases/tag/v0.3.3) · 2026-12-23',
+    '- 优化壁纸加载。',
+    '## [v0.3.2](https://github.com/Rentrer/codex-prism-mac/releases/tag/v0.3.2) · 2026-12-22',
+    '- 新增跳过此版本。',
+    '## [v0.3.1](https://github.com/Rentrer/codex-prism-mac/releases/tag/v0.3.1) · 2026-12-21',
+    '- 首个签名版本。',
+  ].join('\n');
+
+  const extracted = extractRecentChangelogEntries(sampleChangelog, '0.3.4', 10);
+  assert.deepEqual(extracted.map(e => e.version), ['0.3.4', '0.3.3', '0.3.2', '0.3.1']);
+  assert.doesNotMatch(extracted[0].notes['zh-CN'], /下载 macOS 完整包/);
+  assert.match(extracted[0].notes['zh-CN'], /跨版本日志聚合/);
+
+  // 2. Signed manifest with multi-version changelog aggregates only versions > currentVersion
+  const kp = generateEd25519KeyPair();
+  const zip34 = createFakePackageZip(t, { version: '0.3.4', build: 304 });
+  const manifest34 = buildSignedManifest({
+    keyPair: kp,
+    version: '0.3.4',
+    build: 304,
+    zip: zip34,
+    overrides: { changelog: extracted },
+  });
+  const verified34 = verifyReleaseManifest(manifest34, { publicKey: kp.publicKey, currentVersion: '0.3.1', currentBuild: 301 });
+  const missed = collectMissedChangelog(verified34, '0.3.1');
+  assert.deepEqual(missed.map(e => e.version), ['0.3.4', '0.3.3', '0.3.2']);
+
+  // 3. Coordinator skip action persists skippedVersion: autoCheck stays quiet, manual check still shows, newer v0.3.5 unskips!
+  const homeDir = makeTempDir(t, 'prism-skip-home-');
+  const zip35 = createFakePackageZip(t, { version: '0.3.5', build: 305 });
+  const manifest35 = buildSignedManifest({
+    keyPair: kp,
+    version: '0.3.5',
+    build: 305,
+    zip: zip35,
+    overrides: { changelog: [{ version: '0.3.5', date: '2026-12-26', notes: { 'zh-CN': '- 0.3.5 新版', en: '- 0.3.5' } }, ...extracted] },
+  });
+  let activeManifest = manifest34;
+  const coord = createUpdateCoordinator({
+    homeDir,
+    origin: { kind: 'archive', repoRoot: homeDir, stableRoot: homeDir, packageJsonPath: path.join(homeDir, 'package.json') },
+    currentVersion: '0.3.1',
+    currentBuild: 301,
+    publicKey: kp.publicKey,
+    requireSignedManifest: true,
+    allowLegacyTagFallback: false,
+    autoCheckIntervalMs: 0,
+    request: async () => new Response(JSON.stringify(activeManifest), { status: 200 }),
+  });
+
+  await coord.command(null, { action: 'check' });
+  assert.equal(coord.state().lifecycle, 'available');
+  assert.deepEqual(coord.state().changelog.map(e => e.version), ['0.3.4', '0.3.3', '0.3.2']);
+
+  // User clicks "Skip This Version"
+  await coord.command(null, { action: 'skip', version: '0.3.4' });
+  assert.equal(coord.state().lifecycle, 'idle');
+  assert.equal(coord.state().skippedVersion, '0.3.4');
+  assert.equal(readUpdateState(homeDir).skippedVersion, '0.3.4');
+
+  // Background auto-check ignores skipped v0.3.4 silently
+  const autoSkipped = await coord.command(null, { action: 'autoCheck', force: true });
+  assert.equal(autoSkipped.available, false);
+  assert.equal(autoSkipped.skippedVersion, '0.3.4');
+  assert.equal(coord.state().lifecycle, 'idle');
+
+  // Manual check still displays v0.3.4!
+  const manualShow = await coord.command(null, { action: 'check' });
+  assert.equal(manualShow.available, true);
+  assert.equal(coord.state().lifecycle, 'available');
+
+  // Newer release v0.3.5 automatically clears skippedVersion on autoCheck!
+  activeManifest = manifest35;
+  await coord.command(null, { action: 'skip', version: '0.3.4' });
+  const autoNewer = await coord.command(null, { action: 'autoCheck', force: true });
+  assert.equal(autoNewer.available, true);
+  assert.equal(coord.state().available, '0.3.5');
+  assert.equal(coord.state().skippedVersion, '');
+  assert.deepEqual(coord.state().changelog.map(e => e.version), ['0.3.5', '0.3.4', '0.3.3', '0.3.2']);
+
+  // Unskip clears skippedVersion explicitly
+  await coord.command(null, { action: 'skip', version: '0.3.5' });
+  assert.equal(coord.state().skippedVersion, '0.3.5');
+  await coord.command(null, { action: 'unskip' });
+  assert.equal(coord.state().skippedVersion, '');
+  assert.equal(readUpdateState(homeDir).skippedVersion, '');
+});
+
+test('rollback persists pointer and rolled-back state BEFORE reloadImpl, health check retries window mount, and success prunes caches', async (t) => {
+  // 1. Health check retries window probes until late-mounting window becomes ready
+  const hcHome = makeTempDir(t, 'prism-hc-retry-');
+  let probeCalls = 0;
+  const retriedHealth = await runRuntimeHealthCheck({
+    homeDir: hcHome,
+    origin: { stableRoot: hcHome },
+    targetVersion: '0.4.0',
+    waitMs: 500,
+    pollIntervalMs: 10,
+    deps: {
+      nodeVersion: '22.15.0',
+      verifyBundle: async () => ({ ok: true }),
+      getTaskStatus: () => ({ exists: true, loaded: true, state: 'running' }),
+      readDaemonPid: () => 5151,
+      readState: () => ({ status: 'ready', daemonPid: 5151, instance: 'inst-new', uiVersion: '0.4.0', bundleVersion: 'bndl111', attachedWindows: 1 }),
+      discoverEndpoint: async () => ({ reachable: true, port: 45002 }),
+      listPages: async () => [{ id: 'w1', webSocketDebuggerUrl: 'ws://127.0.0.1:45002/devtools/page/w1' }],
+      probePage: async () => {
+        probeCalls++;
+        if (probeCalls === 1) return { status: 'unmounted', hasDock: false, hasBinding: false, version: '' };
+        return { status: 'ready', hasDock: true, hasBinding: true, version: 'bndl111' };
+      },
+      sleep: async () => {},
+    },
+  });
+  assert.equal(retriedHealth.ok, true);
+  assert.ok(probeCalls >= 2);
+
+  // 2. Rollback writes rolled-back state & restored pointer BEFORE reloadImpl fires (no infinite loop if daemon dies mid-reload)
+  const homeDir = makeTempDir(t, 'prism-rb-before-reload-');
+  const zip30 = createFakePackageZip(t, { version: '0.3.0', build: 300 });
+  const zip40 = createFakePackageZip(t, { version: '0.4.0', build: 400 });
+  const staged30 = await stageZipVersion({ homeDir, zipPath: zip30.zipPath, targetVersion: '0.3.0', targetBuild: 300 });
+  await activateManagedVersion({
+    homeDir,
+    versionDir: staged30.versionDir,
+    version: '0.3.0',
+    build: 300,
+    reloadImpl: async () => {},
+  });
+  const staged40 = await stageZipVersion({ homeDir, zipPath: zip40.zipPath, targetVersion: '0.4.0', targetBuild: 400 });
+  await activateManagedVersion({
+    homeDir,
+    versionDir: staged40.versionDir,
+    version: '0.4.0',
+    build: 400,
+    reloadImpl: async () => {},
+  });
+
+  // Put a stale ZIP in downloads/ and an extra old version dir to verify post-success pruning later
+  const dlDir = getPaths(homeDir).updateDownloadsDir;
+  fs.writeFileSync(path.join(dlDir, 'Codex-Prism-macOS-v0.4.0.zip'), zip40.bytes);
+  const oldExtraDir = path.join(getPaths(homeDir).updateVersionsDir, 'v0.2.9-b290');
+  fs.mkdirSync(oldExtraDir, { recursive: true });
+
+  // Simulate post-restart health check failing -> auto-rollback must persist state BEFORE reloadImpl runs!
+  writeUpdateState({
+    ...createInitialUpdateState({ currentVersion: '0.4.0', currentBuild: 400, installKind: 'archive', rootPath: staged40.versionDir }),
+    lifecycle: 'applying',
+    phase: 'applying',
+    ownerPid: 999998,
+    available: '0.4.0',
+    target: { version: '0.4.0', build: 400 },
+    previous: { installKind: 'archive', version: '0.3.0', build: 300, rootPath: staged30.versionDir },
+  }, homeDir);
+
+  let stateInsideReload = null;
+  let pointerInsideReload = null;
+  const rbCoord = createUpdateCoordinator({
+    homeDir,
+    origin: {
+      kind: 'archive',
+      managed: true,
+      repoRoot: staged40.versionDir,
+      stableRoot: staged40.versionDir,
+      stableCli: path.join(staged40.versionDir, 'bin', 'codex-prism.mjs'),
+      stableNode: process.execPath,
+      packageJsonPath: path.join(staged40.versionDir, 'package.json'),
+    },
+    currentVersion: '0.4.0',
+    currentBuild: 400,
+    healthCheckImpl: async () => ({ ok: false, failures: ['dock'], checks: {} }),
+    reloadImpl: async () => {
+      stateInsideReload = readUpdateState(homeDir);
+      pointerInsideReload = readVersionPointer(homeDir);
+    },
+  });
+  await rbCoord.completePendingHealthCheck();
+  assert.equal(stateInsideReload.lifecycle, 'rolled-back');
+  assert.equal(stateInsideReload.pendingHealthCheck, false);
+  assert.equal(stateInsideReload.ownerPid, 0);
+  assert.equal(pointerInsideReload.active.version, '0.3.0');
+
+  // 3. Successful post-restart health check clears stale target/available/staged and prunes old downloads & extra versions
+  await activateManagedVersion({
+    homeDir,
+    versionDir: staged40.versionDir,
+    version: '0.4.0',
+    build: 400,
+    previous: { installKind: 'archive', version: '0.3.0', build: 300, rootPath: staged30.versionDir },
+    reloadImpl: async () => {},
+  });
+  fs.mkdirSync(oldExtraDir, { recursive: true });
+  fs.writeFileSync(path.join(dlDir, 'Codex-Prism-macOS-v0.4.0.zip'), zip40.bytes);
+  writeUpdateState({
+    ...createInitialUpdateState({ currentVersion: '0.4.0', currentBuild: 400, installKind: 'archive', rootPath: staged40.versionDir }),
+    lifecycle: 'applying',
+    phase: 'applying',
+    ownerPid: 999997,
+    available: '0.4.0',
+    target: { version: '0.4.0', build: 400 },
+    staged: { version: '0.4.0', build: 400, dir: staged40.versionDir },
+    previous: { installKind: 'archive', version: '0.3.0', build: 300, rootPath: staged30.versionDir },
+  }, homeDir);
+
+  const okCoord = createUpdateCoordinator({
+    homeDir,
+    origin: {
+      kind: 'archive',
+      managed: true,
+      repoRoot: staged40.versionDir,
+      stableRoot: staged40.versionDir,
+      stableCli: path.join(staged40.versionDir, 'bin', 'codex-prism.mjs'),
+      stableNode: process.execPath,
+      packageJsonPath: path.join(staged40.versionDir, 'package.json'),
+    },
+    currentVersion: '0.4.0',
+    currentBuild: 400,
+    healthCheckImpl: async () => ({ ok: true, failures: [], checks: {} }),
+  });
+  await okCoord.completePendingHealthCheck();
+  assert.equal(okCoord.state().lifecycle, 'succeeded');
+  assert.equal(okCoord.state().available, null);
+  assert.equal(okCoord.state().staged, null);
+  assert.deepEqual(fs.readdirSync(dlDir), []);
+  assert.equal(fs.existsSync(oldExtraDir), false);
+  assert.equal(fs.existsSync(staged40.versionDir), true);
+  assert.equal(fs.existsSync(staged30.versionDir), true);
+  // Dismissing after succeeded returns cleanly to idle (never stale ready!)
+  await okCoord.command(null, { action: 'dismiss' });
+  assert.equal(okCoord.state().lifecycle, 'idle');
+});
+
+test('updateModalView renders dedicated titles & error details for error phases and two-step rollback confirm', () => {
+  const viewsSrc = runtimeParts(dockParts);
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const classes = new Set();
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      className: '',
+      classList: { add: (c) => classes.add(c), has: (c) => classes.has(c) },
+      children: [],
+      textContent: '',
+      dataset: {},
+      style: {},
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      append(...items) {
+        for (const it of items) {
+          if (it == null || it === false) continue;
+          if (typeof it === 'string' || typeof it === 'number') node.textContent += String(it);
+          else node.children.push(it);
+        }
+      },
+    };
+    return node;
+  };
+  const allText = (root) => [root.textContent || '', ...(root.children || []).map(allText)].join(' ');
+  const ctx = vm.createContext({
+    doc: { createElement: makeEl, createElementNS: (_ns, tag) => makeEl(tag) },
+    win: {},
+    UI_VERSION: '0.3.1',
+    setAttr: (n, k, v) => { if (v != null) n.setAttribute(k, v); },
+    text: (zh) => zh,
+    config: createDefaultConfig(),
+    patchConfig: () => {},
+    navigator: { platform: 'MacIntel', userAgent: '', clipboard: { writeText: async () => {} } },
+    window: {}, document: {}, Object, Array, Set, Map, Number, Math, String, Boolean,
+  });
+  vm.runInContext(viewsSrc, ctx);
+  const renderModal = (update, extraUi = {}) => vm.runInContext('updateModalView', ctx)({
+    update,
+    updateLogs: null,
+    modalRollbackConfirm: false,
+    requestUpdate: () => {},
+    closeUpdateModal: () => {},
+    renderUpdateModal: () => {},
+    toast: () => {},
+    ...extraUi,
+  });
+
+  const incompatModal = renderModal({
+    phase: 'incompatible',
+    current: '0.3.0',
+    error: { code: 'incompatible', detail: 'minimumCodex: need 27.0.0, have 26.1209.41427' },
+  });
+  const incompatText = allText(incompatModal);
+  assert.match(incompatText, /当前环境不满足新版要求/);
+  assert.doesNotMatch(incompatText, /发现新版本 Codex Prism/);
+  assert.match(incompatText, /minimumCodex: need 27\.0\.0/);
+
+  const expiredModal = renderModal({ phase: 'expired', current: '0.3.0' });
+  assert.match(allText(expiredModal), /更新检查信息已过期/);
+
+  // Two-step rollback confirmation inside succeeded modal
+  const succInitial = renderModal({
+    phase: 'succeeded',
+    current: '0.3.1',
+    canRollback: true,
+    previous: { version: '0.3.0' },
+  });
+  assert.match(allText(succInitial), /恢复上一版 v0\.3\.0/);
+  assert.doesNotMatch(allText(succInitial), /确认恢复/);
+
+  const succConfirm = renderModal({
+    phase: 'succeeded',
+    current: '0.3.1',
+    canRollback: true,
+    previous: { version: '0.3.0' },
+  }, { modalRollbackConfirm: true });
+  assert.match(allText(succConfirm), /确认恢复/);
 });
 

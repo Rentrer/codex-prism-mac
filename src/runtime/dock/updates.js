@@ -40,62 +40,174 @@ function pickLocalizedNotes(releaseNotes) {
   return text(zh || en, en || zh);
 }
 
-function updateCard(ui) {
-  const state = ui.update || {};
+function stripNoisyNoteLines(raw) {
+  const lines = String(raw || '').split(/\r?\n/);
+  const kept = [];
+  for (const line of lines) {
+    const t = line.trim();
+    if (/^-{3,}$/.test(t)) continue;
+    if (/^\*\*\[(?:下载|Download)[^\]]*\]\(https?:\/\/[^)]+\)\*\*/i.test(t)) continue;
+    if (/^\[(?:中文指南|English guide|SHA-256|签名清单|完整安装包)[^\]]*\]\(https?:\/\/[^)]+\)(?:\s*[·|]\s*\[[^\]]+\]\([^)]+\))+$/i.test(t)) continue;
+    kept.push(line);
+  }
+  return kept.join('\n').trim();
+}
+
+function appendInlineMarkdown(parent, raw) {
+  const src = String(raw || '');
+  const tokenRe = /(\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((https:\/\/[^)\s]+)\))/g;
+  let last = 0;
+  let match;
+  while ((match = tokenRe.exec(src)) !== null) {
+    if (match.index > last) {
+      parent.append(src.slice(last, match.index));
+    }
+    if (match[2] !== undefined) {
+      parent.append(el('strong', 'um-bold', match[2]));
+    } else if (match[3] !== undefined) {
+      parent.append(el('code', 'um-code', match[3]));
+    } else if (match[4] !== undefined && match[5] !== undefined) {
+      const link = el('a', 'um-inline-link', match[4]);
+      link.href = match[5];
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      parent.append(link);
+    }
+    last = tokenRe.lastIndex;
+  }
+  if (last < src.length) parent.append(src.slice(last));
+}
+
+function renderMarkdownBlocks(rawText) {
+  const cleaned = stripNoisyNoteLines(rawText);
+  const frag = el('div', 'um-md');
+  if (!cleaned) return frag;
+  const lines = cleaned.split(/\r?\n/);
+  let listEl = null;
+  let quoteLines = [];
+
+  const flushList = () => {
+    if (listEl) {
+      frag.append(listEl);
+      listEl = null;
+    }
+  };
+  const flushQuote = () => {
+    if (!quoteLines.length) return;
+    const box = el('div', 'um-callout');
+    appendInlineMarkdown(box, quoteLines.join(' '));
+    frag.append(box);
+    quoteLines = [];
+  };
+
+  for (const rawLine of lines) {
+    const t = rawLine.trim();
+    if (!t) {
+      flushList();
+      flushQuote();
+      continue;
+    }
+    if (t.startsWith('>')) {
+      flushList();
+      quoteLines.push(t.replace(/^>\s*/, ''));
+      continue;
+    }
+    flushQuote();
+    const headingMatch = t.match(/^#{2,4}\s+(.+)$/);
+    if (headingMatch) {
+      flushList();
+      const h = el('h4', 'um-heading');
+      appendInlineMarkdown(h, headingMatch[1]);
+      frag.append(h);
+      continue;
+    }
+    const bulletMatch = t.match(/^(?:[-*•]|\d+\.)\s+(.+)$/);
+    if (bulletMatch) {
+      if (!listEl) listEl = el('ul', 'um-list');
+      const li = el('li', 'um-item');
+      appendInlineMarkdown(li, bulletMatch[1]);
+      listEl.append(li);
+      continue;
+    }
+    flushList();
+    const p = el('p', 'um-para');
+    appendInlineMarkdown(p, t);
+    frag.append(p);
+  }
+  flushList();
+  flushQuote();
+  return frag;
+}
+
+function collectReleaseEntries(state) {
+  const list = Array.isArray(state.changelog) && state.changelog.length
+    ? state.changelog
+    : (state.releaseNotes && (state.available || state.published)
+      ? [{
+          version: state.available || state.published,
+          date: typeof state.publishedAt === 'string' ? state.publishedAt.slice(0, 10) : '',
+          notes: state.releaseNotes,
+        }]
+      : []);
+  return list
+    .map(item => ({
+      version: item?.version || '',
+      date: item?.date || '',
+      text: pickLocalizedNotes(item?.notes || item?.releaseNotes),
+    }))
+    .filter(item => item.version && item.text);
+}
+
+function updateMessages(state) {
   const {
-    phase = 'idle',
     current = UI_VERSION,
     available,
     published,
     installKind = 'archive',
     hasVerifiedAsset = false,
-    releaseUrl = 'https://github.com/Rentrer/codex-prism-mac/releases',
-    releaseNotes = null,
-    upgradeCommand = '',
-    repoRoot = '',
     bytes = 0,
     totalBytes = 0,
-    progress = 0,
-    previous = null,
-    canRollback = false,
     staged = null,
+    skippedVersion = '',
   } = state;
-
-  const issuesUrl = 'https://github.com/Rentrer/codex-prism-mac/issues';
-  const busy = ['checking', 'downloading', 'verifying', 'applying', 'updating', 'restarting', 'health-check'].includes(phase);
   const isGitOrBrew = installKind === 'homebrew' || installKind === 'git';
   const isVerifiedZip = installKind === 'archive' && Boolean(hasVerifiedAsset);
   const viaLabel = installKind === 'homebrew'
     ? text('Homebrew 自动升级并热重启', 'Homebrew upgrade + auto reload')
     : installKind === 'git'
       ? text('Git 拉取并热重启', 'Git pull + auto reload')
-      : text('签名压缩包校验安装并热重启', 'Signed ZIP verify + auto reload');
+      : text('签名安装包在线热更新', 'Signed online hot-reload');
 
-  const messages = {
-    idle: [
-      '支持空闲时自动检查版本信息（不自动下载安装），也可随时手动检查正式版。',
-      'Checks release metadata when idle (never auto-downloads or installs), or check manually anytime.',
-    ],
+  return {
+    idle: skippedVersion
+      ? [
+          '已跳过 v' + skippedVersion + '（后台将静默忽略，手动检查可随时重新查看）。',
+          'Skipped v' + skippedVersion + ' (background checks stay quiet; manual checks still show it).',
+        ]
+      : [
+          '空闲时自动检查版本信息（不自动下载或安装），也可随时手动检查。',
+          'Checks release metadata when idle (never auto-downloads or installs), or check manually anytime.',
+        ],
     checking: ['正在检查正式版更新清单…', 'Checking for signed release updates…'],
     current: published && published !== current
       ? [
           '本机版本（v' + current + '）高于正式版 v' + published + '，无需更新。',
           'Your local build (v' + current + ') is newer than release v' + published + '.',
         ]
-      : ['已是最新版本。', 'You are up to date.'],
+      : ['当前已是最新版本。', 'You are up to date.'],
     available: isGitOrBrew
       ? [
-          '发现新版本 v' + available + '，支持一键统一升级（' + viaLabel + '），设置与壁纸将完整保留。',
-          'v' + available + ' is available. One-click unified upgrade (' + viaLabel + ') preserves all settings and wallpapers.',
+          '发现新版本 v' + available + '（' + viaLabel + '），设置与壁纸将完整保留。',
+          'v' + available + ' is available (' + viaLabel + '). Settings and wallpapers stay intact.',
         ]
       : isVerifiedZip
         ? [
-            '发现新版本 v' + available + '，点击即可在线下载校验并热更新（壁纸与设置完整保留，Codex 不会退出）。',
-            'v' + available + ' is available. Click to download, verify, and hot-reload online without quitting Codex.',
+            '发现新版本 v' + available + '，支持一键在线下载校验并热更新，Codex 不会退出。',
+            'v' + available + ' is available. One-click verified online hot-reload without quitting Codex.',
           ]
         : [
-            '发现新版本 v' + available + '。下载新版解压后双击 Codex-Prism-Manager.command 选 [1] 覆盖安装即可，壁纸与设置自动保留。',
-            'v' + available + ' is available. Download the archive and run Codex-Prism-Manager.command [1] to upgrade in place; settings and wallpapers stay intact.',
+            '发现新版本 v' + available + '。下载新版解压后运行 Codex-Prism-Manager.command [1] 即可原地升级。',
+            'v' + available + ' is available. Download the archive and run Codex-Prism-Manager.command [1] to upgrade in place.',
           ],
     downloading: [
       '正在下载 v' + (available || '') + '（' + formatByteSize(bytes) + (totalBytes ? ' / ' + formatByteSize(totalBytes) : '') + '）…',
@@ -110,7 +222,7 @@ function updateCard(ui) {
     ready: staged
       ? [
           'v' + (available || staged.version || '') + ' 已校验就绪。应用时只会重新加载 Prism，Codex 不会退出。',
-          'v' + (available || staged.version || '') + ' is verified and ready. Applying reloads Prism only without quitting Codex.',
+          'v' + (available || staged.version || '') + ' is verified and ready. Only Prism reloads; Codex will not quit.',
         ]
       : ['新版后台已就绪。', 'The new daemon is ready.'],
     'waiting-for-idle': [
@@ -142,7 +254,7 @@ function updateCard(ui) {
       'The new version could not start cleanly. Restored the previous working version.',
     ],
     manual: [
-      '当前为独立压缩包安装，请打开发布页下载新版，解压后双击 Codex-Prism-Manager.command 选 [1] 覆盖安装（无需先卸载旧版）。',
+      '当前为独立压缩包安装，请打开发布页下载新版，解压后双击 Codex-Prism-Manager.command 选 [1] 覆盖安装。',
       'Archive installation detected. Download the latest release and run Codex-Prism-Manager.command [1] to upgrade in place.',
     ],
     dirty: [
@@ -179,6 +291,41 @@ function updateCard(ui) {
     ],
     offline: ['守护进程未响应，请检查 Prism 是否正在运行。', 'No response from the Prism daemon.'],
   };
+}
+
+function makeUpdateLink(label, href, cls = 'chip link-chip') {
+  const link = el('a', cls, label);
+  link.href = href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return link;
+}
+
+function updateCard(ui) {
+  const state = ui.update || {};
+  const {
+    phase = 'idle',
+    current = UI_VERSION,
+    available,
+    installKind = 'archive',
+    hasVerifiedAsset = false,
+    releaseUrl = 'https://github.com/Rentrer/codex-prism-mac/releases',
+    upgradeCommand = '',
+    repoRoot = '',
+    progress = 0,
+    previous = null,
+    canRollback = false,
+    staged = null,
+    skippedVersion = '',
+    error = null,
+  } = state;
+
+  const issuesUrl = 'https://github.com/Rentrer/codex-prism-mac/issues';
+  const busy = ['checking', 'downloading', 'verifying', 'applying', 'updating', 'restarting', 'health-check'].includes(phase);
+  const isGitOrBrew = installKind === 'homebrew' || installKind === 'git';
+  const isVerifiedZip = installKind === 'archive' && Boolean(hasVerifiedAsset);
+  const messages = updateMessages(state);
+  const entries = collectReleaseEntries(state);
 
   const detail = note(text(...(messages[phase] || messages.idle)));
   detail.setAttribute('role', 'status');
@@ -204,15 +351,6 @@ function updateCard(ui) {
   check.disabled = busy;
   const actions = el('div', 'wrap update-actions', check);
 
-  const makeLink = (label, href) => {
-    const link = el('a', 'chip link-chip', label);
-    link.href = href;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    return link;
-  };
-
-  // Primary install/download actions
   if (phase === 'available' && available) {
     if (isGitOrBrew) {
       const label = text('一键升级到 v' + available, 'Upgrade to v' + available);
@@ -221,19 +359,26 @@ function updateCard(ui) {
         '确认将前后端统一升级到 v' + available + '？（将执行 ' + cmdPreview + ' 并自动热重启后台，壁纸与配置完整保留，无需重开 Codex）',
         'Upgrade both daemon and UI to v' + available + '? Runs ' + cmdPreview + ' and reloads automatically without restarting Codex.'
       );
-      const upBtn = button('chip primary', label, (ev) => {
+      actions.append(button('chip primary', label, (ev) => {
         if (ev.isTrusted) ui.ask(question, label, (event) => ui.requestUpdate(event, 'upgrade', available, current));
-      });
-      actions.append(upBtn);
+      }));
+      if (entries.length && ui.openUpdateModal) {
+        actions.append(button('chip', text('查看更新内容', 'Release notes'), () => ui.openUpdateModal()));
+      }
     } else if (isVerifiedZip) {
-      const updateBtn = button(
+      if (ui.openUpdateModal) {
+        actions.append(button('chip', text('查看更新', 'View update'), () => ui.openUpdateModal()));
+      }
+      actions.append(button(
         'chip primary',
         text('立即更新到 v' + available, 'Update to v' + available),
         (ev) => ui.requestUpdate(ev, 'apply', available, current)
-      );
-      actions.append(updateBtn);
+      ));
+    } else if (entries.length && ui.openUpdateModal) {
+      actions.append(button('chip primary', text('查看更新', 'View update'), () => ui.openUpdateModal()));
     }
   } else if (phase === 'downloading') {
+    if (ui.openUpdateModal) actions.append(button('chip', text('查看进度', 'Show window'), () => ui.openUpdateModal()));
     actions.append(button('chip', text('暂停下载', 'Pause'), (ev) => ui.requestUpdate(ev, 'pause', available, current)));
   } else if (phase === 'paused') {
     actions.append(
@@ -241,21 +386,28 @@ function updateCard(ui) {
       button('chip', text('取消', 'Cancel'), (ev) => ui.requestUpdate(ev, 'cancelDownload', available, current))
     );
   } else if (phase === 'ready' && staged && available) {
-    const label = text('立即应用 v' + available, 'Apply v' + available);
-    actions.append(button('chip primary', label, (ev) => ui.requestUpdate(ev, 'apply', available, current)));
+    if (ui.openUpdateModal) actions.append(button('chip', text('查看更新', 'View update'), () => ui.openUpdateModal()));
+    actions.append(button('chip primary', text('立即应用 v' + available, 'Apply v' + available), (ev) => ui.requestUpdate(ev, 'apply', available, current)));
   } else if (phase === 'waiting-for-idle') {
-    const forceLabel = text('仍然立即应用', 'Apply now anyway');
     actions.append(
-      button('chip primary', forceLabel, (ev) => ui.requestUpdate(ev, 'confirmBusy', available, current, { confirmBusy: true })),
+      button('chip primary', text('仍然立即应用', 'Apply now anyway'), (ev) => ui.requestUpdate(ev, 'confirmBusy', available, current, { confirmBusy: true })),
       button('chip', text('取消', 'Cancel'), (ev) => ui.requestUpdate(ev, 'cancelWait', available, current))
     );
   }
 
-  // Categorized failure recovery actions (Section 7)
+  if (skippedVersion && phase === 'idle' && !busy) {
+    actions.append(button(
+      'chip',
+      text('取消跳过 v' + skippedVersion, 'Unskip v' + skippedVersion),
+      (ev) => ui.requestUpdate(ev, 'unskip', skippedVersion, current)
+    ));
+  }
+
+  // Categorized failure recovery actions
   if (['network', 'timeout', 'rate', 'denied'].includes(phase)) {
     actions.append(
       button('chip primary', text('重试', 'Retry'), (ev) => ui.requestUpdate(ev, 'check')),
-      makeLink(text('打开发布页', 'Release page'), releaseUrl),
+      makeUpdateLink(text('打开发布页', 'Release page'), releaseUrl),
       button('chip', text('稍后', 'Later'), (ev) => ui.requestUpdate(ev, 'dismiss'))
     );
   } else if (phase === 'dirty') {
@@ -284,13 +436,13 @@ function updateCard(ui) {
   } else if (phase === 'rolled-back') {
     actions.append(
       button('chip', text('查看日志', 'View logs'), (ev) => ui.requestUpdate(ev, 'readLogs')),
-      makeLink(text('打开问题反馈', 'Report issue'), issuesUrl),
+      makeUpdateLink(text('打开问题反馈', 'Report issue'), issuesUrl),
       button('chip primary', text('知道了', 'Got it'), (ev) => ui.requestUpdate(ev, 'dismiss'))
     );
   } else if (['signature', 'checksum', 'manifest'].includes(phase)) {
     actions.append(
       button('chip primary', text('重新下载', 'Redownload'), (ev) => ui.requestUpdate(ev, hasVerifiedAsset ? 'redownload' : 'check', available, current)),
-      makeLink(text('打开发布页', 'Release page'), releaseUrl)
+      makeUpdateLink(text('打开发布页', 'Release page'), releaseUrl)
     );
   } else if (phase === 'failed' || phase === 'rollback' || phase === 'extract') {
     actions.append(button('chip', text('查看日志', 'View logs'), (ev) => ui.requestUpdate(ev, 'readLogs')));
@@ -304,12 +456,11 @@ function updateCard(ui) {
         }
       }));
     }
-    actions.append(makeLink(text('打开发布页', 'Release page'), releaseUrl));
-  } else if (releaseUrl && ['available', 'manual', 'incompatible'].includes(phase)) {
-    actions.append(makeLink(text('打开发布页', 'Release notes'), releaseUrl));
+    actions.append(makeUpdateLink(text('打开发布页', 'Release page'), releaseUrl));
+  } else if (releaseUrl && ['manual', 'incompatible'].includes(phase)) {
+    actions.append(makeUpdateLink(text('打开发布页', 'Release notes'), releaseUrl));
   }
 
-  // Manual rollback chip when a previous working version is available
   if (canRollback && previous?.version && previous.version !== current && !busy && !['rolled-back', 'waiting-for-idle'].includes(phase)) {
     const rbLabel = text('恢复上一版 v' + previous.version, 'Restore v' + previous.version);
     const rbQuestion = text(
@@ -323,7 +474,10 @@ function updateCard(ui) {
 
   const parts = [heading(text('软件更新', 'Software updates'), el('span', 'update-version', el('i'), 'v' + current)), autoCheckRow, detail];
 
-  // Progress bar for downloading / paused
+  if (error?.detail && ['incompatible', 'extract', 'rollback', 'failed'].includes(phase)) {
+    parts.push(el('code', 'um-err-detail', error.detail));
+  }
+
   if (phase === 'downloading' || phase === 'paused') {
     const fill = el('span', 'update-progress-fill');
     fill.style.width = Math.max(0, Math.min(100, Number(progress) || 0)) + '%';
@@ -335,17 +489,9 @@ function updateCard(ui) {
     parts.push(bar);
   }
 
-  // Localized release notes (safe text node only)
-  const noteText = pickLocalizedNotes(releaseNotes);
-  if (noteText && ['available', 'downloading', 'paused', 'downloaded', 'ready', 'waiting-for-idle'].includes(phase)) {
-    const notesBox = el('div', 'update-notes', noteText);
-    parts.push(notesBox);
-  }
-
   parts.push(actions);
 
-  // Inline log tail viewer when requested via [查看日志]
-  if (typeof ui.updateLogs === 'string') {
+  if (typeof ui.updateLogs === 'string' && !ui.isUpdateModalOpen?.()) {
     const logPre = el('pre', 'update-log-box', ui.updateLogs || text('暂无守护进程日志。', 'No daemon logs yet.'));
     const hideLogs = button('chip', text('收起日志', 'Hide logs'), () => ui.clearUpdateLogs());
     parts.push(logPre, el('div', 'wrap', hideLogs));
@@ -355,4 +501,307 @@ function updateCard(ui) {
   group.classList.add('update-card');
   group.dataset.phase = phase;
   return group;
+}
+
+function updateModalView(ui) {
+  const state = ui.update || {};
+  const {
+    phase = 'idle',
+    current = UI_VERSION,
+    available,
+    installKind = 'archive',
+    hasVerifiedAsset = false,
+    releaseUrl = 'https://github.com/Rentrer/codex-prism-mac/releases',
+    upgradeCommand = '',
+    repoRoot = '',
+    bytes = 0,
+    totalBytes = 0,
+    progress = 0,
+    previous = null,
+    canRollback = false,
+    staged = null,
+    error = null,
+  } = state;
+
+  const issuesUrl = 'https://github.com/Rentrer/codex-prism-mac/issues';
+  const isGitOrBrew = installKind === 'homebrew' || installKind === 'git';
+  const isVerifiedZip = installKind === 'archive' && Boolean(hasVerifiedAsset);
+  const messages = updateMessages(state);
+  const entries = collectReleaseEntries(state);
+  const targetVer = available || staged?.version || entries[0]?.version || '';
+
+  const titles = {
+    idle: ['软件更新', 'Software updates'],
+    checking: ['正在检查更新…', 'Checking for updates…'],
+    current: ['当前已是最新版本', 'You are up to date'],
+    available: ['发现新版本 Codex Prism', 'A new version of Codex Prism is available'],
+    ready: ['更新已就绪', 'Update verified and ready'],
+    downloading: ['正在下载更新…', 'Downloading update…'],
+    paused: ['更新下载已暂停', 'Download paused'],
+    downloaded: ['正在校验更新包…', 'Verifying update package…'],
+    verifying: ['正在校验签名与界面代码…', 'Verifying signature and bundle…'],
+    applying: ['正在热更新 Codex Prism…', 'Hot-reloading Codex Prism…'],
+    updating: ['正在升级 Codex Prism…', 'Upgrading Codex Prism…'],
+    restarting: ['正在等待新版后台接管…', 'Waiting for new daemon…'],
+    'health-check': ['正在检查运行健康状态…', 'Running health checks…'],
+    'waiting-for-idle': ['检测到 Codex 正在执行任务', 'Codex task in progress'],
+    succeeded: ['Codex Prism 已更新至最新版', 'Codex Prism is up to date'],
+    'rolled-back': ['已恢复到上一个可用版本', 'Restored previous version'],
+    manual: ['需要手动下载安装', 'Manual download required'],
+    dirty: ['检测到 Git 工作区有未提交修改', 'Uncommitted Git changes'],
+    network: ['暂时无法连接更新服务器', 'Unable to reach update server'],
+    timeout: ['连接更新服务器超时', 'Update connection timed out'],
+    denied: ['更新服务器拒绝访问', 'Update server access denied'],
+    rate: ['更新请求暂时受限', 'Update server rate limited'],
+    unpublished: ['暂未找到正式发布版本', 'No published release found'],
+    incompatible: ['当前环境不满足新版要求', 'Environment requirements not met'],
+    expired: ['更新检查信息已过期', 'Update offer expired'],
+    extract: ['更新包安全解压校验未通过', 'Archive safety check failed'],
+    checksum: ['更新包完整性校验未通过', 'Integrity check failed'],
+    signature: ['更新包签名校验未通过', 'Signature verification failed'],
+    manifest: ['更新清单校验未通过', 'Manifest verification failed'],
+    rollback: ['自动回滚未能完成', 'Rollback could not complete'],
+    offline: ['守护进程未响应', 'Prism daemon is offline'],
+    failed: ['更新未能完成', 'Update did not complete'],
+  };
+
+  const titleText = text(...(titles[phase] || ['软件更新', 'Software updates']));
+  const inProgress = ['downloading', 'paused', 'downloaded', 'verifying', 'applying', 'updating', 'restarting', 'health-check'].includes(phase);
+  const subtitleText = inProgress && targetVer
+    ? text(
+        '正在从 v' + current + ' 更新到 v' + targetVer + ' — 应用时只会重新加载 Prism，Codex 不会退出。',
+        'Updating from v' + current + ' to v' + targetVer + ' — only Prism reloads; Codex stays open.'
+      )
+    : ['available', 'ready', 'manual', 'waiting-for-idle'].includes(phase) && targetVer
+      ? text(
+          'Codex Prism v' + targetVer + ' 现已可用 — 当前版本为 v' + current + '。应用时只会重新加载 Prism，Codex 不会退出。',
+          'Codex Prism v' + targetVer + ' is available — you have v' + current + '. Only Prism reloads; Codex stays open.'
+        )
+      : text(...(messages[phase] || messages.idle));
+
+  const appIcon = el('div', 'um-app-icon', mark());
+  const metaPills = el('div', 'um-pills');
+  if (targetVer && phase !== 'succeeded') {
+    metaPills.append(el('span', 'um-pill is-accent', 'v' + current + ' → v' + targetVer));
+  } else {
+    metaPills.append(el('span', 'um-pill is-accent', 'v' + current));
+  }
+  if (entries.length > 1) {
+    metaPills.append(el('span', 'um-pill', text('汇总 ' + entries.length + ' 个版本更新', entries.length + ' releases combined')));
+  }
+  if (totalBytes > 0) {
+    metaPills.append(el('span', 'um-pill', formatByteSize(totalBytes)));
+  }
+
+  const closeBtn = action('close', text('关闭', 'Close'), () => ui.closeUpdateModal?.());
+  closeBtn.classList.add('um-close');
+  const headText = el('div', 'um-head-text', el('h2', 'um-title', titleText), el('p', 'um-subtitle', subtitleText), metaPills);
+  const header = el('header', 'um-header', appIcon, headText, closeBtn);
+
+  const body = el('div', 'um-body');
+
+  // Active progress / pipeline indicator
+  if (inProgress) {
+    const stepIdx = phase === 'downloading' || phase === 'paused' ? 0
+      : (phase === 'downloaded' || phase === 'verifying') ? 1
+      : (phase === 'applying' || phase === 'updating' || phase === 'restarting') ? 2 : 3;
+    const stepNames = [
+      text('下载', 'Download'),
+      text('验签编译', 'Verify'),
+      text('热重载', 'Hot reload'),
+      text('健康检查', 'Health check'),
+    ];
+    const stepsRow = el('div', 'um-steps');
+    stepNames.forEach((lbl, i) => {
+      const st = el('span', 'um-step' + (i < stepIdx ? ' is-done' : i === stepIdx ? ' is-active' : ''), (i < stepIdx ? '✓ ' : '') + lbl);
+      stepsRow.append(st);
+    });
+    const statusBox = el('div', 'um-status-panel', stepsRow, el('p', 'um-status-note', text(...(messages[phase] || messages.applying))));
+    if (phase === 'downloading' || phase === 'paused') {
+      const pct = Math.max(0, Math.min(100, Number(progress) || 0));
+      const fill = el('span', 'update-progress-fill');
+      fill.style.width = pct + '%';
+      const bar = el('div', 'update-progress', fill);
+      bar.setAttribute('role', 'progressbar');
+      bar.setAttribute('aria-valuemin', '0');
+      bar.setAttribute('aria-valuemax', '100');
+      bar.setAttribute('aria-valuenow', String(pct));
+      const metrics = el('div', 'um-progress-meta',
+        el('span', '', formatByteSize(bytes) + (totalBytes ? ' / ' + formatByteSize(totalBytes) : '')),
+        el('span', '', pct + '%')
+      );
+      statusBox.append(bar, metrics);
+    }
+    body.append(statusBox);
+  } else if (phase === 'waiting-for-idle') {
+    body.append(el('div', 'um-banner is-warn',
+      el('strong', '', text('检测到有任务正在运行或正在输入', 'Active Codex task or typing detected')),
+      el('p', '', text('建议等任务完成后自动应用更新，也可点击下方「仍然立即应用」。更新过程中 Codex 不会退出。', 'Prism will apply automatically once idle, or click Apply now anyway. Codex will not quit.'))
+    ));
+  } else if (phase === 'succeeded') {
+    body.append(el('div', 'um-banner is-ok',
+      el('strong', '', text('已热切换到 v' + current, 'Hot-reloaded to v' + current)),
+      el('p', '', text('全部窗口、草稿、壁纸与配置均已保留。下次启动 Codex (Prism) 也会直接使用此版本。', 'All windows, drafts, wallpapers, and settings were preserved.'))
+    ));
+  } else if (['rolled-back', 'dirty', 'network', 'timeout', 'denied', 'rate', 'checksum', 'signature', 'manifest', 'extract', 'failed', 'rollback', 'incompatible', 'expired', 'unpublished', 'offline'].includes(phase)) {
+    const errBanner = el('div', 'um-banner is-err',
+      el('strong', '', titleText),
+      el('p', '', text(...(messages[phase] || messages.failed)))
+    );
+    if (error?.detail) {
+      errBanner.append(el('code', 'um-err-detail', error.detail));
+    }
+    body.append(errBanner);
+  }
+
+  // Multi-version structured release notes area
+  if (entries.length > 0 && !['dirty', 'network', 'timeout', 'denied', 'rate'].includes(phase)) {
+    const notesLabel = entries.length > 1
+      ? text('更新内容（包含 ' + entries.length + ' 个版本）', 'Release notes (' + entries.length + ' versions)')
+      : text('更新内容', 'Release notes');
+    const scroll = el('div', 'um-notes-scroll');
+    entries.forEach((entry, idx) => {
+      const verHead = el('div', 'um-ver-head',
+        el('span', 'um-ver-badge' + (idx === 0 ? ' is-latest' : ''), 'v' + entry.version),
+        entry.date ? el('span', 'um-ver-date', entry.date) : null
+      );
+      const block = el('section', 'um-ver-block', verHead, renderMarkdownBlocks(entry.text));
+      scroll.append(block);
+    });
+    body.append(el('div', 'um-notes-section', el('div', 'um-notes-label', notesLabel), scroll));
+  }
+
+  if (typeof ui.updateLogs === 'string') {
+    const logPre = el('pre', 'update-log-box um-log-box', ui.updateLogs || text('暂无守护进程日志。', 'No daemon logs yet.'));
+    body.append(logPre);
+  }
+
+  // Classic macOS Sparkle split footer: Left (Skip / Secondary) | Right (Remind Later + Primary Install)
+  const left = el('div', 'um-footer-left');
+  const right = el('div', 'um-footer-right');
+
+  if (phase === 'available' && targetVer) {
+    left.append(
+      button('chip um-ghost', text('跳过此版本', 'Skip this version'), (ev) => ui.requestUpdate(ev, 'skip', targetVer, current)),
+      makeUpdateLink(text('发布页 ↗', 'Release page ↗'), releaseUrl, 'chip um-ghost link-chip')
+    );
+    right.append(button('chip', text('稍后提醒', 'Remind me later'), (ev) => {
+      ui.requestUpdate(ev, 'remindLater', targetVer, current);
+      ui.closeUpdateModal?.();
+    }));
+    if (isVerifiedZip) {
+      right.append(button('chip primary', text('立即更新', 'Install update'), (ev) => ui.requestUpdate(ev, 'apply', targetVer, current)));
+    } else if (isGitOrBrew) {
+      right.append(button('chip primary', text('一键升级到 v' + targetVer, 'Upgrade to v' + targetVer), (ev) => ui.requestUpdate(ev, 'upgrade', targetVer, current)));
+    } else {
+      right.append(makeUpdateLink(text('前往发布页下载', 'Download on GitHub'), releaseUrl, 'chip primary link-chip'));
+    }
+  } else if (phase === 'ready' && staged && targetVer) {
+    left.append(button('chip um-ghost', text('跳过此版本', 'Skip this version'), (ev) => ui.requestUpdate(ev, 'skip', targetVer, current)));
+    right.append(
+      button('chip', text('稍后提醒', 'Remind me later'), () => ui.closeUpdateModal?.()),
+      button('chip primary', text('立即应用', 'Apply update'), (ev) => ui.requestUpdate(ev, 'apply', targetVer, current))
+    );
+  } else if (phase === 'downloading') {
+    left.append(el('span', 'um-hint-inline', text('关闭窗口后会在后台继续下载', 'Continues in background if closed')));
+    right.append(
+      button('chip', text('暂停下载', 'Pause'), (ev) => ui.requestUpdate(ev, 'pause', targetVer, current)),
+      button('chip', text('收起窗口', 'Hide'), () => ui.closeUpdateModal?.())
+    );
+  } else if (phase === 'paused') {
+    left.append(button('chip um-ghost', text('取消下载', 'Cancel download'), (ev) => ui.requestUpdate(ev, 'cancelDownload', targetVer, current)));
+    right.append(
+      button('chip', text('稍后提醒', 'Later'), () => ui.closeUpdateModal?.()),
+      button('chip primary', text('继续更新', 'Resume update'), (ev) => ui.requestUpdate(ev, 'apply', targetVer, current))
+    );
+  } else if (phase === 'waiting-for-idle') {
+    left.append(button('chip um-ghost', text('取消等待', 'Cancel'), (ev) => ui.requestUpdate(ev, 'cancelWait', targetVer, current)));
+    right.append(
+      button('chip', text('等空闲自动应用', 'Wait until idle'), () => ui.closeUpdateModal?.()),
+      button('chip primary', text('仍然立即应用', 'Apply now anyway'), (ev) => ui.requestUpdate(ev, 'confirmBusy', targetVer, current, { confirmBusy: true }))
+    );
+  } else if (inProgress) {
+    left.append(el('span', 'um-hint-inline', text('正在自动处理，无需退出 Codex…', 'Running automatically without quitting Codex…')));
+    right.append(button('chip', text('后台运行', 'Hide'), () => ui.closeUpdateModal?.()));
+  } else if (phase === 'succeeded') {
+    if (canRollback && previous?.version && previous.version !== current) {
+      if (ui.modalRollbackConfirm) {
+        left.append(
+          el('span', 'um-hint-inline', text('确认恢复到 v' + previous.version + '？（Codex 不退出）', 'Restore v' + previous.version + '?')),
+          button('chip', text('取消', 'Cancel'), () => {
+            ui.modalRollbackConfirm = false;
+            ui.renderUpdateModal?.();
+          }),
+          button('chip primary', text('确认恢复', 'Confirm restore'), (ev) => {
+            ui.modalRollbackConfirm = false;
+            ui.requestUpdate(ev, 'rollback', previous.version, current);
+          })
+        );
+      } else {
+        left.append(button('chip um-ghost', text('恢复上一版 v' + previous.version, 'Restore v' + previous.version), () => {
+          ui.modalRollbackConfirm = true;
+          ui.renderUpdateModal?.();
+        }));
+      }
+    }
+    right.append(button('chip primary', text('完成', 'Done'), () => ui.closeUpdateModal?.()));
+  } else if (phase === 'rolled-back') {
+    left.append(
+      button('chip', text('查看日志', 'View logs'), (ev) => ui.requestUpdate(ev, 'readLogs')),
+      makeUpdateLink(text('问题反馈 ↗', 'Report issue ↗'), issuesUrl, 'chip um-ghost link-chip')
+    );
+    right.append(button('chip primary', text('知道了', 'Got it'), (ev) => {
+      ui.requestUpdate(ev, 'dismiss');
+      ui.closeUpdateModal?.();
+    }));
+  } else if (['checksum', 'signature', 'manifest'].includes(phase)) {
+    left.append(makeUpdateLink(text('打开发布页 ↗', 'Release page ↗'), releaseUrl, 'chip um-ghost link-chip'));
+    right.append(
+      button('chip', text('关闭', 'Close'), () => ui.closeUpdateModal?.()),
+      button('chip primary', text('重新下载', 'Redownload'), (ev) => ui.requestUpdate(ev, hasVerifiedAsset ? 'redownload' : 'check', targetVer, current))
+    );
+  } else if (['network', 'timeout', 'denied', 'rate'].includes(phase)) {
+    left.append(makeUpdateLink(text('打开发布页 ↗', 'Release page ↗'), releaseUrl, 'chip um-ghost link-chip'));
+    right.append(
+      button('chip', text('稍后', 'Later'), (ev) => { ui.requestUpdate(ev, 'dismiss'); ui.closeUpdateModal?.(); }),
+      button('chip primary', text('重试', 'Retry'), (ev) => ui.requestUpdate(ev, 'check'))
+    );
+  } else if (phase === 'dirty') {
+    if (repoRoot) {
+      left.append(button('chip', text('复制仓库路径', 'Copy repo path'), async () => {
+        try { await navigator.clipboard.writeText(repoRoot); ui.toast(text('已复制仓库路径', 'Repository path copied')); } catch {}
+      }));
+    }
+    right.append(
+      button('chip', text('复制检查命令', 'Copy status cmd'), async () => {
+        try { await navigator.clipboard.writeText('git status --short'); ui.toast(text('已复制 git status --short', 'Copied git status --short')); } catch {}
+      }),
+      button('chip primary', text('知道了', 'Close'), (ev) => { ui.requestUpdate(ev, 'dismiss'); ui.closeUpdateModal?.(); })
+    );
+  } else {
+    left.append(
+      button('chip', text('查看日志', 'View logs'), (ev) => ui.requestUpdate(ev, 'readLogs')),
+      makeUpdateLink(text('打开发布页 ↗', 'Release page ↗'), releaseUrl, 'chip um-ghost link-chip')
+    );
+    if (upgradeCommand) {
+      right.append(button('chip', text('复制升级命令', 'Copy command'), async () => {
+        try { await navigator.clipboard.writeText(upgradeCommand); ui.toast(text('已复制升级命令', 'Upgrade command copied')); } catch {}
+      }));
+    }
+    right.append(button('chip primary', text('关闭', 'Close'), () => ui.closeUpdateModal?.()));
+  }
+
+  const footer = el('footer', 'um-footer', left, right);
+  const winBox = el('section', 'um-window', header, body, footer);
+  winBox.setAttribute('role', 'dialog');
+  winBox.setAttribute('aria-modal', 'true');
+  winBox.setAttribute('aria-label', titleText);
+  winBox.dataset.phase = phase;
+  winBox.tabIndex = -1;
+
+  const backdrop = el('div', 'um-backdrop', winBox);
+  backdrop.onclick = (ev) => {
+    if (ev.target === backdrop) ui.closeUpdateModal?.();
+  };
+  return backdrop;
 }

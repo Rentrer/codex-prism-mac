@@ -23,9 +23,10 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_PUBLISHER_PUB_PATH = path.join(__dirname, 'publisher.pub');
 export const MANIFEST_SIGNING_DOMAIN = 'codex-prism-release-manifest-v1\n';
-export const MAX_MANIFEST_BYTES = 256 * 1024;
+export const MAX_MANIFEST_BYTES = 512 * 1024;
 export const MAX_ASSET_BYTES = 256 * 1024 * 1024;
 const MAX_RELEASE_NOTE_CHARS = 16 * 1024;
+const MAX_CHANGELOG_ITEMS = 16;
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 
 export function makeUpdateError(code, detail = '', extra = {}) {
@@ -237,6 +238,43 @@ function validateAsset(raw, index) {
   });
 }
 
+function validateChangelog(rawChangelog) {
+  if (rawChangelog === undefined || rawChangelog === null) return Object.freeze([]);
+  if (!Array.isArray(rawChangelog) || rawChangelog.length > MAX_CHANGELOG_ITEMS) {
+    throw makeUpdateError('manifest', `changelog must be an array of at most ${MAX_CHANGELOG_ITEMS} entries`);
+  }
+  const seen = new Set();
+  const normalized = [];
+  for (let i = 0; i < rawChangelog.length; i++) {
+    const item = rawChangelog[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw makeUpdateError('manifest', `changelog entry #${i} must be an object`);
+    }
+    const ver = String(item.version || '').trim();
+    if (!validVersion(ver)) {
+      throw makeUpdateError('manifest', `Invalid changelog entry version: ${ver}`);
+    }
+    if (seen.has(ver)) {
+      throw makeUpdateError('manifest', `Duplicate changelog entry version: ${ver}`);
+    }
+    seen.add(ver);
+    const date = typeof item.date === 'string'
+      ? item.date.trim().slice(0, 32)
+      : '';
+    if (date && !/^\d{4}-\d{2}-\d{2}(?:T[\d:.+-]+Z?)?$/.test(date)) {
+      throw makeUpdateError('manifest', `Invalid changelog entry date for v${ver}`);
+    }
+    const notes = normalizeReleaseNotes(item.notes ?? item.releaseNotes);
+    normalized.push(Object.freeze({
+      version: ver,
+      date,
+      notes: Object.freeze(notes),
+    }));
+  }
+  normalized.sort((a, b) => compare(b.version, a.version));
+  return Object.freeze(normalized);
+}
+
 function validateAssets(rawAssets) {
   let list = [];
   if (Array.isArray(rawAssets)) {
@@ -338,6 +376,7 @@ export function validateManifestBody(raw) {
     throw makeUpdateError('manifest', `Invalid runtimeProtocol: ${runtimeProtocol}`);
   }
   const releaseNotes = normalizeReleaseNotes(raw.releaseNotes);
+  const changelog = validateChangelog(raw.changelog);
   const defaultReleaseUrl = `https://github.com/${PROJECT}/releases/tag/v${version}`;
   let releaseUrl = defaultReleaseUrl;
   if (raw.releaseUrl !== undefined && raw.releaseUrl !== '') {
@@ -366,6 +405,7 @@ export function validateManifestBody(raw) {
     configSchema,
     runtimeProtocol,
     releaseNotes: Object.freeze(releaseNotes),
+    changelog,
     releaseUrl,
     assets,
   });
@@ -392,6 +432,13 @@ export function signReleaseManifest(manifestBody, privateKey) {
     configSchema: normalized.configSchema,
     runtimeProtocol: normalized.runtimeProtocol,
     releaseNotes: { ...normalized.releaseNotes },
+    ...(normalized.changelog.length ? {
+      changelog: normalized.changelog.map(entry => ({
+        version: entry.version,
+        ...(entry.date ? { date: entry.date } : {}),
+        notes: { ...entry.notes },
+      })),
+    } : {}),
     releaseUrl: normalized.releaseUrl,
     assets: normalized.assets.map(a => ({ ...a })),
   };
@@ -496,6 +543,35 @@ export function selectReleaseNote(releaseNotes, language = 'zh-CN') {
   if (isZh && releaseNotes['zh-CN']) return releaseNotes['zh-CN'];
   if (!isZh && releaseNotes.en) return releaseNotes.en;
   return releaseNotes['zh-CN'] || releaseNotes.en || Object.values(releaseNotes)[0] || '';
+}
+
+export function collectMissedChangelog(manifest, currentVersion = '') {
+  if (!manifest || typeof manifest !== 'object') return [];
+  const hasCur = Boolean(currentVersion && validVersion(currentVersion));
+  const list = Array.isArray(manifest.changelog) ? manifest.changelog : [];
+  const filtered = list
+    .filter(item => {
+      if (!item?.version || !validVersion(item.version)) return false;
+      if (manifest.version && validVersion(manifest.version) && compare(item.version, manifest.version) > 0) return false;
+      if (hasCur && compare(item.version, currentVersion) <= 0) return false;
+      return true;
+    })
+    .sort((a, b) => compare(b.version, a.version))
+    .map(item => ({
+      version: item.version,
+      date: item.date || '',
+      notes: { ...item.notes },
+    }));
+
+  if (filtered.length > 0) return filtered;
+  if (manifest.version && manifest.releaseNotes) {
+    return [{
+      version: manifest.version,
+      date: typeof manifest.publishedAt === 'string' ? manifest.publishedAt.slice(0, 10) : '',
+      notes: { ...manifest.releaseNotes },
+    }];
+  }
+  return [];
 }
 
 export function verifyReleaseManifest(rawInput, {

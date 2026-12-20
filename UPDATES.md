@@ -14,12 +14,23 @@
 
 1. 打开 Prism Dock（**⌥ + ⇧ + P**）→ **系统 → 软件更新**。
 2. 开启 **自动检查更新** 后，后台仅在 Codex 空闲时静默检查签名版本清单（不自动下载或安装，也不抢焦点）。
-3. 发现新版本后点击 **「立即更新到 vX.Y.Z」**：
+3. 手动检查发现新版本后将弹出独立的 macOS 风格更新浮窗，汇总当前版本到最新版之间的跨版本更新说明，支持 **跳过此版本**（仅后台静默，新版本发布后自动解除，也可随时在 Dock 取消跳过）、**稍后提醒** 与 **立即更新**：
    - 自动在线下载（支持暂停与断点续传，临时网络故障时可回退至维护者官方镜像）
    - 严格校验 **Ed25519 签名**、**SHA-256**、安全解压与新进程编译
    - 自动切换版本目录并热重载后台与页面，**Codex 不会退出**，已打开窗口、草稿、壁纸与配置完整保留
    - 若检测到 Codex 正在执行任务或正在输入，会先提醒并支持任务结束后自动应用
-   - 若新版健康检查未通过，自动回滚到上一个可用版本，也可随时手动「恢复上一版」
+   - 重启后自动执行 8 项运行时健康检查（无论从 Dock、管理工具还是 CLI 升级均执行）：通过后自动清理旧下载包与过期版本目录并弹出热更新完成提示；若健康检查未通过则自动回滚并弹窗告警，也可随时手动「恢复上一版」
+
+### 终端命令（CLI）
+
+```bash
+node bin/codex-prism.mjs update status      # 查看持久化更新状态 (~/.codex-prism/update/state.json)
+node bin/codex-prism.mjs update check       # 检查签名更新清单
+node bin/codex-prism.mjs update apply       # 下载、验签、热切换并执行 8 项健康检查
+node bin/codex-prism.mjs update skip        # 跳过当前检测到的版本
+node bin/codex-prism.mjs update unskip      # 取消跳过
+node bin/codex-prism.mjs update rollback    # 恢复到上一个可用版本
+```
 
 ### 开发者源码模式（Git）
 
@@ -34,7 +45,7 @@ git fetch origin --tags && git merge --ff-only refs/tags/vX.Y.Z && npm run insta
 ### English
 
 - **Recommended (Managed ZIP & In-App Online Updates)** — Download the release ZIP once and run `Codex-Prism-Manager.command` (**[1]**) or `npm run install:codex` with Node.js 22+. Prism copies its runtime into `~/.codex-prism/update/versions/` so you can safely delete the unzipped download folder while keeping all settings and wallpapers under `~/.codex-prism/`.
-- **One-Click Hot Reload Updates** — Open Prism Dock (**⌥ + ⇧ + P**) → **System → Software updates**. Click **Check for updates** (or enable idle-only **Auto-check updates**), then click **Update to vX.Y.Z**. Prism downloads with resume support, verifies the Ed25519 signature and SHA-256 checksum, extracts safely, switches the active version pointer, runs post-update health checks, and hot-reloads without quitting Codex — rolling back automatically if anything fails to start.
+- **One-Click Hot Reload Updates** — Open Prism Dock (**⌥ + ⇧ + P**) → **System → Software updates**. Manual checks open a standalone macOS-style update window with aggregated multi-version release notes, **Skip this version** (silences background auto-checks only, auto-clears on newer releases, and can be unskipped anytime), **Remind me later**, and **Install update**. Prism downloads with resume support, verifies the Ed25519 signature and SHA-256 checksum, extracts safely, switches the active version pointer, runs 8-point post-update health checks (across Dock, Manager, and CLI upgrades), prunes stale download/version caches on success, and hot-reloads without quitting Codex — rolling back automatically if anything fails to start.
 - **Git Developer Checkout** — Cloned `.git` checkouts remain untouched on disk and protect uncommitted local edits (`dirty` check) before fast-forwarding to a signed tag.
 
 ---

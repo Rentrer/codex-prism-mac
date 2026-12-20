@@ -287,11 +287,15 @@ export async function stageZipVersion({
 
 export function pruneOldManagedVersions(homeDir = os.homedir(), keepDirs = []) {
   const paths = ensureUpdateDirs(homeDir);
-  const keep = new Set(keepDirs.filter(Boolean).map(p => path.resolve(p)));
+  const canonical = (p) => {
+    const resolved = path.resolve(p);
+    try { return fs.realpathSync(resolved); } catch { return resolved; }
+  };
+  const keep = new Set(keepDirs.filter(Boolean).map(canonical));
   const removed = [];
   for (const ent of fs.readdirSync(paths.updateVersionsDir, { withFileTypes: true })) {
     const full = path.resolve(paths.updateVersionsDir, ent.name);
-    if (keep.has(full)) continue;
+    if (keep.has(canonical(full))) continue;
     try {
       fs.rmSync(full, { recursive: true, force: true });
       removed.push(full);
@@ -356,16 +360,24 @@ export async function rollbackManagedVersion({
   }
   const prevOrigin = createManagedVersionOrigin(target.rootPath, nodeExe);
   await verifyImpl(prevOrigin, target.version);
-  await reloadImpl(prevOrigin, target.version);
 
   const restored = {
     ...target,
     restoredAt: new Date().toISOString(),
   };
+  // Persist version pointer BEFORE triggering self-reload because the reload helper
+  // stops the current daemon process before returning.
   const nextPointer = writeVersionPointer({
     active: restored,
     previous: pointer.active && pointer.active.rootPath !== restored.rootPath ? pointer.active : null,
     history: [...(pointer.history || []), { ...restored, rolledBack: true }].slice(-10),
   }, homeDir);
+
+  try {
+    await reloadImpl(prevOrigin, target.version);
+  } catch (err) {
+    try { writeVersionPointer(pointer, homeDir); } catch {}
+    throw err;
+  }
   return { ok: true, restored, origin: prevOrigin, pointer: nextPointer };
 }

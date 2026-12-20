@@ -6,12 +6,12 @@ function mountConversation() {
     pendingScan: false, taskTimer: 0, resting: false, awaitingComposer: true, shellDirty: false };
   const scene = { skyKey: '', tideAt: 0, sky: null, rim: null, glyphs: null, frameId: 0, last: 0, wakeUntil: 0, rimDirty: true,
     paneRect: null, needsPaint: false, centeredHome: null };
-  const activity = { scrolled: false, pickerOpen: false, away: false, typing: false, composing: false, scrollingList: false };
+  const activity = { scrolled: false, pickerOpen: false, away: false, typing: false, updateTyping: false, composing: false, scrollingList: false };
   const publishActivity = () => {
     if (disposed) return;
     win.__codexPrismActivity = {
       busy: Boolean(session.streaming),
-      typing: Boolean(activity.typing || activity.composing),
+      typing: Boolean(activity.typing || activity.updateTyping || activity.composing),
     };
   };
   publishActivity();

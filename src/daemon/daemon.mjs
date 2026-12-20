@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CdpSession, listEligiblePages } from '../cdp/transport.mjs';
 import { appendLog, ensureDataDirs, readConfig, writeRuntimeState } from '../config/store.mjs';
-import { discoverActiveCodexEndpoint, verifyLoopbackEndpoint } from '../platform/codex-env.mjs';
+import { discoverActiveCodexEndpoint, probeCodexPackageSync, verifyLoopbackEndpoint } from '../platform/codex-env.mjs';
 import { createHomeStatsReader } from './codex-home-stats.mjs';
 import { compileRuntimeBundle } from '../runtime/bundle-compiler.mjs';
 import { createFullUpdater } from '../updates/full-updater.mjs';
@@ -79,6 +79,13 @@ export async function runDaemon({ homeDir = os.homedir() } = {}, io = connection
   const updater = createFullUpdater({
     homeDir,
     compatMode: false,
+    getCodexVersion() {
+      try {
+        return probeCodexPackageSync({ homeDir })?.version || '';
+      } catch {
+        return '';
+      }
+    },
     log(line) {
       appendLog(`Updater: ${line}`, homeDir);
     },

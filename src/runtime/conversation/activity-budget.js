@@ -3,7 +3,7 @@ function createConversationBudget(session, scene, activity, {
   feedback, controls, readingClock, glass, scheduleScan, visuals, onTurnChange, onActivityChange,
 }) {
   const { cancelDraw, syncRim, stopDrift, syncDrift, wake } = visuals;
-  let holdUntil = 0, idleTimer = 0, inChat = false, composing = false, typeTimer = 0;
+  let holdUntil = 0, idleTimer = 0, inChat = false, composing = false, typeTimer = 0, updateTypeTimer = 0;
   const settle = createScrollSettle(() => { endScroll(); resume(); });
   const paused = () => activity.scrolled || activity.pickerOpen || !!idleTimer || activity.away || activity.typing;
   function focusBudget() {
@@ -92,8 +92,18 @@ function createConversationBudget(session, scene, activity, {
        (node!==doc && !session.pane.contains(node) && !node.contains?.(session.pane)))return;
     beginScroll(true);
   }
-  function endTyping() {
-    if (!activity.typing && !activity.composing) return;
+  function endUpdateTyping() {
+    clearTimeout(updateTypeTimer); updateTypeTimer = 0;
+    if (!activity.updateTyping) return;
+    activity.updateTyping = false;
+    onActivityChange?.();
+  }
+  function endTyping(all = true) {
+    if (all) {
+      clearTimeout(updateTypeTimer); updateTypeTimer = 0;
+      activity.updateTyping = false;
+    }
+    if (!activity.typing && !activity.composing && !all) return;
     clearTimeout(typeTimer); typeTimer=0;
     composing=activity.composing=activity.typing=false;
     paper.typing(false);
@@ -105,6 +115,11 @@ function createConversationBudget(session, scene, activity, {
     if (ev.type==='input' || ev.type==='compositionstart') readingClock.touch();
     if (ev.type==='compositionstart') { composing=activity.composing=true; onActivityChange?.(); }
     if (ev.type==='compositionend') { composing=activity.composing=false; onActivityChange?.(); }
+    if (ev.target.closest?.(editorSel)) {
+      if (!activity.updateTyping) { activity.updateTyping = true; onActivityChange?.(); }
+      clearTimeout(updateTypeTimer);
+      if (!composing) updateTypeTimer = setTimeout(endUpdateTyping, 1500);
+    }
     if (ev.type==='input') hold(180);
     if (!config.inputPriority || !ev.target.closest?.(editorSel)) return;
     if (!activity.typing) {
@@ -114,12 +129,12 @@ function createConversationBudget(session, scene, activity, {
       hold(180);
     }
     clearTimeout(typeTimer);
-    if (!composing) typeTimer=setTimeout(endTyping,300);
+    if (!composing) typeTimer=setTimeout(()=>endTyping(false),300);
   }
   for (const name of ['beforeinput','input','compositionstart','compositionend'])
     listen(doc,name,prioritize,{capture:true,passive:true});
-  listen(doc,'focusout',ev=>{ if (activity.typing && session.composer?.contains(ev.target)) endTyping(); });
-  listen(win,'blur',endTyping);
+  listen(doc,'focusout',ev=>{ if ((activity.typing || activity.updateTyping) && session.composer?.contains(ev.target)) endTyping(true); });
+  listen(win,'blur',()=>endTyping(true));
   for(const type of ['wheel','scroll'])listen(win,type,scroll,{capture:true,passive:true});
   listen(win,'blur',focusBudget);
   listen(win,'focus',()=>{focusBudget();scheduleScan();});

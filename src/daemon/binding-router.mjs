@@ -60,7 +60,7 @@ export function createBindingRouter({
           return;
         }
         if (action === 'check') entry.reopen = true;
-        else if (action === 'dismiss' || action === 'cancelWait') entry.reopen = false;
+        else if (['dismiss', 'cancelWait', 'skip', 'unskip', 'remindLater'].includes(action)) entry.reopen = false;
         const run = async () => {
           if (['upgrade', 'install', 'apply'].includes(action) && !msg.confirmBusy && syncTaskActivity) {
             await syncTaskActivity();

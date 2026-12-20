@@ -13,10 +13,10 @@ import {
   readDiskPackageVersion,
   rollbackOriginUpgrade,
 } from './adapters.mjs';
-import { clearAssetDownloadFiles, downloadAndVerifyAsset } from './downloader.mjs';
+import { clearAssetDownloadFiles, downloadAndVerifyAsset, pruneOldDownloadFiles } from './downloader.mjs';
 import { runRuntimeHealthCheck, verifyBundleInFreshProcess } from './health-check.mjs';
-import { makeUpdateError, readBundledPublicKey } from './manifest.mjs';
-import { compare, PROJECT, readBuildMetadata } from './release.mjs';
+import { collectMissedChangelog, makeUpdateError, readBundledPublicKey } from './manifest.mjs';
+import { compare, PROJECT, readBuildMetadata, validVersion } from './release.mjs';
 import { buildReleaseSources, fetchManifestWithFallback, isTimedOutError } from './sources.mjs';
 import {
   acquireUpdateCycleLock,
@@ -28,7 +28,7 @@ import {
   recoverInterruptedUpdateState,
   writeUpdateState,
 } from './state-store.mjs';
-import { stageZipVersion } from './zip-adapter.mjs';
+import { pruneOldManagedVersions, stageZipVersion } from './zip-adapter.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -162,6 +162,7 @@ export function createUpdateCoordinator({
       currentBuild,
       published: internal.published,
       available: internal.available,
+      skippedVersion: internal.skippedVersion || '',
       targetBuild: internal.target?.build || 0,
       bytes: receivedBytes,
       totalBytes,
@@ -173,6 +174,7 @@ export function createUpdateCoordinator({
       canAutoUpgrade: canAutoUpgrade(),
       releaseUrl: internal.releaseUrl || `https://github.com/${PROJECT}/releases`,
       releaseNotes: internal.target?.releaseNotes || null,
+      changelog: Array.isArray(internal.target?.changelog) ? internal.target.changelog : [],
       publishedAt: internal.target?.publishedAt || '',
       sourceId: internal.target?.sourceId || dl?.sourceId || '',
       upgradeCommand: origin.upgradeCommand || '',
@@ -298,7 +300,24 @@ export function createUpdateCoordinator({
         return { ok: true, available: false, state: projectState() };
       }
 
+      if (internal.skippedVersion && compare(fetched.version, internal.skippedVersion) > 0) {
+        internal.skippedVersion = '';
+      }
+
+      if (isAuto && internal.skippedVersion && fetched.version === internal.skippedVersion) {
+        internal.available = null;
+        internal.target = null;
+        internal.offerExpiresAt = 0;
+        transition('idle', {
+          phase: 'idle',
+          detail: `skipped:${fetched.version}`,
+          restore: null,
+        });
+        return { ok: true, available: false, skippedVersion: fetched.version, state: projectState() };
+      }
+
       const manifest = fetched.manifest;
+      const changelog = manifest ? collectMissedChangelog(manifest, currentVersion) : [];
       const target = {
         version: fetched.version,
         build: fetched.build || 0,
@@ -307,6 +326,7 @@ export function createUpdateCoordinator({
         publishedAt: manifest?.publishedAt || '',
         releaseUrl: fetched.releaseUrl,
         releaseNotes: manifest?.releaseNotes || null,
+        changelog,
         asset: manifest?.zipAsset || null,
         sourceId: fetched.sourceId || 'github',
         verified: fetched.mode === 'manifest' && Boolean(manifest),
@@ -481,8 +501,58 @@ export function createUpdateCoordinator({
     }
   }
 
+  function finalizeSuccessfulUpgrade({ detail = '', restore = null, compat = false } = {}) {
+    internal.skippedVersion = '';
+    internal.available = null;
+    internal.target = null;
+    internal.download = null;
+    internal.staged = null;
+    internal.offerExpiresAt = 0;
+    internal.error = null;
+    internal.pendingHealthCheck = false;
+    if (homeDir) {
+      try {
+        const ptr = readVersionPointer(homeDir);
+        const keepDirs = [
+          ptr.active?.rootPath,
+          ptr.previous?.rootPath,
+          internal.previous?.rootPath,
+          origin?.stableRoot,
+        ].filter(Boolean);
+        if (keepDirs.length > 0) {
+          pruneOldManagedVersions(homeDir, keepDirs);
+        }
+        pruneOldDownloadFiles(homeDir, []);
+      } catch {}
+    }
+    transition('succeeded', {
+      phase: compat ? 'ready' : 'succeeded',
+      detail,
+      restore,
+    });
+  }
+
   async function attemptAutoRollback({ entry = null, reason = 'health-check', previousSnapshot }) {
+    const restoredVersion = previousSnapshot?.version || currentVersion;
+    const preRollbackError = buildFailureInfo('rolled-back', reason, { restoredVersion });
     try {
+      // Persist rolled-back snapshot to disk BEFORE reloadImpl kills the current daemon so
+      // the restored previous daemon boots straight into clean rolled-back state with no loop,
+      // while keeping in-memory lifecycle active until rollbackOriginUpgrade completes.
+      if (homeDir) {
+        try {
+          writeUpdateState({
+            ...internal,
+            lifecycle: 'rolled-back',
+            phase: 'rolled-back',
+            pendingHealthCheck: false,
+            ownerPid: 0,
+            error: preRollbackError,
+            history: appendStateHistory(internal, 'rolled-back', `rolled-back:${reason}`, now),
+          }, homeDir);
+        } catch {}
+      }
+
       const rolled = await rollbackOriginUpgrade({
         homeDir,
         origin,
@@ -491,9 +561,8 @@ export function createUpdateCoordinator({
         execFileImpl,
         reloadImpl,
       });
-      internal.error = buildFailureInfo('rolled-back', reason, {
-        restoredVersion: rolled?.restored?.version || previousSnapshot?.version || currentVersion,
-      });
+      const finalRestored = rolled?.restored?.version || restoredVersion;
+      internal.error = buildFailureInfo('rolled-back', reason, { restoredVersion: finalRestored });
       internal.pendingHealthCheck = false;
       transition('rolled-back', {
         phase: 'rolled-back',
@@ -649,18 +718,18 @@ export function createUpdateCoordinator({
           const reason = `Runtime health check failed (${(health?.failures || []).join(', ') || 'unknown'})`;
           return await attemptAutoRollback({ entry, reason, previousSnapshot });
         }
-        transition('succeeded', {
-          phase: compatMode ? 'ready' : 'succeeded',
+        finalizeSuccessfulUpgrade({
           detail: `healthy:${targetVer}`,
           restore: entry,
+          compat: compatMode,
         });
         return { ok: true, health, state: projectState() };
       }
 
-      transition('succeeded', {
-        phase: compatMode ? 'ready' : 'succeeded',
+      finalizeSuccessfulUpgrade({
         detail: `applied:${targetVer}`,
         restore: entry,
+        compat: compatMode,
       });
       return { ok: true, state: projectState() };
     } catch (err) {
@@ -707,7 +776,34 @@ export function createUpdateCoordinator({
     if (!cycleId) return { skipped: true, reason: 'busy', state: projectState() };
     try {
       internal.error = null;
-      transition('applying', { phase: 'applying', detail: `rollback:${prev.version}`, restore: entry });
+      internal.lifecycle = 'applying';
+      internal.phase = 'applying';
+      notify(projectState(), entry);
+
+      // Persist rolled-back snapshot to disk BEFORE reloadImpl kills the current daemon so the
+      // restored previous daemon never inherits applying/pendingHealthCheck.
+      if (homeDir) {
+        try {
+          writeUpdateState({
+            ...internal,
+            lifecycle: 'rolled-back',
+            phase: 'rolled-back',
+            pendingHealthCheck: false,
+            ownerPid: 0,
+            available: null,
+            target: null,
+            download: null,
+            staged: null,
+            offerExpiresAt: 0,
+            error: buildFailureInfo('rolled-back', `Restored v${prev.version}`, {
+              manual: true,
+              restoredVersion: prev.version,
+            }),
+            history: appendStateHistory(internal, 'rolled-back', `restored:${prev.version}`, now),
+          }, homeDir);
+        } catch {}
+      }
+
       const res = await rollbackOriginUpgrade({
         homeDir,
         origin,
@@ -716,13 +812,20 @@ export function createUpdateCoordinator({
         execFileImpl,
         reloadImpl,
       });
-      internal.error = buildFailureInfo('rolled-back', `Restored v${res.restored?.version || prev.version}`, {
+      const restoredVer = res.restored?.version || prev.version;
+      internal.available = null;
+      internal.target = null;
+      internal.download = null;
+      internal.staged = null;
+      internal.offerExpiresAt = 0;
+      internal.pendingHealthCheck = false;
+      internal.error = buildFailureInfo('rolled-back', `Restored v${restoredVer}`, {
         manual: true,
-        restoredVersion: res.restored?.version || prev.version,
+        restoredVersion: restoredVer,
       });
       transition('rolled-back', {
         phase: 'rolled-back',
-        detail: `restored:${res.restored?.version || prev.version}`,
+        detail: `restored:${restoredVer}`,
         restore: entry,
       });
       return { ok: true, restored: res.restored, state: projectState() };
@@ -751,7 +854,11 @@ export function createUpdateCoordinator({
       internal.health = health;
       internal.pendingHealthCheck = false;
       if (health?.ok) {
-        transition('succeeded', { phase: 'succeeded', detail: `post-restart-healthy:${expected}` });
+        finalizeSuccessfulUpgrade({
+          detail: `post-restart-healthy:${expected}`,
+          restore: null,
+          compat: false,
+        });
         return { ok: true, health };
       }
       if (canRollback()) {
@@ -800,6 +907,41 @@ export function createUpdateCoordinator({
         const nextLife = internal.available ? 'available' : 'idle';
         transition(nextLife, { phase: nextLife, detail: 'cancelled-download', restore: entry });
       }
+      return projectState();
+    }
+
+    if (action === 'skip') {
+      if (!BUSY_PHASES.has(internal.phase)) {
+        const ver = validVersion(msg?.version) ? msg.version : (validVersion(internal.available) ? internal.available : '');
+        if (ver) {
+          if (homeDir && internal.download?.name) {
+            clearAssetDownloadFiles(homeDir, internal.download.name);
+          }
+          internal.skippedVersion = ver;
+          internal.available = null;
+          internal.target = null;
+          internal.download = null;
+          internal.staged = null;
+          internal.offerExpiresAt = 0;
+          internal.error = null;
+          pendingApply = null;
+          transition('idle', { phase: 'idle', detail: `skipped:${ver}`, restore: entry });
+        }
+      }
+      return projectState();
+    }
+
+    if (action === 'unskip') {
+      if (!BUSY_PHASES.has(internal.phase) && internal.skippedVersion) {
+        const cleared = internal.skippedVersion;
+        internal.skippedVersion = '';
+        const nextLife = internal.available ? 'available' : 'idle';
+        transition(nextLife, { phase: nextLife, detail: `unskipped:${cleared}`, restore: entry });
+      }
+      return projectState();
+    }
+
+    if (action === 'remindLater') {
       return projectState();
     }
 

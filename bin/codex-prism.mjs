@@ -167,20 +167,32 @@ async function cmdDoctor() {
 async function cmdUpdate() {
   const [
     osMod,
+    { probeCodexPackageSync },
     { createFullUpdater },
+    { runRuntimeHealthCheck },
   ] = await Promise.all([
     import('node:os'),
+    import('../src/platform/codex-env.mjs'),
     import('../src/updates/full-updater.mjs'),
+    import('../src/updates/health-check.mjs'),
   ]);
+  const homeDir = osMod.default.homedir();
   const sub = args[1] && !args[1].startsWith('--') ? args[1] : 'status';
-  const updater = createFullUpdater({ homeDir: osMod.default.homedir(), compatMode: false });
+  const updater = createFullUpdater({
+    homeDir,
+    compatMode: false,
+    getCodexVersion: () => {
+      try { return probeCodexPackageSync({ homeDir })?.version || ''; } catch { return ''; }
+    },
+    healthCheckImpl: (opts) => runRuntimeHealthCheck(opts),
+  });
   if (sub === 'status') {
     console.log(JSON.stringify(updater.state(), null, 2));
     return;
   }
-  const allowed = new Set(['check', 'download', 'resume', 'redownload', 'apply', 'upgrade', 'rollback', 'dismiss']);
+  const allowed = new Set(['check', 'download', 'resume', 'redownload', 'apply', 'upgrade', 'rollback', 'skip', 'unskip', 'dismiss']);
   if (!allowed.has(sub)) {
-    console.log('Usage: node bin/codex-prism.mjs update <status|check|download|resume|apply|rollback|dismiss> [--confirm-busy]');
+    console.log('Usage: node bin/codex-prism.mjs update <status|check|download|resume|redownload|apply|rollback|skip|unskip|dismiss> [--confirm-busy] [--version <ver>]');
     process.exitCode = 1;
     return;
   }

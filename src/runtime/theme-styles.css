@@ -146,6 +146,21 @@ html[data-codex-prism-enabled="1"][data-codex-prism-theme="dark"]:not([data-code
   --gray-950:var(--cp-ink)!important;
   --gray-975:var(--cp-ink)!important;
   --gray-1000:var(--cp-ink)!important;
+  --diffs-dark:var(--cp-ink);
+  --diffs-dark-bg:var(--cp-bg);
+  --diffs-fg-number-override:var(--cp-dim);
+  --diffs-search-panel-fg:var(--cp-ink);
+  --diffs-search-panel-bg:var(--cp-card);
+  --codex-base-contrast:60!important;
+  --app-color-background-button-primary-inactive:color-mix(in srgb,var(--cp-ink) 8%,transparent)!important;
+  --app-color-background-button-secondary-inactive:color-mix(in srgb,var(--cp-ink) 4%,transparent)!important;
+  --app-color-decoration-added:#40c977!important;
+  --app-color-decoration-deleted:#fa423e!important;
+  --app-color-editor-added:rgba(64,201,119,0.23)!important;
+  --app-color-editor-deleted:rgba(250,66,62,0.23)!important;
+  --color-chart-sequential-1:var(--blue-800)!important;
+  --color-chart-sequential-2:var(--blue-600)!important;
+  --color-chart-sequential-4:var(--blue-200)!important;
 }
 html[data-codex-prism-enabled="1"][data-codex-prism-theme="light"]:not([data-codex-prism-skin="host"]) {
   color-scheme:light!important;
@@ -194,6 +209,31 @@ html[data-codex-prism-enabled="1"][data-codex-prism-theme="light"]:not([data-cod
   --gray-950:var(--cp-ink)!important;
   --gray-975:var(--cp-ink)!important;
   --gray-1000:var(--cp-ink)!important;
+  --diffs-light:var(--cp-ink);
+  --diffs-light-bg:var(--cp-bg);
+  --diffs-fg-number-override:var(--cp-dim);
+  --diffs-search-panel-fg:var(--cp-ink);
+  --diffs-search-panel-bg:var(--cp-card);
+  --codex-base-contrast:45!important;
+  --app-color-background-button-primary-inactive:color-mix(in srgb,var(--cp-ink) 18%,transparent)!important;
+  --app-color-background-button-secondary-inactive:color-mix(in srgb,var(--cp-ink) 3%,transparent)!important;
+  --app-color-decoration-added:#00a240!important;
+  --app-color-decoration-deleted:#ba2623!important;
+  --app-color-editor-added:rgba(0,162,64,0.15)!important;
+  --app-color-editor-deleted:rgba(186,38,35,0.15)!important;
+  --color-chart-sequential-1:var(--blue-75)!important;
+  --color-chart-sequential-2:var(--blue-200)!important;
+  --color-chart-sequential-4:var(--blue-600)!important;
+}
+/* Override @pierre/diffs & search panel :host { color-scheme: light dark } and nested host
+   theme subtrees so cross-polarity file/diff viewers match Prism's active polarity. */
+html[data-codex-prism-enabled="1"][data-codex-prism-theme="dark"]:not([data-codex-prism-skin="host"]) :is(diffs-container,[data-search-panel],[data-theme="light"]) {
+  color-scheme:dark!important;
+  --theme-variant:dark!important;
+}
+html[data-codex-prism-enabled="1"][data-codex-prism-theme="light"]:not([data-codex-prism-skin="host"]) :is(diffs-container,[data-search-panel],[data-theme="dark"]) {
+  color-scheme:light!important;
+  --theme-variant:light!important;
 }
 
 /* Scope full semantic overrides to Prism while leaving native host settings untouched. */

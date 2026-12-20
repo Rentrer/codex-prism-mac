@@ -194,7 +194,7 @@ function mountConversation() {
       return;
     }
     const woke = session.sleeping;
-    if(session.sleeping){session.sleeping=false;observe();caret.apply();}
+    if(session.sleeping){session.sleeping=false;observe();caret.apply();if(typeof syncDiffContainers==='function')syncDiffContainers();}
     const sig = [config.enabled, perfActive(), config.ambientGlow, config.darkAura, config.darkAuraStyle, config.ripple, motion(), mode(), palette(), spectrum()].join('/');
     if (woke || sig !== lastRefreshSig) {
       lastRefreshSig = sig;

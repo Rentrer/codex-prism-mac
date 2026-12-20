@@ -4451,3 +4451,65 @@ for(const nativeLayout of [true,false])test('Mac regression: home attachments ke
   assert.equal(await check(),before);
   assert.match(await draft.innerText(),/第四行/);
 });
+
+test('cross-polarity diffs-container resolves readable text instead of light-on-light or dark-on-dark',async t=>{
+  const page=await fixture(t,{themeMode:'dark',darkPalette:'warm'});
+  await page.emulateMedia({colorScheme:'light'});
+  const result=await page.evaluate(async()=>{
+    document.documentElement.setAttribute('data-theme','light');
+    if(!customElements.get('diffs-container')){
+      customElements.define('diffs-container',class extends HTMLElement{
+        constructor(){
+          super();
+          const sr=this.attachShadow({mode:'open'});
+          const s=new CSSStyleSheet();
+          s.replaceSync('@layer base{:host{color-scheme:light dark;--diffs-fg:light-dark(var(--diffs-light,#000),var(--diffs-dark,#fff));--diffs-bg:light-dark(var(--diffs-light-bg,#fff),var(--diffs-dark-bg,#000));color:var(--diffs-fg);background:var(--diffs-bg)}}');
+          sr.adoptedStyleSheets=[s];
+          const pre=document.createElement('pre');
+          pre.setAttribute('data-file','');
+          pre.setAttribute('data-theme-type','light');
+          pre.style.cssText='color-scheme:light;--diffs-fg:#0d0d0d;color:#0d0d0d';
+          const line=document.createElement('div');
+          line.setAttribute('data-line','1');
+          const tok=document.createElement('span');
+          tok.style.color='#0d0d0d';
+          tok.textContent='sample line';
+          line.append(tok);
+          pre.append(line);
+          sr.append(pre);
+        }
+      });
+    }
+    const host=document.createElement('diffs-container');
+    const panel=document.createElement('div');
+    panel.setAttribute('data-search-panel','');
+    const psr=panel.attachShadow({mode:'open'});
+    const ps=new CSSStyleSheet();
+    ps.replaceSync('@layer base{:host{color-scheme:light dark;--diffs-search-panel-fg:light-dark(#000,#fff);color:var(--diffs-search-panel-fg)}}');
+    psr.adoptedStyleSheets=[ps];
+    document.getElementById('root').append(host,panel);
+    await new Promise(r=>setTimeout(r,30));
+    const pre=host.shadowRoot.querySelector('pre');
+    const tok=host.shadowRoot.querySelector('span');
+    return {
+      hostAttr:host.getAttribute('data-cp-diff-theme'),
+      crossAttr:host.getAttribute('data-cp-diff-cross'),
+      panelCross:panel.getAttribute('data-cp-diff-cross'),
+      panelCS:getComputedStyle(panel).colorScheme,
+      panelColor:getComputedStyle(panel).color,
+      hostCS:getComputedStyle(host).colorScheme,
+      preCS:getComputedStyle(pre).colorScheme,
+      preColor:getComputedStyle(pre).color,
+      tokColor:getComputedStyle(tok).color,
+    };
+  });
+  assert.equal(result.hostAttr,'dark');
+  assert.equal(result.crossAttr,'dark');
+  assert.equal(result.panelCross,'dark');
+  assert.equal(result.panelCS,'dark');
+  assert.notEqual(result.panelColor,'rgb(0, 0, 0)');
+  assert.equal(result.hostCS,'dark');
+  assert.equal(result.preCS,'dark');
+  assert.notEqual(result.preColor,'rgb(13, 13, 13)');
+  assert.notEqual(result.tokColor,'rgb(13, 13, 13)');
+});

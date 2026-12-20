@@ -49,6 +49,7 @@ function createConversationObserver(session, scene, activity, {
           endScroll();
           historyWindow.dirty();
           dock?.schedulePosition();
+          if (typeof syncDiffContainers === 'function') syncDiffContainers(change.target);
         }
         // The last layout pass can predate a task started during auto-scroll.
         // Follow that task even when a reused button leaves the control set.
@@ -69,6 +70,9 @@ function createConversationObserver(session, scene, activity, {
           [...change.removedNodes].some(node=>node.nodeType===1 && (node.matches(taskControls) || node.querySelector(taskControls)))))) scheduleTaskScan();
       for (const el of change.addedNodes) {
         if (el.nodeType !== 1 || el.matches('canvas,.cp-smooth-caret,.cp-atmosphere,#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-mini-vial,.cp-pulse-bar') || el.closest('#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-pulse-bar')) continue;
+        if (typeof syncDiffContainers === 'function' && (el.matches('diffs-container,[data-search-panel]') || el.querySelector?.('diffs-container,[data-search-panel]'))) {
+          syncDiffContainers(el);
+        }
         if (el.matches(watchFor) || el.querySelector(watchFor)) {
           if (el.matches(TURN_KEY_SEL) || (!session.composer?.contains(el) && el.querySelector(TURN_KEY_SEL))) onTurnChange?.();
           if (el.matches(titlebarSel) || el.querySelector(titlebarSel)) dock?.schedulePosition();

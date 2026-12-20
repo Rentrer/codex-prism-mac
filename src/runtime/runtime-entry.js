@@ -38,7 +38,47 @@ function resetConfig() {
   if (!sendHost({ type: 'resetConfig' })) dock.offline();
 }
 
-let themeSwitchTimer = 0;
+let themeSwitchTimer = 0, diffThemeSheet = null;
+const diffHostSel = 'diffs-container,[data-search-panel]';
+function ensureDiffThemeSheet() {
+  if (diffThemeSheet || typeof win.CSSStyleSheet !== 'function') return diffThemeSheet;
+  try {
+    const sheet = new win.CSSStyleSheet();
+    sheet.replaceSync(
+      ':host([data-cp-diff-theme="dark"]),:host([data-cp-diff-theme="dark"]) :is([data-diff],[data-diffs],[data-file],[data-theme-type],[data-search-panel]){color-scheme:dark!important}' +
+      ':host([data-cp-diff-theme="light"]),:host([data-cp-diff-theme="light"]) :is([data-diff],[data-diffs],[data-file],[data-theme-type],[data-search-panel]){color-scheme:light!important}' +
+      ':host([data-cp-diff-cross][data-search-panel]){--diffs-search-panel-fg:var(--cp-ink)!important;--diffs-search-panel-bg:var(--cp-card)!important;color:var(--cp-ink)!important}' +
+      ':host([data-cp-diff-cross]) :is([data-diff],[data-diffs],[data-file]){--diffs-fg:var(--cp-ink)!important;--diffs-light:var(--cp-ink)!important;--diffs-dark:var(--cp-ink)!important;--diffs-fg-number:var(--cp-dim)!important;color:var(--cp-ink)!important}' +
+      ':host([data-cp-diff-cross]) :is([data-diff],[data-diffs],[data-file]) :is([data-line],[data-column-content],[data-code]) span:not([data-search-match],[data-error-message],[data-utility-button]){color:var(--cp-ink)!important}'
+    );
+    diffThemeSheet = sheet;
+  } catch {}
+  return diffThemeSheet;
+}
+function syncDiffContainers(root = doc) {
+  if (!root) return;
+  const active = !disposed && config.enabled && palette() !== 'host' ? mode() : null;
+  const hostTheme = de?.dataset?.theme === 'light' ? 'light' : 'dark';
+  const cross = active && active !== hostTheme ? active : null;
+  const nodes = [];
+  if (root.nodeType === 1 && root.matches?.(diffHostSel + ',[data-cp-diff-theme],[data-cp-diff-cross]')) nodes.push(root);
+  if (typeof root.querySelectorAll === 'function') {
+    for (const el of root.querySelectorAll(active ? diffHostSel : diffHostSel + ',[data-cp-diff-theme],[data-cp-diff-cross]')) nodes.push(el);
+  }
+  if (!nodes.length) return;
+  const sheet = active ? ensureDiffThemeSheet() : diffThemeSheet;
+  for (const el of nodes) {
+    setAttr(el, 'data-cp-diff-theme', active);
+    setAttr(el, 'data-cp-diff-cross', cross);
+    const sr = el.shadowRoot;
+    if (!sr || !sheet || !Array.isArray(sr.adoptedStyleSheets)) continue;
+    try {
+      const has = sr.adoptedStyleSheets.includes(sheet);
+      if (active && !has) sr.adoptedStyleSheets = [...sr.adoptedStyleSheets, sheet];
+      else if (!active && has) sr.adoptedStyleSheets = sr.adoptedStyleSheets.filter(s => s !== sheet);
+    } catch {}
+  }
+}
 function isSliderOnlyPatch(patch) {
   const topKeys = Object.keys(patch || {});
   if (!topKeys.length) return false;
@@ -140,6 +180,7 @@ function applyAll(refreshDock = true) {
   colors.apply(paper.media);
   caret.apply();
   effects.apply();
+  syncDiffContainers();
   if (refreshDock) dock.apply();
 }
 
@@ -152,6 +193,7 @@ function dispose() {
     try { object?.destroy(); } catch (error) { console.warn('Prism cleanup', error.name); }
   }
   styleEl?.remove();
+  syncDiffContainers();
   // The host may preserve cloned, inactive pages across route transitions.
   for (const el of doc.querySelectorAll('[data-codex-prism-prism-box], [data-codex-prism-prism-mirror], [data-cp-stage-parent]')) {
     for (const attr of ['data-codex-prism-prism-box','data-codex-prism-prism-mirror','data-cp-stage-parent']) el.removeAttribute(attr);

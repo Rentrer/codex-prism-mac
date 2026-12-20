@@ -351,3 +351,94 @@ test('MP4 thumbnail retries midpoint when opening frame is black, and macOS poin
   assert.match(dockJs, /setAttr\(opener,\s*'data-update-ready',\s*readyUpdate \? '1' : null\)/);
   assert.match(dockCss, /\.trigger\[data-update-ready="1"\]::after/);
 });
+
+test('cross-polarity diffs-container and search-panel lock color-scheme, tokens, shadow sheet and cleanup', () => {
+  const themeCss = fs.readFileSync(new URL('../../src/runtime/theme-styles.css', import.meta.url), 'utf8');
+  const entrySrc = fs.readFileSync(new URL('../../src/runtime/runtime-entry.js', import.meta.url), 'utf8');
+  const obsSrc = fs.readFileSync(new URL('../../src/runtime/conversation/observer.js', import.meta.url), 'utf8');
+
+  assert.match(themeCss, /html\[data-codex-prism-enabled="1"\]\[data-codex-prism-theme="dark"\]:not\(\[data-codex-prism-skin="host"\]\) :is\(diffs-container,\[data-search-panel\],\[data-theme="light"\]\)\s*\{\s*color-scheme:dark!important;/);
+  assert.match(themeCss, /html\[data-codex-prism-enabled="1"\]\[data-codex-prism-theme="light"\]:not\(\[data-codex-prism-skin="host"\]\) :is\(diffs-container,\[data-search-panel\],\[data-theme="dark"\]\)\s*\{\s*color-scheme:light!important;/);
+  assert.match(themeCss, /--diffs-dark:var\(--cp-ink\);/);
+  assert.match(themeCss, /--diffs-light:var\(--cp-ink\);/);
+  assert.match(themeCss, /--diffs-search-panel-fg:var\(--cp-ink\);/);
+  assert.match(themeCss, /--app-color-background-button-primary-inactive:/);
+  assert.match(themeCss, /--app-color-decoration-added:#40c977!important;/);
+  assert.match(themeCss, /--app-color-editor-added:rgba\(64,201,119,0\.23\)!important;/);
+  assert.match(themeCss, /--color-chart-sequential-1:var\(--blue-800\)!important;/);
+  assert.match(obsSrc, /diffs-container,\[data-search-panel\]/);
+
+  // Exercise syncDiffContainers directly in an isolated VM context.
+  const fnMatch = entrySrc.match(/let themeSwitchTimer = 0, diffThemeSheet = null;[\s\S]*?(?=\nfunction isSliderOnlyPatch)/);
+  assert.ok(fnMatch, 'syncDiffContainers implementation should be present in runtime-entry.js');
+  class FakeSheet { replaceSync(css) { this.css = css; } }
+  const makeHost = (tag) => {
+    const attrs = new Map();
+    return {
+      nodeType: 1,
+      shadowRoot: { adoptedStyleSheets: [] },
+      matches: (sel) => sel.includes(tag) || (sel.includes('data-cp-diff-theme') && attrs.has('data-cp-diff-theme')),
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      removeAttribute: (k) => attrs.delete(k),
+    };
+  };
+  const diffEl = makeHost('diffs-container');
+  const searchEl = makeHost('[data-search-panel]');
+  const state = { disposed: false, enabled: true, mode: 'dark', palette: 'warm', hostTheme: 'light' };
+  const ctx = vm.createContext({
+    win: { CSSStyleSheet: FakeSheet },
+    doc: { querySelectorAll: () => [diffEl, searchEl] },
+    de: { dataset: { get theme() { return state.hostTheme; } } },
+    setAttr: (el, k, v) => (v == null ? el.removeAttribute(k) : el.setAttribute(k, v)),
+    get disposed() { return state.disposed; },
+    get config() { return { enabled: state.enabled }; },
+    mode: () => state.mode,
+    palette: () => state.palette,
+  });
+  vm.runInContext(fnMatch[0], ctx);
+
+  ctx.syncDiffContainers();
+  assert.equal(diffEl.getAttribute('data-cp-diff-theme'), 'dark');
+  assert.equal(diffEl.getAttribute('data-cp-diff-cross'), 'dark');
+  assert.equal(searchEl.getAttribute('data-cp-diff-cross'), 'dark');
+  assert.equal(diffEl.shadowRoot.adoptedStyleSheets.length, 1);
+  assert.equal(searchEl.shadowRoot.adoptedStyleSheets.length, 1);
+  assert.match(diffEl.shadowRoot.adoptedStyleSheets[0].css, /color-scheme:dark!important/);
+  assert.match(diffEl.shadowRoot.adoptedStyleSheets[0].css, /--diffs-fg:var\(--cp-ink\)!important/);
+  assert.match(diffEl.shadowRoot.adoptedStyleSheets[0].css, /--diffs-search-panel-fg:var\(--cp-ink\)!important/);
+
+  // Same polarity (light host + light Prism) keeps native syntax tokens untouched.
+  state.mode = 'light';
+  state.palette = 'crystal';
+  ctx.syncDiffContainers();
+  assert.equal(diffEl.getAttribute('data-cp-diff-theme'), 'light');
+  assert.equal(diffEl.getAttribute('data-cp-diff-cross'), null);
+  assert.equal(searchEl.getAttribute('data-cp-diff-cross'), null);
+  assert.equal(diffEl.shadowRoot.adoptedStyleSheets.length, 1, 'must not duplicate adoptedStyleSheets');
+
+  // Reverse cross-polarity (dark host + light Prism) enables light cross-polarity override.
+  state.hostTheme = 'dark';
+  ctx.syncDiffContainers();
+  assert.equal(diffEl.getAttribute('data-cp-diff-cross'), 'light');
+  assert.equal(searchEl.getAttribute('data-cp-diff-cross'), 'light');
+
+  state.palette = 'host';
+  ctx.syncDiffContainers();
+  assert.equal(diffEl.getAttribute('data-cp-diff-theme'), null);
+  assert.equal(diffEl.getAttribute('data-cp-diff-cross'), null);
+  assert.equal(diffEl.shadowRoot.adoptedStyleSheets.length, 0, 'host skin must restore native diffs-container');
+  assert.equal(searchEl.shadowRoot.adoptedStyleSheets.length, 0, 'host skin must restore native search-panel');
+
+  state.palette = 'warm';
+  state.mode = 'dark';
+  state.hostTheme = 'light';
+  ctx.syncDiffContainers();
+  assert.equal(diffEl.shadowRoot.adoptedStyleSheets.length, 1);
+  state.disposed = true;
+  ctx.syncDiffContainers();
+  assert.equal(diffEl.getAttribute('data-cp-diff-theme'), null);
+  assert.equal(diffEl.getAttribute('data-cp-diff-cross'), null);
+  assert.equal(diffEl.shadowRoot.adoptedStyleSheets.length, 0, 'dispose must clean up shadow sheets');
+  assert.equal(searchEl.shadowRoot.adoptedStyleSheets.length, 0, 'dispose must clean up search-panel sheets');
+});

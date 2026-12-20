@@ -40,16 +40,30 @@ function resetConfig() {
 
 let themeSwitchTimer = 0, diffThemeSheet = null;
 const diffHostSel = 'diffs-container,[data-search-panel]';
+const DIFF_TOKEN_PAIRS = [
+  ['#666666', '#999999'], ['#008809', '#85df7b'], ['#0071ea', '#6dcbf4'],
+  ['#bd5800', '#fa994c'], ['#d53538', '#f67576'], ['#751ed9', '#b06dff'],
+  ['#001bcb', '#3d8dff'], ['#f44747', '#f44747'],
+];
 function ensureDiffThemeSheet() {
   if (diffThemeSheet || typeof win.CSSStyleSheet !== 'function') return diffThemeSheet;
   try {
     const sheet = new win.CSSStyleSheet();
+    const spanScope = ':is([data-diff],[data-diffs],[data-file]) :is([data-line],[data-column-content]) span:not([data-search-match],[data-error-message],[data-utility-button])';
+    const tokenRules = DIFF_TOKEN_PAIRS.map(([lt, dk]) =>
+      `:host([data-cp-diff-cross="dark"]) ${spanScope}:is([style*="color:${lt}" i],[style*="color: ${lt}" i]){color:${dk}!important}` +
+      `:host([data-cp-diff-cross="light"]) ${spanScope}:is([style*="color:${dk}" i],[style*="color: ${dk}" i]){color:${lt}!important}`
+    ).join('');
     sheet.replaceSync(
       ':host([data-cp-diff-theme="dark"]),:host([data-cp-diff-theme="dark"]) :is([data-diff],[data-diffs],[data-file],[data-theme-type],[data-search-panel]){color-scheme:dark!important}' +
       ':host([data-cp-diff-theme="light"]),:host([data-cp-diff-theme="light"]) :is([data-diff],[data-diffs],[data-file],[data-theme-type],[data-search-panel]){color-scheme:light!important}' +
+      ':host([data-cp-diff-cross]){--diffs-bg:var(--codex-diffs-surface,var(--cp-bg))!important;--diffs-light-bg:var(--codex-diffs-surface,var(--cp-bg))!important;--diffs-dark-bg:var(--codex-diffs-surface,var(--cp-bg))!important;--diffs-fg:var(--cp-ink)!important;--diffs-light:var(--cp-ink)!important;--diffs-dark:var(--cp-ink)!important;--diffs-fg-number:var(--cp-dim)!important}' +
+      ':host([data-cp-diff-cross="dark"]){--diffs-bg-addition-override:color-mix(in lab,var(--cp-bg) 80%,var(--diffs-addition-base,#40c977))!important;--diffs-bg-deletion-override:color-mix(in lab,var(--cp-bg) 80%,var(--diffs-deletion-base,#fa423e))!important;--diffs-bg-buffer-override:color-mix(in lab,var(--cp-bg) 92%,var(--cp-ink))!important}' +
+      ':host([data-cp-diff-cross="light"]){--diffs-bg-addition-override:color-mix(in lab,var(--cp-bg) 88%,var(--diffs-addition-base,#00a240))!important;--diffs-bg-deletion-override:color-mix(in lab,var(--cp-bg) 88%,var(--diffs-deletion-base,#ba2623))!important;--diffs-bg-buffer-override:color-mix(in lab,var(--cp-bg) 92%,var(--cp-ink))!important}' +
       ':host([data-cp-diff-cross][data-search-panel]){--diffs-search-panel-fg:var(--cp-ink)!important;--diffs-search-panel-bg:var(--cp-card)!important;color:var(--cp-ink)!important}' +
-      ':host([data-cp-diff-cross]) :is([data-diff],[data-diffs],[data-file]){--diffs-fg:var(--cp-ink)!important;--diffs-light:var(--cp-ink)!important;--diffs-dark:var(--cp-ink)!important;--diffs-fg-number:var(--cp-dim)!important;color:var(--cp-ink)!important}' +
-      ':host([data-cp-diff-cross]) :is([data-diff],[data-diffs],[data-file]) :is([data-line],[data-column-content],[data-code]) span:not([data-search-match],[data-error-message],[data-utility-button]){color:var(--cp-ink)!important}'
+      ':host([data-cp-diff-cross]) :is([data-diff],[data-diffs],[data-file]){--diffs-bg:var(--codex-diffs-surface,var(--cp-bg))!important;--diffs-fg:var(--cp-ink)!important;--diffs-light:var(--cp-ink)!important;--diffs-dark:var(--cp-ink)!important;--diffs-fg-number:var(--cp-dim)!important;color:var(--cp-ink)!important}' +
+      `:host([data-cp-diff-cross]) ${spanScope}{color:var(--cp-ink)!important}` +
+      tokenRules
     );
     diffThemeSheet = sheet;
   } catch {}
@@ -200,7 +214,7 @@ function dispose() {
   }
   for (const name of de?.getAttributeNames() || []) if (name.startsWith('data-codex-prism-')) de.removeAttribute(name);
   for (const name of [...(de?.style || [])]) if (name.startsWith('--codex-prism-')) de.style.removeProperty(name);
-  for (const key of ['Version', 'Instance', 'StateRevision', 'Dispose', 'ApplyHostState', 'IncomingMedia', 'MediaError', 'UpdateState', 'Telemetry', 'HomeStats']) {
+  for (const key of ['Version', 'Instance', 'StateRevision', 'Dispose', 'ApplyHostState', 'IncomingMedia', 'MediaError', 'UpdateState', 'UpdateLogs', 'Activity', 'Telemetry', 'HomeStats']) {
     delete win['__codexPrism' + key];
   }
 }
@@ -229,12 +243,20 @@ function boot() {
     styleChanges.observe(doc.head, { childList: true });
     lifetime.signal.addEventListener('abort', () => { hostChanges.disconnect(); styleChanges.disconnect(); });
     listen(reducedQuery, 'change', applyAll);
+    const decodeBase64Chunk = chunk => {
+      if (Uint8Array.fromBase64) return Uint8Array.fromBase64(chunk);
+      const bin = atob(chunk);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    };
     win.__codexPrismApplyHostState = (next, includesMedia) => {
       if (disposed || !next) return false;
       const { _revision, _thumbs, ...settings } = next;
       const thumbsChanged = !!_thumbs && JSON.stringify(_thumbs) !== JSON.stringify(thumbs);
       if (_thumbs) thumbs = _thumbs;
       const nextJson = JSON.stringify(settings);
+      const settingsChanged = nextJson !== lastAppliedJson;
       config = settings;
       win.__codexPrismStateRevision = String(_revision || '');
       if (includesMedia) {
@@ -242,14 +264,14 @@ function boot() {
         delete win.__codexPrismIncomingMedia;
         const mime = config.wallpaper.mime;
         // Decode each aligned chunk separately to bound peak video memory.
-        const decode = list => list?.length && config.wallpaper.file ? new Blob(list.map(chunk =>
-          Uint8Array.fromBase64 ? Uint8Array.fromBase64(chunk) : Uint8Array.from(atob(chunk), c => c.charCodeAt(0))
-        ), { type: mime }) : null;
+        const decode = list => list?.length && config.wallpaper.file ? new Blob(list.map(decodeBase64Chunk), { type: mime }) : null;
         paper.setMediaBlob(decode(parts), mime, config, parts?.index, decode(parts?.low));
       }
-      if (includesMedia || nextJson !== lastAppliedJson || thumbsChanged) {
+      if (settingsChanged || thumbsChanged) {
         lastAppliedJson = nextJson;
         applyAll();
+      } else if (includesMedia) {
+        colors.apply(paper.media);
       }
       const wp = config.wallpaper;
       if (includesMedia && config.enabled && wp.enabled && !wp.scene &&
@@ -260,6 +282,7 @@ function boot() {
     };
     win.__codexPrismMediaError = reason => dock.mediaError(reason);
     win.__codexPrismUpdateState = dock.updateState;
+    win.__codexPrismUpdateLogs = text => dock.setUpdateLogs?.(text);
     win.__codexPrismTelemetry = payload => { if (!disposed) effects?.setTelemetry?.(payload); };
     win.__codexPrismHomeStats = payload => { if (!disposed) effects?.setHomeStats?.(payload); };
     lastAppliedJson = JSON.stringify(config);

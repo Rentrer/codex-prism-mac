@@ -174,10 +174,18 @@ function sceneImage(id, large = false) {
   sceneCache.set(key, url);
   return url;
 }
-function sceneImageAsync(id, onReady) {
+function sceneImageCached(id, large = true) {
+  const { key } = sceneCacheKey(id, large);
+  return sceneCache.get(key) || '';
+}
+function sceneBackdropGradient(id) {
+  const c = landscapePalettes[id];
+  return c ? `linear-gradient(180deg,${c[0]} 0%,${c[1]} 52%,${c[2]} 82%,${c[5]} 100%)` : '';
+}
+function sceneImageAsync(id, onReady, { skipPreview = false, afterPaint = false } = {}) {
   const { key } = sceneCacheKey(id, true);
   if (sceneCache.has(key)) return sceneCache.get(key);
-  const preview = sceneImage(id, false);
+  const preview = skipPreview ? '' : sceneImage(id, false);
   const listeners = scenePending.get(key);
   if (listeners) {
     if (onReady) listeners.push(onReady);
@@ -191,8 +199,7 @@ function sceneImageAsync(id, onReady) {
     sceneCache.set(key, url);
     for (const fn of queue) try { fn(url); } catch {}
   };
-  const schedule = win.requestAnimationFrame || (fn => setTimeout(fn, 0));
-  schedule(() => {
+  const render = () => {
     if (disposed || !scenePending.has(key)) return;
     const canvas = renderSceneCanvas(id, true);
     if (!canvas) return finish('');
@@ -209,6 +216,12 @@ function sceneImageAsync(id, onReady) {
       canvas.width = canvas.height = 0;
       finish(url);
     }
+  };
+  win.requestAnimationFrame(() => {
+    if (!afterPaint) return render();
+    if (disposed || !scenePending.has(key)) return;
+    if (win.requestIdleCallback) win.requestIdleCallback(render, { timeout: 350 });
+    else setTimeout(render, 0);
   });
   return preview;
 }

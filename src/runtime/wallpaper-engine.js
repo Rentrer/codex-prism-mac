@@ -26,22 +26,38 @@
     let holdEl = null;
     let lastHoldAt = 0;
     let pendingReveal = false;
+    let revealCbId = 0;
+    let revealVideo = null;
+    let pendingScene = '';
+    let pendingSceneToken = 0;
+
+    function cancelReveal() {
+      pendingReveal = false;
+      if (revealCbId && revealVideo && typeof revealVideo.cancelVideoFrameCallback === 'function') {
+        try { revealVideo.cancelVideoFrameCallback(revealCbId); } catch {}
+      }
+      revealCbId = 0;
+      revealVideo = null;
+    }
 
     function dropHold() {
-      pendingReveal = false;
+      cancelReveal();
       lastHoldAt = 0;
       holdEl?.remove();
       holdEl = null;
     }
 
-    // macOS Chromium can discard paused or blurred video layers. Keep a recent
-    // decoded frame on a non-filtered canvas (throttled while playing, refreshed
-    // synchronously right before pausing) so unfocused windows never flash black.
+    // macOS Chromium can discard paused or blurred video layers. Paint the
+    // hold canvas on demand (initial loadeddata and right before pausing)
+    // instead of copying full-res frames continuously during playback.
     function paintHold(video = mediaEl) {
       if (!video || video.tagName !== 'VIDEO' || video.readyState < 2) return false;
-      const w = video.videoWidth;
-      const h = video.videoHeight;
-      if (!w || !h) return false;
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (!vw || !vh) return false;
+      const scale = Math.min(1, 1920 / Math.max(vw, vh));
+      const w = Math.max(2, Math.round(vw * scale));
+      const h = Math.max(2, Math.round(vh * scale));
       if (!holdEl || !holdEl.isConnected) {
         holdEl = doc.createElement('canvas');
         holdEl.className = 'cp-wp-media cp-wp-hold';
@@ -60,23 +76,27 @@
       }
     }
 
+    function scheduleReveal(video) {
+      cancelReveal();
+      if (!holdEl || !video || typeof video.requestVideoFrameCallback !== 'function') {
+        if (holdEl) holdEl.hidden = true;
+        return;
+      }
+      pendingReveal = true;
+      revealVideo = video;
+      revealCbId = video.requestVideoFrameCallback(() => {
+        revealCbId = 0;
+        revealVideo = null;
+        if (destroyed || mediaEl !== video) return;
+        pendingReveal = false;
+        if (holdEl) holdEl.hidden = true;
+      });
+    }
+
     function watchFrames(video) {
       video.addEventListener('loadeddata', () => {
         if (!destroyed && mediaEl === video && !lastHoldAt) paintHold(video);
       }, { once: true });
-      if (typeof video.requestVideoFrameCallback !== 'function') return;
-      const tick = (now) => {
-        if (destroyed || mediaEl !== video) return;
-        if (!video.paused && video.readyState >= 2) {
-          if (pendingReveal && holdEl) {
-            holdEl.hidden = true;
-            pendingReveal = false;
-          }
-          if (!lastHoldAt || now - lastHoldAt >= 450) paintHold(video);
-        }
-        video.requestVideoFrameCallback(tick);
-      };
-      video.requestVideoFrameCallback(tick);
     }
 
     // Keep static pictures (or the Spectrum preview) painted on the layer itself
@@ -110,10 +130,10 @@
       const busy = (typing && config.inputPriority) || (scrolling && config.freezeOnScroll);
       const away = pauseOnBlur && (doc.hidden || !doc.hasFocus());
       if (!activeEnabled || busy || away || (config.deepSleep && doc.hidden)) {
+        cancelReveal();
         if (!mediaEl.paused) paintHold(mediaEl);
         if (holdEl) {
           holdEl.hidden = false;
-          pendingReveal = false;
         }
         try { mediaEl.pause(); } catch {}
       } else {
@@ -121,16 +141,12 @@
           if (holdEl && !holdEl.hidden && !pendingReveal) holdEl.hidden = true;
           return syncReading();
         }
-        if (holdEl && typeof mediaEl.requestVideoFrameCallback === 'function') {
-          pendingReveal = true;
-        } else if (holdEl) {
-          holdEl.hidden = true;
-        }
+        if (holdEl && !holdEl.hidden) scheduleReveal(mediaEl);
         try {
           Promise.resolve(mediaEl.play()).then(() => {
             if (holdEl && typeof mediaEl?.requestVideoFrameCallback !== 'function') holdEl.hidden = true;
-          }).catch(() => { pendingReveal = false; });
-        } catch { pendingReveal = false; }
+          }).catch(() => { cancelReveal(); });
+        } catch { cancelReveal(); }
       }
       syncReading();
     }
@@ -216,15 +232,31 @@
       const useScene = Boolean(wp.scene);
       const ready = currentFile === wp.file && objectUrl && currentKind !== 'none';
       const spectrum = !useScene && wp.file === catalogs.spectrum.file;
-      const showPoster = spectrum && !ready && catalogs.videoPreview;
-      activeEnabled = Boolean(cfg.enabled && wp.enabled && (useScene || ready || showPoster));
-      const wantTag = !useScene && ready && currentKind === 'video' ? 'VIDEO' : 'IMG';
+      const hasVisibleMedia = Boolean(
+        mediaEl && mediaEl.isConnected &&
+        (mediaEl.tagName === 'VIDEO' ? mediaEl.readyState >= 2 : (mediaEl.complete && mediaEl.naturalWidth > 0))
+      );
+      const waitingForTransfer = Boolean(!useScene && !ready && wp.file && currentFile !== wp.file);
+      const localThumb = !useScene && !spectrum && !ready && wp.file && typeof thumbs === 'object' ? thumbs?.[wp.file] || '' : '';
+      const showPoster = !hasVisibleMedia && ((spectrum && !ready && catalogs.videoPreview) || localThumb || '') || '';
+      const holdWhileLoading = Boolean(cfg.enabled && wp.enabled && hasVisibleMedia && waitingForTransfer);
+      activeEnabled = Boolean(cfg.enabled && wp.enabled && (useScene || ready || showPoster || holdWhileLoading));
+      const wantTag = holdWhileLoading ? mediaEl.tagName : (!useScene && ready && currentKind === 'video' ? 'VIDEO' : 'IMG');
       setAttr(rootEl, 'data-codex-prism-wallpaper', activeEnabled ? '1' : '0');
       setAttr(rootEl, 'data-codex-prism-wp-blur', activeEnabled && blurPx > 0 ? '1' : null);
       setAttr(rootEl, 'data-codex-prism-wp-video', activeEnabled && wantTag === 'VIDEO' ? '1' : null);
 
       if (!activeEnabled) {
+        pendingScene = '';
+        pendingSceneToken++;
         removeLayer();
+        return;
+      }
+
+      if (holdWhileLoading) {
+        pendingScene = '';
+        pendingSceneToken++;
+        syncVideoPlayback();
         return;
       }
 
@@ -236,13 +268,35 @@
         mediaEl.dataset.source !== key || (!useScene && mediaEl.src !== (stream?.url || mediaSrc));
 
       if (sourceChanged) {
+        const cachedScene = useScene && typeof sceneImageCached === 'function' ? sceneImageCached(wp.scene) : '';
+        // When switching away from an already-rendered wallpaper, wait for the
+        // full-resolution scene before crossfading so the user never sees a blurry 336x189 flash.
+        if (useScene && !cachedScene && (hasVisibleMedia || !mediaEl)) {
+          // Avoid encoding a throwaway WebP thumbnail during injection.
+          // The gradient keeps the native shell legible until the image decodes.
+          if (!mediaEl) hostLayer.style.backgroundImage = sceneBackdropGradient(key);
+          if (pendingScene !== wp.scene) {
+            pendingScene = wp.scene;
+            const token = ++pendingSceneToken;
+            sceneImageAsync(wp.scene, () => {
+              if (destroyed || token !== pendingSceneToken || pendingScene !== wp.scene) return;
+              pendingScene = '';
+              apply(config);
+              colors?.apply(mediaEl);
+            }, { skipPreview: true, afterPaint: !mediaEl });
+          }
+          syncVideoPlayback();
+          return;
+        }
+        pendingScene = '';
+        pendingSceneToken++;
         const nextSrc = useScene
-          ? sceneImageAsync(wp.scene, url => {
+          ? (cachedScene || sceneImageAsync(wp.scene, url => {
               if (destroyed || !mediaEl || mediaEl.dataset.source !== key || mediaEl.src === url) return;
               mediaEl.src = url;
               pinStill(url);
               colors?.apply(mediaEl);
-            })
+            }))
           : stream?.url || mediaSrc;
         const canCrossfade = moving() && !cfg.performanceMode && mediaEl && mediaEl.tagName === 'IMG' && wantTag === 'IMG' && mediaEl.complete && mediaEl.naturalWidth > 0;
         clearOutgoing();
@@ -274,7 +328,9 @@
         }
         mediaEl.dataset.source = key;
         if (wantTag === 'VIDEO') {
-          if (spectrum && catalogs.videoPreview) mediaEl.poster = catalogs.videoPreview;
+          const videoPoster = spectrum && catalogs.videoPreview ? catalogs.videoPreview
+            : (!spectrum && wp.file && typeof thumbs === 'object' ? thumbs?.[wp.file] || '' : '');
+          if (videoPoster) mediaEl.poster = videoPoster;
           else mediaEl.removeAttribute('poster');
         }
         if (wantTag === 'VIDEO' && spectrumTracks) {
@@ -288,13 +344,17 @@
         if (canCrossfade) {
           const incoming = mediaEl;
           incoming.style.opacity = '0';
+          incoming.style.transition = 'opacity 240ms ease';
           const reveal = () => {
             if (destroyed || incoming !== mediaEl) return;
             requestAnimationFrame(() => {
               if (destroyed || incoming !== mediaEl) return;
               incoming.style.opacity = '';
               pinStill(incoming.currentSrc || incoming.src || finalSrc);
-              fadeTimer = setTimeout(clearOutgoing, 280);
+              fadeTimer = setTimeout(() => {
+                incoming.style.transition = '';
+                clearOutgoing();
+              }, 260);
             });
           };
           incoming.src = finalSrc;
@@ -308,6 +368,8 @@
           pinStill(wantTag === 'IMG' ? (mediaEl.currentSrc || finalSrc) : (spectrum && catalogs.videoPreview ? catalogs.videoPreview : ''));
         }
       } else if (mediaEl) {
+        pendingScene = '';
+        pendingSceneToken++;
         pinStill(wantTag === 'IMG' ? (mediaEl.currentSrc || mediaEl.src) : (spectrum && catalogs.videoPreview ? catalogs.videoPreview : ''));
       }
       syncVideoPlayback();
@@ -449,6 +511,8 @@
     function destroy() {
       if (destroyed) return;
       destroyed = true;
+      pendingScene = '';
+      pendingSceneToken++;
       for (const fn of cleanup.splice(0)) {
         try { fn(); } catch {}
       }

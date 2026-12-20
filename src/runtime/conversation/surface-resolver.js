@@ -43,15 +43,14 @@ function createSurfaceResolver() {
   }
   function resolve(host) {
     const candidates = config.enabled ? [...host.querySelectorAll(composerSel)] : [];
-    const activeCandidates = candidates.filter(el => {
-      if (el.closest('[role="dialog"]') || inactiveSurface(el)) return false;
+    const activeCandidates = [], inViewport = [];
+    for (const el of candidates) {
+      if (el.closest('[role="dialog"]') || inactiveSurface(el)) continue;
       const r = el.getBoundingClientRect();
-      return r.width > 90 && r.height > 10 && el.querySelector('.ProseMirror,[contenteditable="true"],textarea');
-    });
-    const inViewport = activeCandidates.filter(el => {
-      const r = el.getBoundingClientRect();
-      return r.top < innerHeight && r.bottom > 0;
-    });
+      if (r.width <= 90 || r.height <= 10 || !el.querySelector('.ProseMirror,[contenteditable="true"],textarea')) continue;
+      activeCandidates.push(el);
+      if (r.top < innerHeight && r.bottom > 0) inViewport.push(el);
+    }
     // When Home Studio pushes the home composer below the fold in a short window,
     // keep the active layout-present composer so the Home Studio never flickers or unmounts.
     const visible = inViewport.length ? inViewport : activeCandidates;

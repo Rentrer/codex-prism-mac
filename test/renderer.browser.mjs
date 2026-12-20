@@ -380,6 +380,13 @@ test('wallpaper sample drives the host and dock, respects overrides and clears s
   const change=cfg=>page.evaluate(c=>window.__codexPrismApplyHostState(c,false),normalizeConfig({mascot:{enabled:false},...cfg}));
   const wallpaper={enabled:true,scene:'ember'};
   await change({wallpaper});
+  // The previous wallpaper remains tinted until the new scene has decoded.
+  await page.waitForFunction(old=>{
+    const img=document.querySelector('img.cp-wp-media');
+    const tint=getComputedStyle(document.documentElement).getPropertyValue('--cp-tint').trim();
+    return img?.dataset.source==='ember' && img.naturalWidth>=1600 && tint && tint!==old &&
+      getComputedStyle(document.getElementById('codex-prism-dock-host')).getPropertyValue('--accent').trim()===tint;
+  },cold[1],{timeout:3600});
   await ready();
   assert.notEqual((await palette())[1],cold[1]);
   await change({wallpaper,accent:'iris'});
@@ -390,9 +397,120 @@ test('wallpaper sample drives the host and dock, respects overrides and clears s
   assert.equal((await palette())[3],'');
 });
 
+test('cold mount yields the first editor frame before wallpaper encoding, pets and weather',async t=>{
+  const page=await browser.newPage();
+  t.after(()=>page.close());
+  await page.setContent(html);
+  const cfg=normalizeConfig({motionLevel:'ultra',mascot:{enabled:true,group:'quad',weather:'snow'},
+    wallpaper:{enabled:true,scene:'lagoon'},liquidGlass:true,ambientGlow:true});
+  const result=await page.evaluate(async script=>{
+    const editor=document.querySelector('.ProseMirror');
+    editor.focus();
+    let encodes=0;
+    for(const key of ['toDataURL','toBlob']){
+      const original=HTMLCanvasElement.prototype[key];
+      HTMLCanvasElement.prototype[key]=function(...args){encodes++;return original.apply(this,args)};
+    }
+    window.__codexPrismHostCall=()=>{};
+    Function('location',script)({protocol:'app:',host:'-',pathname:'/index.html',search:''});
+    const sync=encodes;
+    await new Promise(requestAnimationFrame);
+    return {sync,encodes,focused:document.activeElement===editor,
+      ready:!!document.querySelector('#codex-prism-dock-host') && !!window.__codexPrismApplyHostState,
+      glass:editor.closest('[data-composer-surface-variant]').dataset.cpGlass,
+      pets:!!document.querySelector('#codex-prism-mascot-host,canvas[data-weather]')};
+  },compileRuntimeBundle(cfg).script);
+  assert.deepEqual(result,{sync:0,encodes:0,focused:true,ready:true,glass:'frost',pets:false});
+  await page.waitForFunction(()=>document.querySelector('img.cp-wp-media')?.naturalWidth>=1600 &&
+    document.querySelector('#codex-prism-mascot-host') && document.querySelector('canvas[data-weather]') &&
+    document.querySelector('.cp-horizon') && document.querySelector('[data-cp-glass="lens"]'),null,{timeout:3000});
+  assert.equal(await page.locator('.ProseMirror:focus').count(),1);
+});
+
+test('history arriving before the editor still binds a late editor and themes restored diffs',async t=>{
+  const page=await fixture(t,{longChat:true,darkPalette:'obsidian'},undefined,
+    html.replace('class="ProseMirror" contenteditable="true"','class="pending-editor"'));
+  await page.evaluate(()=>{
+    const list=document.querySelector('[data-app-action-timeline-scroll]');
+    list.style.cssText='height:100%;overflow:auto';
+    const rows=document.createDocumentFragment();
+    for(let i=0;i<120;i++){
+      const row=document.createElement('section');
+      row.dataset.turnTranscript='';
+      row.dataset.turnId='turn-'+i;
+      row.style.height='120px';
+      rows.append(row);
+    }
+    rows.append(document.createElement('diffs-container'));
+    list.prepend(rows);
+  });
+  await page.waitForSelector('diffs-container[data-cp-diff-theme]',{state:'attached',timeout:2000});
+  await page.evaluate(()=>{
+    const editor=document.createElement('div');
+    editor.className='ProseMirror';
+    editor.contentEditable='true';
+    document.querySelector('.pending-editor').replaceWith(editor);
+  });
+  await page.waitForSelector('[data-cp-glass="lens"]',{timeout:2000});
+  await page.waitForSelector('[data-cp-distant]',{state:'attached',timeout:2000});
+});
+
+test('restoring a batch of conversation turns reconciles identity once per delivery',async t=>{
+  const page=await fixture(t,{longChat:true,contextVial:true});
+  await page.waitForSelector('[data-cp-glass="lens"]',{timeout:2000});
+  const reads=await page.evaluate(async()=>{
+    const main=document.querySelector('main');
+    const query=main.querySelectorAll;
+    let reads=0;
+    main.querySelectorAll=function(sel){
+      if(sel==='[data-content-search-turn-key],[data-turn-id]')reads++;
+      return query.call(this,sel);
+    };
+    const list=main.querySelector('[data-app-action-timeline-scroll]');
+    list.style.cssText='height:100%;overflow:auto';
+    for(let i=0;i<120;i++){
+      const row=document.createElement('section');
+      row.style.height='120px';
+      row.dataset.turnTranscript='';
+      row.dataset.turnId='turn-'+i;
+      list.prepend(row);
+    }
+    await Promise.resolve();
+    return reads;
+  });
+  assert.equal(reads,1,'history lookups in one mutation delivery');
+  await page.waitForSelector('[data-cp-distant]',{state:'attached',timeout:2000});
+});
+
+test('the first composer frame precedes lens encoding and background canvas creation',async t=>{
+  const page=await fixture(t,{ambientGlow:true,liquidGlass:true,ripple:'all'},undefined,
+    html.replace('data-composer-surface-variant="default"','data-waiting-for-composer'));
+  const first=await page.evaluate(async()=>{
+    const box=document.querySelector('[data-waiting-for-composer]');
+    const editor=box.querySelector('.ProseMirror');
+    editor.focus();
+    let encodes=0;
+    const encode=HTMLCanvasElement.prototype.toDataURL;
+    HTMLCanvasElement.prototype.toDataURL=function(...args){encodes++;return encode.apply(this,args)};
+    box.setAttribute('data-composer-surface-variant','default');
+    box.setAttribute('data-composer-layout','single-line');
+    // Register after the host mutation observer has queued the composer scan.
+    await Promise.resolve();
+    await new Promise(requestAnimationFrame);
+    return {focused:document.activeElement===editor,glass:box.dataset.cpGlass,encodes,
+      canvases:document.querySelectorAll('.cp-atmosphere canvas,.cp-prism-rim-cv').length};
+  });
+  assert.deepEqual(first,{focused:true,glass:'frost',encodes:0,canvases:0});
+  await page.waitForSelector('[data-cp-glass="lens"]',{timeout:2000});
+  await page.waitForSelector('.cp-horizon',{state:'attached',timeout:2000});
+  assert.equal(await page.locator('.cp-runes').count(),1);
+  assert.equal(await page.locator('.ProseMirror:focus').count(),1);
+});
+
 test('glass follows the pointer, resizes with attachments and releases its filter',async t=>{
   const page=await fixture(t,{intensity:0});
   const box=page.locator('[data-composer-surface-variant]');
+  await page.waitForSelector('[data-cp-glass="lens"]',{timeout:2000});
   const r=await box.boundingBox();
   const map=()=>page.locator('#codex-prism-lens feImage').getAttribute('href');
   assert.equal(await box.getAttribute('data-cp-glass'),'lens');
@@ -746,6 +864,7 @@ async function scrollFixture(t, settings={}) {
 
 test('scrolling the transcript pauses refraction without changing the footer, glass tint or blur',async t=>{
   const page=await scrollFixture(t,{wallpaper:{enabled:true,scene:'aurora'}});
+  await page.waitForSelector('html[data-codex-prism-tint="1"]',{timeout:3600});
   const state=()=>page.evaluate(()=>{
     const box=getComputedStyle(document.querySelector('[data-composer-surface-variant]'));
     const footer=getComputedStyle(document.querySelector('.host-footer'),'::before');
@@ -4636,18 +4755,22 @@ test('cross-polarity diffs-container resolves readable text instead of light-on-
           super();
           const sr=this.attachShadow({mode:'open'});
           const s=new CSSStyleSheet();
-          s.replaceSync('@layer base{:host{color-scheme:light dark;--diffs-fg:light-dark(var(--diffs-light,#000),var(--diffs-dark,#fff));--diffs-bg:light-dark(var(--diffs-light-bg,#fff),var(--diffs-dark-bg,#000));color:var(--diffs-fg);background:var(--diffs-bg)}}');
+          s.replaceSync('@layer base{:host{color-scheme:light dark;--diffs-bg:#ffffff;--diffs-fg:#0d0d0d;--diffs-addition-base:#40c977;--diffs-bg-addition:var(--diffs-bg-addition-override,light-dark(color-mix(in lab,var(--diffs-bg) 88%,var(--diffs-addition-base)),color-mix(in lab,var(--diffs-bg) 80%,var(--diffs-addition-base))));color:var(--diffs-fg);background:var(--diffs-bg)}[data-line-type="change-addition"]{background:var(--diffs-bg-addition)}}');
           sr.adoptedStyleSheets=[s];
           const pre=document.createElement('pre');
-          pre.setAttribute('data-file','');
+          pre.setAttribute('data-diff','');
           pre.setAttribute('data-theme-type','light');
           pre.style.cssText='color-scheme:light;--diffs-fg:#0d0d0d;color:#0d0d0d';
           const line=document.createElement('div');
           line.setAttribute('data-line','1');
+          line.setAttribute('data-line-type','change-addition');
           const tok=document.createElement('span');
           tok.style.color='#0d0d0d';
           tok.textContent='sample line';
-          line.append(tok);
+          const str=document.createElement('span');
+          str.setAttribute('style','color:#008809');
+          str.textContent="'ok'";
+          line.append(tok,str);
           pre.append(line);
           sr.append(pre);
         }
@@ -4663,7 +4786,7 @@ test('cross-polarity diffs-container resolves readable text instead of light-on-
     document.getElementById('root').append(host,panel);
     await new Promise(r=>setTimeout(r,30));
     const pre=host.shadowRoot.querySelector('pre');
-    const tok=host.shadowRoot.querySelector('span');
+    const [tok,str]=host.shadowRoot.querySelectorAll('span');
     return {
       hostAttr:host.getAttribute('data-cp-diff-theme'),
       crossAttr:host.getAttribute('data-cp-diff-cross'),
@@ -4674,6 +4797,7 @@ test('cross-polarity diffs-container resolves readable text instead of light-on-
       preCS:getComputedStyle(pre).colorScheme,
       preColor:getComputedStyle(pre).color,
       tokColor:getComputedStyle(tok).color,
+      strColor:getComputedStyle(str).color,
     };
   });
   assert.equal(result.hostAttr,'dark');
@@ -4685,6 +4809,7 @@ test('cross-polarity diffs-container resolves readable text instead of light-on-
   assert.equal(result.preCS,'dark');
   assert.notEqual(result.preColor,'rgb(13, 13, 13)');
   assert.notEqual(result.tokColor,'rgb(13, 13, 13)');
+  assert.equal(result.strColor,'rgb(133, 223, 123)');
 });
 
 test('conversation observer skips text-only changes and descendant queries on leaves',async t=>{
@@ -4938,4 +5063,54 @@ test('conversation sky clears pointer light when a single editor changes from ho
       thread:main.querySelector('.cp-atmosphere').dataset.home==='0'};
   });
   assert.deepEqual(result,{lit:true,cleared:true,same:true,thread:true});
+});
+
+test('switching built-in scenes holds the current crisp wallpaper until the full-resolution replacement is ready',async t=>{
+  const page=await fixture(t,{mascot:{enabled:false},wallpaper:{enabled:true,scene:'moon'}});
+  await page.waitForFunction(()=>{
+    const img=document.querySelector('#codex-prism-wallpaper-layer img.cp-wp-media');
+    return img && img.dataset.source==='moon' && img.src.startsWith('blob:') && img.naturalWidth>=1600;
+  },null,{timeout:8000});
+  await page.evaluate(()=>{
+    window.__seen=[];
+    const layer=document.getElementById('codex-prism-wallpaper-layer');
+    const record=img=>{
+      if(!img || img.tagName!=='IMG')return;
+      const snap=()=>window.__seen.push({source:img.dataset.source||'',blob:img.src.startsWith('blob:'),w:img.naturalWidth});
+      if(img.complete && img.naturalWidth>0) snap();
+      else img.addEventListener('load',snap,{once:true});
+    };
+    new MutationObserver(list=>{
+      for(const m of list){
+        for(const n of m.addedNodes) record(n);
+        if(m.type==='attributes' && m.attributeName==='src') record(m.target);
+      }
+    }).observe(layer,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});
+  });
+  await page.evaluate(c=>window.__codexPrismApplyHostState(c,false),
+    normalizeConfig({mascot:{enabled:false},wallpaper:{enabled:true,scene:'aurora'}}));
+  await page.waitForFunction(()=>{
+    const img=document.querySelector('#codex-prism-wallpaper-layer img.cp-wp-media');
+    return img && img.dataset.source==='aurora' && img.src.startsWith('blob:') && img.naturalWidth>=1600;
+  },null,{timeout:8000});
+  await page.evaluate(([c1,c2])=>{
+    window.__codexPrismApplyHostState(c1,false);
+    window.__codexPrismApplyHostState(c2,false);
+  },[
+    normalizeConfig({mascot:{enabled:false},wallpaper:{enabled:true,scene:'dune'}}),
+    normalizeConfig({mascot:{enabled:false},wallpaper:{enabled:true,scene:'ember'}}),
+  ]);
+  await page.waitForFunction(()=>{
+    const img=document.querySelector('#codex-prism-wallpaper-layer img.cp-wp-media');
+    return img && img.dataset.source==='ember' && img.src.startsWith('blob:') && img.naturalWidth>=1600;
+  },null,{timeout:8000});
+  await page.waitForTimeout(320);
+  const res=await page.evaluate(()=>{
+    const img=document.querySelector('#codex-prism-wallpaper-layer img.cp-wp-media');
+    return {source:img?.dataset.source,w:img?.naturalWidth,seen:window.__seen};
+  });
+  assert.equal(res.source,'ember');
+  assert.ok(res.w>=1600);
+  assert.ok(res.seen.length>0 && res.seen.every(s=>s.blob && s.w>=1600),'must not flash 336x189 preview during switch');
+  assert.equal(res.seen.some(s=>s.source==='dune'),false,'superseded rapid switch must not overwrite final scene');
 });

@@ -257,7 +257,8 @@ function createConversationVisuals(session, scene, activity, {
     const activeFx = now < scene.wakeUntil || session.streaming || inTide || auraOpt.phase !== 'idle';
     const still = !moving() || !doc.hasFocus() || (!activeFx && !breathing);
     const dt = now - scene.last;
-    const minGap = activeFx ? Math.max(24, pacer.gap(now, 'sky')) : Math.max(120, pacer.gap(now, 'sky'), auraOpt.frameMs);
+    const skyGap = pacer.budget('sky');
+    const minGap = activeFx ? Math.max(24, skyGap) : Math.max(120, skyGap, auraOpt.frameMs);
     if (!still && scene.last && dt < minGap) return wake(0, Math.ceil(minGap - dt));
     scene.last = now;
     const intensity = config.intensity / 100;

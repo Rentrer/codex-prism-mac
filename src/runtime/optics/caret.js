@@ -56,7 +56,7 @@ const caretCore = (function (G) {
     let tm = null, raf = 0, blinkAt = 0, bPend = false, pTyp = false, pRef = false, pScr = false;
     let mE = 1, sE = 1, rE = 1, eL = [], scanAt = 0, lastPruneAt = 0, lastAe = null, boxRo = null, winB = null;
     const mC = newWM(), pS = newWM(), cN = newWM(), sC = newWM(), sO = new Map(), oS = new Set(), lO = new Map(), loS = new Set();
-    let eC = newWM(), rC = newWM();
+    let eC = newWM(), rC = newWM(), layTracked = new WeakSet();
     const isDead = () => dead() || !enab();
     const collectLay = (d, eds, skip) => {
       const out = new Set();
@@ -104,7 +104,9 @@ const caretCore = (function (G) {
     };
     const obsGeo = (el, d, isEd) => {
       if (!el) return;
-      if (sO.size || oS.size || lO.size || loS.size) pruneGeoObs();
+      const already = sO.has(el) || oS.has(el);
+      if (already && (!isEd || layTracked.has(el))) return;
+      if ((sO.size || oS.size || lO.size || loS.size) && Date.now() - lastPruneAt > 500) pruneGeoObs();
       bindW(d, 1);
       const bus = busOf(d);
       if (bus?.observeSize) { if (!sO.has(el)) T(() => sO.set(el, bus.observeSize(el, (en) => invEl(el, en)))); }
@@ -118,7 +120,8 @@ const caretCore = (function (G) {
         });
         if (!oS.has(el)) T(() => { boxRo.observe(el); oS.add(el); });
       }
-      if (isEd) {
+      if (isEd && !layTracked.has(el)) {
+        layTracked.add(el);
         for (const c of collectLay(d, [el])) {
           if (bus?.observeSize) { if (!lO.has(c)) T(() => lO.set(c, bus.observeSize(c, onLay))); }
           else if (boxRo && !loS.has(c)) T(() => { boxRo.observe(c); loS.add(c); });
@@ -126,9 +129,13 @@ const caretCore = (function (G) {
       }
     };
     const readGeo = (el, d, ref, sc, cc, isEd, now) => {
-      obsGeo(el, d, isEd);
       let g = !ref ? rC.get(el) : null;
-      if (g && g.ep === rE && g.sc === sc && g.cc === cc && now - g.at >= 0 && now - g.at < 250) { g.hit = 1; return g; }
+      if (g && g.ep === rE && g.sc === sc && g.cc === cc && now - g.at >= 0 && now - g.at < 250 &&
+          (sO.has(el) || oS.has(el)) && (!isEd || layTracked.has(el))) {
+        g.hit = 1;
+        return g;
+      }
+      obsGeo(el, d, isEd);
       const r = rectOf(el);
       if (!r && !isEd) return null;
       g = isEd ? { r, cw: el.clientWidth || 0, ch: el.clientHeight || 0, sh: el.scrollHeight || 0, ep: rE, sc, cc, at: now, hit: 0 }
@@ -186,7 +193,7 @@ const caretCore = (function (G) {
 
     function teardown() {
       if (tm) { clearTimeout(tm); tm = null; }
-      cAF(); bPend = false; blinkAt = scanAt = lastPruneAt = 0; lastAe = null; pTyp = pRef = pScr = false; eL = []; rE += 1; rC = newWM();
+      cAF(); bPend = false; blinkAt = scanAt = lastPruneAt = 0; lastAe = null; pTyp = pRef = pScr = false; eL = []; rE += 1; rC = newWM(); layTracked = new WeakSet();
       bindW(null, 0);
       for (const off of sO.values()) T(off);
       sO.clear();
@@ -203,7 +210,7 @@ const caretCore = (function (G) {
 
     function bumpMetricsEpoch() { mE += 1; rE += 1; scanAt = 0; eC = newWM(); }
     function invalidateSelection() { sE += 1; }
-    function invalidateLayout() { rC = newWM(); rE += 1; sE += 1; }
+    function invalidateLayout() { rC = newWM(); layTracked = new WeakSet(); rE += 1; sE += 1; }
 
     function getMetrics(ed, force) {
       let rec = mC.get(ed);

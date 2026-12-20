@@ -3,11 +3,20 @@
  * surfaces. Never replace transcript nodes or animate historical turns. */
 function mountConversation() {
   const session = { pane: null, composer: null, streaming: false, home: false, focused: false, sleeping: false,
-    pendingScan: false, taskTimer: 0, resting: false };
+    pendingScan: false, taskTimer: 0, resting: false, awaitingComposer: true, shellDirty: false };
   const scene = { skyKey: '', tideAt: 0, sky: null, rim: null, glyphs: null, frameId: 0, last: 0, wakeUntil: 0, rimDirty: true,
     paneRect: null, needsPaint: false, centeredHome: null };
-  const activity = { scrolled: false, pickerOpen: false, away: false, typing: false, scrollingList: false };
+  const activity = { scrolled: false, pickerOpen: false, away: false, typing: false, composing: false, scrollingList: false };
+  const publishActivity = () => {
+    if (disposed) return;
+    win.__codexPrismActivity = {
+      busy: Boolean(session.streaming),
+      typing: Boolean(activity.typing || activity.composing),
+    };
+  };
+  publishActivity();
   let rescanId = 0, finishAt = 0;
+  let opticsFrame = 0;
   const { isHomeComposer, resolve } = createSurfaceResolver();
   const syncFooterGutter = createFooterGutter();
   const host = doc.getElementById('root');
@@ -24,7 +33,7 @@ function mountConversation() {
   },()=>activity.scrolled,quiet=>mascot.rest(quiet && config.onDemand,quiet));
   const pacer=createFramePacer();
   const aura=convAuraCore.createConvAuraState();
-  const glass = mountLiquidGlass(pacer,()=>activity.typing || activity.scrolled);
+  const glass = mountLiquidGlass(pacer,()=>opticsFrame || activity.typing || activity.scrolled);
   const usage = createUsageStream(() => session.composer);
   const feedback=mountTaskFeedback((target=session.composer)=>readThreadId(target),()=>activity.away,usage);
   const historyWindow=mountHistoryWindow(()=>{
@@ -62,12 +71,17 @@ function mountConversation() {
   const { releaseRim, syncRim, stopDrift, syncDrift, releaseSky, syncHomeLayout, syncSky, wake, onPointer, cancelDraw } = visuals;
   const { paused, focusBudget, hold, endScroll, resume, beginScroll, endTyping, releaseBudget } =
     createConversationBudget(session, scene, activity, {
-      feedback, controls, readingClock, glass, scheduleScan, visuals, onTurnChange: vial.onTurnChange,
+      feedback, controls, readingClock, glass, scheduleScan, visuals, onTurnChange: vial.onTurnChange, onActivityChange: publishActivity,
     });
 
   function scan() {
     rescanId = 0;
     if (disposed || session.sleeping) return;
+    if (session.shellDirty) {
+      session.shellDirty = false;
+      dock?.schedulePosition();
+      syncDiffContainers(host);
+    }
     const { candidates, next, main } = resolve(host);
     const same = session.composer === next;
     const prevHome = session.home;
@@ -90,6 +104,7 @@ function mountConversation() {
     if (rail) targets.add(rail);
     for (const el of observed) if (!targets.has(el)) { resize.unobserve(el); observed.delete(el); }
     for (const el of targets) if (!observed.has(el)) { observed.add(el); resize.observe(el); }
+    if (session.awaitingComposer && config.enabled && (!next || !main)) return;
     if(historyWindow.sync(session.pane)) scene.rimDirty=true;
     const task=tasks.read(session.composer,session.pane,historyWindow.last());
     const running=task.busy;
@@ -98,20 +113,26 @@ function mountConversation() {
     const start = next && same && !session.streaming && running;
     if (start || finished) readingClock.touch();
     session.streaming = running;
+    publishActivity();
     aura.sync(task.phase, performance.now());
     session.focused = !!session.composer?.contains(doc.activeElement);
     feedback.apply(session.composer,session.pane,task);
     controls.apply(session.composer);
     vial.update({ box: session.composer, streaming: running, turnKey, home: session.home });
     studio.update({ box: session.composer, home: session.home, aboveRail: mascot.alignRail(rail) });
-    glass.apply(session.composer);
-    syncRim();
-    syncSky();
-    if (session.home && !prevHome && moving()) {
-      scene.tideAt = performance.now();
-      scene.glyphs?.triggerTideSwell?.();
-      wake(900);
+    // Let the first editor paint with frosted glass before encoding a lens
+    // and compiling the glow shaders. Later pane switches reuse the renderers.
+    if (session.awaitingComposer && next && main && !perfActive() && (config.liquidGlass || config.intensity)) {
+      opticsFrame = requestAnimationFrame(() => {
+        opticsFrame = 0;
+        if (disposed || session.sleeping || !next.isConnected || next !== session.composer || main !== session.pane) return;
+        glass.flush();
+        syncOptics(session.home);
+      });
     }
+    if (next && main) session.awaitingComposer = false;
+    glass.apply(session.composer);
+    if (!opticsFrame) syncOptics(session.home && !prevHome);
     if (start) {
       let nx = 0.5, ny = 0.68;
       if (session.composer?.isConnected && session.pane?.isConnected) {
@@ -128,6 +149,15 @@ function mountConversation() {
       wake(1450);
     }
     if (!moving()) for (const anim of active) anim.cancel();
+  }
+  function syncOptics(enteringHome) {
+    syncRim();
+    syncSky();
+    if (enteringHome && moving()) {
+      scene.tideAt = performance.now();
+      scene.glyphs?.triggerTideSwell?.();
+      wake(900);
+    }
   }
   function scheduleScan() {
     if (session.sleeping) return;
@@ -177,6 +207,7 @@ function mountConversation() {
   });
   listen(win,'resize',scheduleScan);
   function release() {
+    cancelAnimationFrame(opticsFrame); opticsFrame=0;
     cancelAnimationFrame(rescanId);rescanId=0;
     clearTimeout(session.taskTimer);session.taskTimer=0;
     releaseBudget();
@@ -189,6 +220,7 @@ function mountConversation() {
     scene.centeredHome?.removeAttribute('data-cp-home-layout');
     scene.centeredHome=null;
     session.composer=session.pane=null;session.streaming=activity.pickerOpen=session.pendingScan=false;finishAt=0;
+    publishActivity();
   }
   let lastRefreshSig = '';
   function refresh() {
@@ -221,8 +253,7 @@ function mountConversation() {
         glass.apply(session.composer);
         vial.applyTheme();
         studio.applyTheme();
-        syncRim();
-        syncSky();
+        if (!opticsFrame) syncOptics(false);
         syncDrift();
         if (scene.sky || scene.glyphs) wake(220);
       } else {
@@ -252,7 +283,7 @@ function mountConversation() {
     else {syncDrift();scheduleScan();}
   });
   return {
-    apply:refresh, fastVisual, preview:feedback.preview,
+    apply:refresh, scheduleScan, fastVisual, preview:feedback.preview,
     setTelemetry(payload) {
       const prepared = usage.prepareSession(payload?.session);
       vial.setTelemetry(payload, prepared);

@@ -1,6 +1,6 @@
 /* Codex Prism · GPL-3.0-only */
 function createConversationBudget(session, scene, activity, {
-  feedback, controls, readingClock, glass, scheduleScan, visuals, onTurnChange,
+  feedback, controls, readingClock, glass, scheduleScan, visuals, onTurnChange, onActivityChange,
 }) {
   const { cancelDraw, syncRim, stopDrift, syncDrift, wake } = visuals;
   let holdUntil = 0, idleTimer = 0, inChat = false, composing = false, typeTimer = 0;
@@ -47,6 +47,7 @@ function createConversationBudget(session, scene, activity, {
       session.composer?.removeAttribute('data-cp-scrolling');
       scene.rim?.invalidateGeometry();
       onTurnChange?.();
+      if(typeof syncDiffContainers==='function')syncDiffContainers();
     }
     controls.scrollHold(false);
     mascot.scrollHold(false);
@@ -92,22 +93,24 @@ function createConversationBudget(session, scene, activity, {
     beginScroll(true);
   }
   function endTyping() {
-    if (!activity.typing) return;
+    if (!activity.typing && !activity.composing) return;
     clearTimeout(typeTimer); typeTimer=0;
-    composing=activity.typing=false;
+    composing=activity.composing=activity.typing=false;
     paper.typing(false);
+    onActivityChange?.();
     if (!disposed && !session.sleeping && !activity.scrolled) { glass.flush(); resume(); }
   }
   function prioritize(ev) {
     if (!session.composer?.contains(ev.target)) return;
     if (ev.type==='input' || ev.type==='compositionstart') readingClock.touch();
+    if (ev.type==='compositionstart') { composing=activity.composing=true; onActivityChange?.(); }
+    if (ev.type==='compositionend') { composing=activity.composing=false; onActivityChange?.(); }
     if (ev.type==='input') hold(180);
     if (!config.inputPriority || !ev.target.closest?.(editorSel)) return;
-    if (ev.type==='compositionstart') composing=true;
-    if (ev.type==='compositionend') composing=false;
     if (!activity.typing) {
       activity.typing=true;
       paper.typing(true);
+      onActivityChange?.();
       hold(180);
     }
     clearTimeout(typeTimer);

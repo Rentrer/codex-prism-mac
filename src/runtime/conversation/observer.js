@@ -10,17 +10,29 @@ function createConversationObserver(session, scene, activity, {
     (el.firstElementChild && el.querySelector(selector));
   const observer = new MutationObserver(changes => {
     if (disposed || !config.enabled) return;
+    // Collapse large restore batches before the first editor. Keep filtering
+    // individual mutations on pages that never mount an editor.
+    if (session.awaitingComposer && (changes.length >= 16 || changes[0]?.addedNodes.length >= 16)) {
+      session.shellDirty = true;
+      scheduleScan();
+      return;
+    }
     const details = needsTaskDetails();
     const watchFor = details ? detailMarkers : baseMarkers;
     let count = 0;
     let checkedView = false;
+    let checkedTurn = false;
+    const reconcileTurn = () => {
+      if (!checkedTurn && !session.awaitingComposer) onTurnChange?.();
+      checkedTurn = true;
+    };
     for (const change of changes) {
       // Caption text and deferred scroll reconciliation still need these records.
       if (!details && !activity.scrolled && change.type === 'childList' &&
           change.addedNodes.length <= 1 && change.removedNodes.length <= 1 &&
           change.addedNodes[0]?.nodeType !== 1 && change.removedNodes[0]?.nodeType !== 1) continue;
       if (change.attributeName === 'data-app-action-sidebar-thread-selected') {
-        onTurnChange?.();
+        reconcileTurn();
         continue;
       }
       // A recycled sidebar list can detach the selected row without mutating its attributes.
@@ -49,9 +61,9 @@ function createConversationObserver(session, scene, activity, {
       if (change.type === 'attributes') {
         if (!details && taskDetailAttrs.includes(change.attributeName)) continue;
         if (['data-content-search-turn-key', 'data-turn-id', 'data-app-shell-active-page'].includes(change.attributeName)) {
-          onTurnChange?.();
+          reconcileTurn();
         }
-        if (change.attributeName === 'data-composer-layout' || change.attributeName === 'data-composer-rows') {
+        if (change.attributeName === 'data-composer-surface-variant' || change.attributeName === 'data-composer-layout' || change.attributeName === 'data-composer-rows') {
           scheduleScan();
           continue;
         }
@@ -84,13 +96,14 @@ function createConversationObserver(session, scene, activity, {
       }
       if (session.composer && (!session.composer.isConnected || (session.composer.contains(change.target) &&
           [...change.removedNodes].some(node=>node.nodeType===1 && containsMarker(node,taskControls))))) scheduleTaskScan();
+      if (session.awaitingComposer && change.addedNodes.length && change.target.closest?.(composerSel)) scheduleScan();
       for (const el of change.addedNodes) {
         if (el.nodeType !== 1 || el.matches('canvas,.cp-smooth-caret,.cp-atmosphere,#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-mini-vial,.cp-pulse-bar') || el.closest('#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-pulse-bar')) continue;
         if (typeof syncDiffContainers === 'function' && containsMarker(el,'diffs-container,[data-search-panel]')) {
           syncDiffContainers(el);
         }
         if (containsMarker(el,watchFor)) {
-          if (el.matches(TURN_KEY_SEL) || (el.firstElementChild && !session.composer?.contains(el) && el.querySelector(TURN_KEY_SEL))) onTurnChange?.();
+          if (!checkedTurn && (el.matches(TURN_KEY_SEL) || (el.firstElementChild && !session.composer?.contains(el) && el.querySelector(TURN_KEY_SEL)))) reconcileTurn();
           if (containsMarker(el,titlebarSel)) dock?.schedulePosition();
           if(config.longChat && containsMarker(el,'[data-turn-transcript]'))historyWindow.dirty();
           if(containsMarker(el,'[data-user-message-bubble]')) scene.rimDirty=true;
@@ -105,7 +118,7 @@ function createConversationObserver(session, scene, activity, {
     }
   });
   const observe=()=>observer.observe(host, {childList:true,subtree:true,attributes:true,
-    attributeFilter:['data-app-action-sidebar-thread-selected','data-app-shell-active-page','data-rail-home-surface','aria-label','data-composer-placement','data-composer-layout','data-composer-rows','data-composer-rail-placement','data-stop-response','data-turn-status',
+    attributeFilter:['data-app-action-sidebar-thread-selected','data-app-shell-active-page','data-rail-home-surface','aria-label','data-composer-surface-variant','data-composer-placement','data-composer-layout','data-composer-rows','data-composer-rail-placement','data-stop-response','data-turn-status',
       'data-final-response','data-turn-error','data-response-error',...taskDetailAttrs,
       'data-approval-pending','data-approval-request','data-approval-prompt','data-content-search-turn-key','data-turn-id']});
   return { observer, observe };

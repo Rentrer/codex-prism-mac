@@ -36,10 +36,9 @@ function createFramePacer() {
     }
     samples.length=0;elapsed=0;
   }
-  function gap(now,kind='pointer') {
+  function budget(kind='pointer') {
     const high=config.highRefresh, adaptive=config.adaptiveFps, ultra=motion()==='ultra';
     if(!high && !adaptive) return ultra?16:32;
-    sample(now);
     // Prefer whole refresh intervals. Full-rate pointer optics are cheap,
     // large backgrounds run at most once per two refreshes on fast displays.
     const limit=high && hz>60 ? (kind==='sky' ? (ultra?90:60) : (ultra?240:120)) : (ultra?60:30);
@@ -47,7 +46,13 @@ function createFramePacer() {
     const step=adaptive ? tier : 0;
     return 1000/hz * Math.max(divisor+step,Math.ceil(hz/[240,60,30][step]-.01)) - .6;
   }
-  return {gap,reset,stats:()=>({hz,tier})};
+  function gap(now,kind='pointer') {
+    const high=config.highRefresh, adaptive=config.adaptiveFps, ultra=motion()==='ultra';
+    if(!high && !adaptive) return ultra?16:32;
+    sample(now);
+    return budget(kind);
+  }
+  return {gap,budget,reset,stats:()=>({hz,tier})};
 }
 
 // Modal menus temporarily hide the app root from assistive technology. It

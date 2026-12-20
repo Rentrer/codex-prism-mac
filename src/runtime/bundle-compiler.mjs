@@ -103,6 +103,15 @@ function readPart(name) {
   return cache.get(name).source;
 }
 
+function compactCss(css) {
+  return css
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
 export function compileRuntimeBundle(initialConfig = createDefaultConfig(), { checkDisk = true } = {}) {
   if (checkDisk || !lastTemplate) UI_PARTS.forEach(readPart);
   if (!lastTemplate) {
@@ -127,9 +136,9 @@ export function compileRuntimeBundle(initialConfig = createDefaultConfig(), { ch
       if (win.__codexPrismVersion === VERSION && win.__codexPrismInstance === instance &&
           doc.getElementById('codex-prism-dock-host')) return;
       win.__codexPrismDispose?.();
-      const STYLE_CSS = ${JSON.stringify(styles.map(readPart).join('\n'))};
-      const VIAL_POPOVER_CSS = ${JSON.stringify(readPart('vial/popover.css'))};
-      const DOCK_CSS = ${JSON.stringify(dock.map(readPart).join('\n'))};
+      const STYLE_CSS = ${JSON.stringify(compactCss(styles.map(readPart).join('\n')))};
+      const VIAL_POPOVER_CSS = ${JSON.stringify(compactCss(readPart('vial/popover.css')))};
+      const DOCK_CSS = ${JSON.stringify(compactCss(dock.map(readPart).join('\n')))};
       const catalogs = ${data};
       const initial = __CONFIG__;
       ${scripts.map(readPart).join('\n;\n')}

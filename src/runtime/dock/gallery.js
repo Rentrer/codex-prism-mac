@@ -18,10 +18,12 @@ function wallpaperView(ui) {
   const list = ui.filter==='all' ? items.filter(x=>x.scene || x.featured) : ui.filter==='local' ? items.filter(x=>x.media && !x.featured)
     : wp[ui.filter].map(key=>items.find(x=>x.key===key)).filter(Boolean);
   const tiles = el('div','scene-grid');
+  const pendingThumbs = [];
   for (const {key,scene,name,media,featured} of list) {
     const selected = key === active && wp.enabled;
     const fav = wp.favorites.includes(key);
-    const thumb = featured ? catalogs.videoPreview : scene ? sceneImage(key)
+    const cachedSceneThumb = scene && typeof sceneImageCached === 'function' ? sceneImageCached(key, false) : '';
+    const thumb = featured ? catalogs.videoPreview : scene ? cachedSceneThumb
       : thumbs[key] || (!media.mime.startsWith('video/') && paper.getPreviewUrl(key));
     const tile = el('div',featured ? 'scene-tile featured-video' : 'scene-tile');
     const apply = () => {
@@ -34,8 +36,14 @@ function wallpaperView(ui) {
       patchConfig({enabled:true,wallpaper:{enabled:true,scene:scene?key:'',recent,
         ...(media && {...media,kind:media.mime.startsWith('video/')?'video':'image'})}});
     };
-    const preview = thumb ? el('img','') : icon(media?.mime.startsWith('video/')?'play':'wallpaper',22);
+    const preview = (thumb || scene) ? el('img','') : icon(media?.mime.startsWith('video/')?'play':'wallpaper',22);
     if (thumb) {preview.src=thumb; preview.alt='';}
+    else if (scene) {
+      preview.alt='';
+      const bg = typeof sceneBackdropGradient === 'function' ? sceneBackdropGradient(key) : '';
+      if (bg) preview.style.background = bg;
+      pendingThumbs.push([key, preview]);
+    }
     const pick = pressed(button('preview',name,apply,preview,
       el('span','scene-name',name),selected && el('span','checked',icon('check',13))),selected);
     const toggleHint = selected ? text(' · 再次点击取消',' · Click again to turn off') : '';
@@ -50,6 +58,19 @@ function wallpaperView(ui) {
     if (media && !featured && ui.filter==='local') tile.append(action('close',text('移除 ','Remove ')+name,()=>
       ui.ask(text('从图库移除这张壁纸？','Remove from library?'),text('移除','Remove'),()=>sendHost({type:'wallpaperClear',file:key}))));
     tiles.append(tile);
+  }
+  if (pendingThumbs.length) {
+    const scheduleThumb = win.requestAnimationFrame || (fn => setTimeout(fn, 0));
+    const pumpThumbs = () => {
+      if (disposed || !pendingThumbs.length) return;
+      const [sceneKey, img] = pendingThumbs.shift();
+      if (img.isConnected) {
+        const src = sceneImage(sceneKey, false);
+        if (src) img.src = src;
+      }
+      if (pendingThumbs.length) scheduleThumb(pumpThumbs);
+    };
+    scheduleThumb(pumpThumbs);
   }
   const title = text('壁纸','Wallpaper');
   const power = toggle(title,wp.enabled,v=>update({enabled:v}),

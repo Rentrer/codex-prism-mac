@@ -309,7 +309,21 @@ function createRippleWaveField({ M, isFin, clamp, _c01, RIPPLE, WAVE_STEP, MAX_A
         wakeLoad = M.min(2.4, wakeLoad + 0.28);
         moving = true;
       },
-      advance(s, m = 0) { const d = M.min(s, MAX_ADVANCE); behind = m > 0 ? M.min(behind + d, MAX_ADVANCE * 2) : behind + d; let n = 0; while (behind >= WAVE_STEP && (!(m > 0) || n < m)) { step(); behind -= WAVE_STEP; n += 1; } },
+      advance(s, m = 0) {
+        if (!moving) {
+          behind = 0;
+          return;
+        }
+        const d = M.min(s, MAX_ADVANCE);
+        behind = m > 0 ? M.min(behind + d, MAX_ADVANCE * 2) : behind + d;
+        let n = 0;
+        while (moving && behind >= WAVE_STEP && (!(m > 0) || n < m)) {
+          step();
+          behind -= WAVE_STEP;
+          n += 1;
+        }
+        if (!moving) behind = 0;
+      },
     };
   }
   return { clampDim, createWaveField };

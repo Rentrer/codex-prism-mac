@@ -6,10 +6,11 @@
  */
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import readline from 'node:readline/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getPaths, readConfig, readRuntimeState } from '../config/store.mjs';
-import { readExistingDaemonPid, stopDaemonAndWait } from '../daemon/daemon.mjs';
+import { daemonStatus, readExistingDaemonPid, stopDaemonAndWait } from '../daemon/daemon-lock.mjs';
 import { discoverActiveCodexEndpoint, probeCodexPackage } from '../platform/codex-env.mjs';
 import {
   detectInstallOrigin,
@@ -80,7 +81,7 @@ export async function collectDoctorReport(homeDir = os.homedir()) {
     error: err?.message || String(err),
   }));
   const endpoint = await discoverActiveCodexEndpoint({ verifyProcessOwner: true, homeDir });
-  const daemonPid = readExistingDaemonPid(homeDir);
+  const {pid:daemonPid,issue:daemonLockIssue} = daemonStatus(homeDir);
   const state = readRuntimeState(homeDir);
   const task = getScheduledTaskStatus(homeDir);
   let cfg = null;
@@ -99,7 +100,7 @@ export async function collectDoctorReport(homeDir = os.homedir()) {
   }
   const compatOk = !probeRes || Boolean(probeRes.ok);
   return {
-    ok: Boolean(pkg?.ok && daemonPid && compatOk),
+    ok: Boolean(pkg?.ok && daemonPid && !daemonLockIssue && compatOk),
     nodeVersion: process.version,
     prismVersion: BASE_VERSION,
     installKind: installOrigin.kind,
@@ -109,6 +110,7 @@ export async function collectDoctorReport(homeDir = os.homedir()) {
     package: pkg,
     daemonPid,
     daemonAlive: Boolean(daemonPid),
+    daemonLockIssue,
     scheduledTask: task,
     endpoint,
     state,
@@ -176,11 +178,15 @@ export function formatDoctorReport(report, { color = false, homeDir = os.homedir
   lines.push('');
   lines.push(c.bold('2. 守护进程与 CDP 实时注入'));
   const state = report?.state;
+  if (report?.daemonLockIssue) {
+    lines.push(`  ⚠️ 守护进程锁异常: ${report.daemonLockIssue}`);
+    tips.push(`请检查 ${path.join(report.dataDir, 'daemon.lock')}，确认归属前请勿移除锁文件。`);
+  }
   if (report?.daemonAlive) {
     const statusText = state?.status || 'running';
     const verText = state?.bundleVersion ? ` · bundle ${state.bundleVersion}` : '';
     lines.push(`  ✅ 后台守护进程: 运行中 (PID ${report.daemonPid}, 状态: ${statusText}${verText})`);
-  } else {
+  } else if (!report?.daemonLockIssue) {
     lines.push('  ❌ 后台守护进程: 未运行');
     tips.push('运行菜单 [1] 或 `npm run install:codex` 启动后台守护进程。');
   }

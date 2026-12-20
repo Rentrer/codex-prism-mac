@@ -220,16 +220,38 @@ export function saveWallpaperBuffer({ buffer, name, mime, thumb = ''}, homeDir =
   return { fileName, target, config: updated };
 }
 
+// Check the opened file as well as the path. Never block on a FIFO or follow
+// a replacement symlink. A growing file must not bypass the allocation limit.
+export function readBoundedFileSync(file, limit) {
+  const fd = fs.openSync(assertNoSymlink(file), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || !stat.size || stat.size > limit) throw Error('Invalid local file');
+    const data = Buffer.allocUnsafe(stat.size);
+    let offset = 0;
+    while (offset < data.length) {
+      const n = fs.readSync(fd, data, offset, data.length - offset);
+      if (!n) throw Error('Truncated local file');
+      offset += n;
+    }
+    return data;
+  } finally { fs.closeSync(fd); }
+}
+
 // Only thumbnails for registered wallpapers are transported. Originals stay on disk
 // until selected. Older installations may have a reference without a thumbnail.
 export function readPreviews(wallpaper, homeDir = os.homedir()) {
   const result = Object.create(null);
   for (const { file } of wallpaper.library) {
     if (!/^active-wallpaper-[a-f0-9]+\.[a-z0-9]+$/.test(file)) continue;
-    const full = resolveWallpaperFilePath(file + '.preview', homeDir);
-    if (full && fs.existsSync(full) && fs.statSync(full).size <= 18000) {
-      result[file] = 'data:image/jpeg;base64,' + fs.readFileSync(full).toString('base64');
-    }
+    try {
+      const full = resolveWallpaperFilePath(file + '.preview', homeDir);
+      if (!full) continue;
+      const bytes = readBoundedFileSync(full, 18000);
+      if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+        result[file] = 'data:image/jpeg;base64,' + bytes.toString('base64');
+      }
+    } catch {} // A missing or unreadable preview only affects this tile.
   }
   return result;
 }

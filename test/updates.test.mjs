@@ -7,6 +7,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {EventEmitter,once} from 'node:events';
 import {spawn} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
 import {UI_PARTS} from '../src/runtime/bundle-compiler.mjs';
 import {PROJECT,compare} from '../src/updates/release.mjs';
 import {latestReleaseTag} from '../src/updates/github.mjs';
@@ -125,8 +126,9 @@ test('daemon ownership is exclusive, stale records recover and wake sends no sig
   assert.ok(signals.every(sig=>sig===0));
   owner.release();
   fs.mkdirSync(paths.lockDir);
-  fs.writeFileSync(path.join(paths.lockDir,'old-owner'),JSON.stringify({pid:process.pid,start:'obsolete'}));
-  const fresh=daemon.acquireDaemonLock(dir);
+  fs.writeFileSync(path.join(paths.lockDir,randomUUID()),JSON.stringify({pid:process.pid,start:'obsolete'}));
+  // Model a PID reuse even when the test process cannot run ps.
+  const fresh=daemon.acquireDaemonLock(dir,()=> 'current');
   assert.ok(fresh);
   owner.release();
   assert.equal(daemon.readExistingDaemonPid(dir),process.pid);

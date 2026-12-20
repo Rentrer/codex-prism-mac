@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appendLog, atomicWriteFileSync, ensureDataDirs, getPaths } from '../config/store.mjs';
-import { readExistingDaemonPid } from '../daemon/daemon.mjs';
+import { daemonStatus } from '../daemon/daemon-lock.mjs';
 import { BASE_VERSION } from '../runtime/bundle-compiler.mjs';
 import { CODEX_BUNDLE_ID, launchCodexWithCdp, probeCodexPackageSync } from './codex-env.mjs';
 
@@ -419,7 +419,8 @@ export function uninstallEntrypoints({ purge = false } = {}, homeDir = os.homedi
 
 export function startDaemonDetached(homeDir = os.homedir()) {
   ensureDataDirs(homeDir);
-  const existingPid = readExistingDaemonPid(homeDir);
+  const {pid:existingPid,issue} = daemonStatus(homeDir);
+  if (!existingPid && issue) throw Error(`Cannot start Prism (${issue}). Inspect ${getPaths(homeDir).lockDir}.`);
   if (existingPid) {
     atomicWriteFileSync(getPaths(homeDir).wakeFile,Date.now()+'\n');
     return;

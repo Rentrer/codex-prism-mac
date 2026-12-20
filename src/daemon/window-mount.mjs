@@ -25,44 +25,53 @@ export const WINDOW_STATUS = `(() => {
     document.getElementById('codex-prism-dock-host') && window.__codexPrismVersion || '';
 })()`;
 
-export function createWindowMount({ isStopping, showUpdate, updater, pushStateToSession, pushTelemetry, pushHomeStats }) {
+export function createWindowMount({ latestConfig, isStopping, showUpdate, updater, pushStateToSession, pushTelemetry, pushHomeStats }) {
   // Serialize UI replacement with wallpaper transfers. A new renderer must
   // report a usable dock, state bridge and the exact expected build.
   async function mount(entry,bundle,cfg) {
+    const ensureOpen = () => {
+      if (isStopping() || entry.session.closed) throw Error('Window closed');
+    };
     entry.attaching=true;
+    entry.ready=false;
+    entry.generation=(entry.generation || 0)+1;
     entry.threadId='';
-    entry.pendingTelemetry=false;
     entry.pendingTelemetryForce=false;
     entry.pushedTelemetrySig='';
+    entry.pushedHomeStatsSig='';
     try {
-      await entry.sync;
-      if(isStopping() || entry.session.closed) throw Error('Window closed');
-      await entry.session.installOnNewDocument(bundle.script);
+      if (entry.sync) await entry.sync.catch(() => {});
+      ensureOpen();
+      await entry.session.installOnNewDocument(bundle.script, isStopping);
+      ensureOpen();
       await entry.session.evaluate(bundle.script,{timeoutMs:10000});
+      ensureOpen();
       const live=await entry.session.evaluate(WINDOW_STATUS);
-      if(live!==bundle.version || isStopping())throw Error('UI health check failed');
-      await pushStateToSession(entry,cfg,true);
-      if(isStopping() || entry.session.closed)throw Error('Interrupted');
+      ensureOpen();
+      if (live!==bundle.version) throw Error('UI health check failed');
+      // A different window can change the gallery during injection or transfer.
+      let forceMedia=true;
+      do {
+        entry.resyncAfterMount=false;
+        entry.forceMediaAfterMount=false;
+        if (latestConfig) cfg=latestConfig();
+        await pushStateToSession(entry,cfg,forceMedia);
+        ensureOpen();
+        await showUpdate(entry,updater.state());
+        ensureOpen();
+        // Ordinary edits do not need to retransmit a video we just sent.
+        forceMedia=entry.forceMediaAfterMount;
+      } while (entry.resyncAfterMount);
       entry.bundleVersion=bundle.version;
-      entry.pushedHomeStatsSig='';
-      await showUpdate(entry,updater.state());
-      const needForce = Boolean(entry.pendingTelemetryForce);
-      entry.pendingTelemetry = false;
-      entry.pendingTelemetryForce = false;
-      pushTelemetry(entry, needForce, true);
+      entry.ready=true;
+      pushTelemetry(entry, Boolean(entry.pendingTelemetryForce), true);
+      // A forced initial refresh covers every Home request received during mount.
       if (cfg.enabled && cfg.homeStudio) pushHomeStats(entry, true).catch(() => {});
     } finally {
       entry.attaching=false;
-      if (entry.pendingTelemetry && !entry.session.closed && !isStopping()) {
-        const needForce = Boolean(entry.pendingTelemetryForce);
-        entry.pendingTelemetry = false;
-        entry.pendingTelemetryForce = false;
-        pushTelemetry(entry, needForce, true);
-      }
-      if (entry.pendingHomeStats && !entry.session.closed && !isStopping()) {
-        entry.pendingHomeStats = false;
-        pushHomeStats(entry, false).catch(() => {});
-      }
+      entry.pendingTelemetryForce=false;
+      entry.forceMediaAfterMount=false;
+      entry.resyncAfterMount=false;
     }
   }
 

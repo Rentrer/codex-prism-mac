@@ -22,21 +22,28 @@ export function createBindingRouter({
       return;
     }
     const type = String(msg?.type || '');
-    if (entry.attaching && type === 'requestTelemetry') {
-      if (typeof msg.threadId === 'string') entry.threadId = sanitizeThreadId(msg.threadId);
-      entry.pendingTelemetry = true;
-      entry.pendingTelemetryForce = Boolean(entry.pendingTelemetryForce || msg.force);
+    if (entry.session.closed || isStopping()) return;
+    if (entry.attaching) {
+      // Read requests are satisfied by the successful mount. Never accept
+      // writes from an old or partially installed renderer.
+      if (type === 'requestTelemetry') {
+        if (typeof msg.threadId === 'string') entry.threadId = sanitizeThreadId(msg.threadId);
+        entry.pendingTelemetryForce ||= Boolean(msg.force);
+      } else if (['patchConfig','resetConfig','wallpaperClear'].includes(type)) {
+        entry.resyncAfterMount = true;
+      } else if (type === 'wallpaperCommit') {
+        entry.session.evaluate('window.__codexPrismMediaError?.("failed")').catch(() => {});
+      }
       return;
     }
-    if (!entry.ready || entry.session.closed || isStopping()) return;
+    if (!entry.ready) return;
     if (type==='uiUpdate') {
-      if(!isStopping() && !entry.attaching && !entry.session.closed && msg.access===UPDATE_ACCESS) {
+      if(msg.access===UPDATE_ACCESS) {
         updater.command(entry,msg).catch(()=>{});
       }
       return;
     }
     if (type === 'requestSync') {
-      if (entry.attaching) return;
       const cfg = readConfig(homeDir);
       showUpdate(entry,updater.state());
       pushTelemetry(entry, false, true);
@@ -47,16 +54,11 @@ export function createBindingRouter({
       return;
     }
     if (type === 'requestTelemetry') {
-      if (entry.attaching) return;
       if (typeof msg.threadId === 'string') entry.threadId = sanitizeThreadId(msg.threadId);
       pushTelemetry(entry, Boolean(msg.force), true);
       return;
     }
     if (type === 'requestHomeStats') {
-      if (entry.attaching) {
-        entry.pendingHomeStats = true;
-        return;
-      }
       pushHomeStats(entry, Boolean(msg.force), true).catch(() => {});
       return;
     }

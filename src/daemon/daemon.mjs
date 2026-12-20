@@ -9,14 +9,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { CdpSession, listEligiblePages } from '../cdp/transport.mjs';
 import { appendLog, ensureDataDirs, readConfig, writeRuntimeState } from '../config/store.mjs';
-import { discoverActiveCodexEndpoint, probeCodexPackage, verifyLoopbackEndpoint } from '../platform/codex-env.mjs';
+import { discoverActiveCodexEndpoint, verifyLoopbackEndpoint } from '../platform/codex-env.mjs';
 import { createHomeStatsReader } from './codex-home-stats.mjs';
 import { compileRuntimeBundle } from '../runtime/bundle-compiler.mjs';
 import { createFullUpdater } from '../updates/full-updater.mjs';
 import { acquireDaemonLock, readExistingDaemonPid } from './daemon-lock.mjs';
 import { createTelemetryWorker } from './worker-client.mjs';
-import { createTelemetryPush, wantsHomeStats } from './telemetry-push.mjs';
+import { createTelemetryPush, wantsHomeStats, wantsTelemetry } from './telemetry-push.mjs';
 import { createConfigBroadcast } from './config-broadcast.mjs';
+import { shutdownResources, consumeStopFlag } from './shutdown.mjs';
 import { createBindingRouter } from './binding-router.mjs';
 import { createWindowMount, windowPollDelay, WINDOW_STATUS, POLL_MS, STEADY_POLL_MS, FAST_POLL_MS } from './window-mount.mjs';
 
@@ -24,7 +25,9 @@ export { acquireDaemonLock, readExistingDaemonPid, stopDaemonAndWait } from './d
 export { createTelemetryWorker, wantsHomeStats, windowPollDelay, WINDOW_STATUS };
 export { wantsTelemetry } from './telemetry-push.mjs';
 
-export async function runDaemon({ homeDir = os.homedir() } = {}) {
+const connections = { CdpSession, listEligiblePages, discoverActiveCodexEndpoint, verifyLoopbackEndpoint };
+
+export async function runDaemon({ homeDir = os.homedir() } = {}, io = connections) {
   const startedAt = Date.now();
   const paths = ensureDataDirs(homeDir);
   const existingPid = readExistingDaemonPid(homeDir);
@@ -50,6 +53,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
     });
   }
   function report(state) {
+    if (stopping) return;
     state = {...state,instance:lock.id,uiVersion:updater.state().current};
     const value=JSON.stringify(state);
     if(value===lastState && Date.now()-stateTime<60000)return;
@@ -57,6 +61,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
     lastState=value;stateTime=Date.now();
   }
   function showUpdate(entry,state,restore=false){
+    if (stopping || entry.session.closed) return;
     return entry.session.evaluate('window.__codexPrismUpdateState?.('+JSON.stringify(state)+','+restore+')')
       .catch(()=>{});
   }
@@ -70,8 +75,8 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
     },
   });
   let lastDiskCheckAt = Date.now();
-  let lastBareCheckAt = 0;
-  let bareCodexRunning = false;
+  const discovery = new AbortController();
+  const { signal } = discovery;
   const isStopping = () => stopping;
   const revision = { current: '' };
   const { pushTelemetry, pushHomeStats } = createTelemetryPush({ homeDir, telemetryReader, homeStatsReader, isStopping });
@@ -80,57 +85,51 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
   const handleBindingPayload = createBindingRouter({
     homeDir, isStopping, showUpdate, updater, pushTelemetry, pushHomeStats, configSync, revision,
   });
-  const mount = createWindowMount({ isStopping, showUpdate, updater, pushStateToSession, pushTelemetry, pushHomeStats });
+  const mount = createWindowMount({
+    isStopping, showUpdate, updater, pushStateToSession, pushTelemetry, pushHomeStats,
+    latestConfig: () => readConfig(homeDir),
+  });
 
+  let watcher, stopTimer;
   async function cleanupAndExit(reason) {
     if (stopping) return;
     stopping = true;
-    telemetryReader.close();
-    homeStatsReader.cancel();
-    appendLog(`Daemon stopping (${reason})`, homeDir);
-    for (const entry of sessions.values()) {
-      try {
-        await entry.session.removeOnNewDocument();
-        await entry.session.evaluate('typeof window.__codexPrismDispose === "function" && window.__codexPrismDispose(); true;', { timeoutMs: 2500 });
-      } catch {}
-      entry.session.close();
-    }
-    sessions.clear();
-    writeRuntimeState({
-      status: 'stopped',
-      daemonPid: null,
-      attachedWindows: 0,
-      bareCodexRunning: false,
-      reason,
-    }, homeDir);
+    discovery.abort();
+    clearInterval(stopTimer);
     watcher?.close();
-    lock.release();
-    process.exit(0);
+    wakePoll();
+    try {
+      await shutdownResources(sessions, [telemetryReader.close(), homeStatsReader.cancel()]);
+      appendLog(`Daemon stopping (${reason})`, homeDir);
+      writeRuntimeState({
+        status:'stopped', daemonPid:null, attachedWindows:0, bareCodexRunning:false, reason,
+      }, homeDir);
+    } finally {
+      lock.release();
+      process.exit(0);
+    }
+  }
+  function checkStop() {
+    if (!stopping && consumeStopFlag(paths.stopFlagFile,lock.id,startedAt)) void cleanupAndExit('stop-flag');
   }
 
   process.on('SIGINT', () => cleanupAndExit('SIGINT'));
   process.on('SIGTERM', () => cleanupAndExit('SIGTERM'));
-  let watcher;
   try {
     watcher = fs.watch(paths.root, (_,name)=>{
-      if (name === path.basename(paths.wakeFile)) wakePoll(3000);
-      if (name === path.basename(paths.stopFlagFile)) wakePoll();
+      if (stopping) return;
+      if (!name || name === path.basename(paths.stopFlagFile)) checkStop();
+      if (!stopping && name === path.basename(paths.wakeFile)) wakePoll(3000);
     });
     watcher.on('error',()=>watcher.close());
-  } catch {} // Timed polling remains available.
-
+  } catch {}
+  // Poll independently of slow CDP requests, including if fs.watch drops an event.
+  stopTimer = setInterval(checkStop, 1000);
   appendLog(`Codex Prism daemon started (pid=${process.pid})`, homeDir);
 
   while (!stopping) {
-    if (fs.existsSync(paths.stopFlagFile)) {
-      let target;
-      try { target = fs.readFileSync(paths.stopFlagFile,'utf8').trim(); } catch {}
-      if (target === lock.id || /^\d+$/.test(target) && Number(target) >= startedAt) {
-        try { fs.unlinkSync(paths.stopFlagFile); } catch {}
-        await cleanupAndExit('stop-flag');
-        break;
-      }
-    }
+    checkStop();
+    if (stopping) break;
 
     let cfg;
     try { cfg = readConfig(homeDir); }
@@ -156,11 +155,13 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
     let bundleVersion=lastBundle.version;
     let endpoint = null;
     if (sessions.size && lastPort) {
-      const fast = await verifyLoopbackEndpoint(lastPort, lastWsPath, { verifyProcessOwner: false, homeDir });
+      const fast = await io.verifyLoopbackEndpoint(lastPort, lastWsPath, { verifyProcessOwner: false, homeDir, signal });
+      if (stopping) break;
       if (fast) endpoint = { reachable: true, port: fast.port, wsPath: fast.wsPath, browser: fast.browser, source: 'cached' };
     }
     if (!endpoint) {
-      endpoint = await discoverActiveCodexEndpoint({ verifyProcessOwner: true, homeDir });
+      endpoint = await io.discoverActiveCodexEndpoint({ verifyProcessOwner: true, homeDir, signal });
+      if (stopping) break;
     }
     const identity=endpoint.reachable?endpoint.port+endpoint.wsPath:'';
     if(identity!==lastEndpoint) {
@@ -179,17 +180,8 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
       for (const entry of sessions.values()) entry.session.close();
       sessions.clear();
 
-      // Check once every 15s whether Codex is running bare without CDP port
-      if (Date.now() - lastBareCheckAt > 15000) {
-        lastBareCheckAt = Date.now();
-        try {
-          const info = await probeCodexPackage({ force: true });
-          bareCodexRunning = Boolean(info?.bareCodexRunning);
-        } catch {
-          bareCodexRunning = false;
-        }
-      }
-
+      // Discovery has already checked the running processes for this poll.
+      const bareCodexRunning = Boolean(endpoint.bareCodexRunning);
       report({
         status: bareCodexRunning ? 'bare-codex-running' : 'waiting-for-codex',
         daemonPid: process.pid,
@@ -200,19 +192,23 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
       });
       if (Date.now() < fastUntil) nextPollMs = FAST_POLL_MS;
     } else {
-      bareCodexRunning = false;
       try {
-        const pages = await listEligiblePages(endpoint.port);
+        const pages = await io.listEligiblePages(endpoint.port, signal);
+        if (stopping) break;
         const activeIds = new Set(), ready=[];
         let complete=true;
         for (const page of pages) {
+          if (stopping) break;
           activeIds.add(page.id);
           let entry=sessions.get(page.id);
           try {
             if(!entry || entry.session.closed){
-              const session=new CdpSession(page.webSocketDebuggerUrl,endpoint.port);
-              entry={session,attaching:false,ready:false,pushedRevision:'',pushedMediaKey:'',bundleVersion:''};
+              const session=new io.CdpSession(page.webSocketDebuggerUrl,endpoint.port);
+              entry={session,connecting:true,attaching:false,ready:false,pushedRevision:'',pushedMediaKey:'',bundleVersion:''};
+              sessions.set(page.id,entry);
               await session.connect();
+              if (stopping) { session.close(); break; }
+              entry.connecting=false;
               session.onBinding(payload=>{
                 try { handleBindingPayload(entry,payload); }
                 catch (err) {
@@ -220,9 +216,9 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
                   appendLog('Host request failed: '+(err.code || err.name),homeDir);
                 }
               });
-              sessions.set(page.id,entry);
             }
             const live=await entry.session.evaluate(WINDOW_STATUS,{timeoutMs:3000});
+            if (stopping) break;
             if(live==='skip' || live==='pending'){
               entry.ready=false;
               if(live==='pending')complete=false;
@@ -231,13 +227,23 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
             if(!entry.ready || live!==bundleVersion || entry.bundleVersion!==bundleVersion){
               await mount(entry,lastBundle,cfg);
             } else if(nextCfgRev!==revision.current || entry.pushedRevision!==nextCfgRev || entry.pushedMediaKey!==currentMediaKey(cfg)){
-              await pushStateToSession(entry,cfg);
-            } else if (cfg.enabled && (cfg.contextVial || cfg.taskIsland) && (!entry.lastTelemetryAt || Date.now() - entry.lastTelemetryAt >= STEADY_POLL_MS)) {
+              // A binding can change the config during discovery or a previous window's transfer.
+              try { await pushStateToSession(entry,readConfig(homeDir)); }
+              catch (err) {
+                if (stopping) break;
+                // Keep a healthy transport and let queued updates or the next poll retry.
+                if (entry.session.closed) throw err;
+                complete=false;
+                appendLog('State sync warning: '+(err.code || err.name),homeDir);
+              }
+            } else if (wantsTelemetry(cfg) && (!entry.lastTelemetryAt || Date.now() - entry.lastTelemetryAt >= STEADY_POLL_MS)) {
               pushTelemetry(entry, false);
             }
+            if (stopping) break;
             entry.ready=true;
             ready.push(entry);
           } catch(err){
+            if (stopping) break;
             complete=false;
             entry?.session.close();
             sessions.delete(page.id);
@@ -245,6 +251,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
           }
         }
 
+        if (stopping) break;
         for (const [id, entry] of sessions.entries()) {
           if (!activeIds.has(id)) {
             entry.session.close();
@@ -266,11 +273,12 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
           uiVersion:updater.state().current,
         });
       } catch (err) {
+        if (stopping) break;
         appendLog(`Target poll error: ${err?.message || err}`, homeDir);
         if (Date.now() < fastUntil) nextPollMs = FAST_POLL_MS;
       }
     }
 
-    await waitPoll(nextPollMs);
+    if (!stopping) await waitPoll(nextPollMs);
   }
 }

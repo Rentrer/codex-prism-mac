@@ -16,9 +16,9 @@ const ALLOWED_CDP_METHODS = new Set([
 
 export const HOST_BINDING_NAME = '__codexPrismHostCall';
 
-export async function listEligiblePages(port) {
+export async function listEligiblePages(port, signal) {
   const res = await fetch(`http://127.0.0.1:${port}/json/list`, {
-    redirect:'error', signal: AbortSignal.timeout(2500),
+    redirect:'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(2500)]) : AbortSignal.timeout(2500),
   });
   if (!res.ok) return [];
   const targets = await res.json();
@@ -43,21 +43,25 @@ export class CdpSession {
   }
 
   async connect(timeoutMs = 5000) {
+    if (this.closed) throw Error('CDP session closed');
     this.ws = new WebSocket(this.wsUrl);
+    this.ws.addEventListener('close', () => this.close(), { once:true });
     await new Promise((resolve, reject) => {
+      const finish = err => {
+        clearTimeout(timer);
+        this.cancelConnect = null;
+        if (err) reject(err);
+        else resolve();
+      };
       const timer = setTimeout(() => {
-        try { this.ws?.close(); } catch {}
-        reject(new Error('CDP WebSocket connect timeout'));
+        finish(Error('CDP WebSocket connect timeout'));
+        this.close();
       }, timeoutMs);
-      this.ws.addEventListener('open', () => {
-        clearTimeout(timer);
-        resolve();
-      }, { once: true });
-      this.ws.addEventListener('error', () => {
-        clearTimeout(timer);
-        reject(new Error('CDP WebSocket connect error'));
-      }, { once: true });
+      this.cancelConnect = finish;
+      this.ws.addEventListener('open', () => finish(), { once: true });
+      this.ws.addEventListener('error', () => finish(Error('CDP WebSocket connect error')), { once: true });
     });
+    if (this.closed) throw Error('CDP session closed');
 
     this.ws.addEventListener('message', (ev) => {
       let msg;
@@ -88,15 +92,6 @@ export class CdpSession {
         }
       }
     });
-
-    this.ws.addEventListener('close', () => {
-      this.closed = true;
-      for (const [id, call] of this.pending.entries()) {
-        clearTimeout(call.timer);
-        call.reject(new Error('CDP socket closed'));
-        this.pending.delete(id);
-      }
-    });
   }
 
   onBinding(handler) {
@@ -118,7 +113,13 @@ export class CdpSession {
         reject(new Error(`CDP timeout: ${method}`));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      this.ws.send(JSON.stringify({ id, method, params }));
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err);
+      }
     });
   }
 
@@ -135,30 +136,46 @@ export class CdpSession {
     return res?.result?.value;
   }
 
-  async ensureBinding() {
+  async ensureBinding(isStopping = () => false) {
     await this.send('Runtime.enable', {}).catch(() => {});
+    if (isStopping()) return;
     await this.send('Runtime.addBinding', { name: HOST_BINDING_NAME }).catch(() => {});
   }
 
-  async installOnNewDocument(script) {
+  async installOnNewDocument(script, isStopping = () => false) {
     await this.send('Page.enable', {}).catch(() => {});
-    await this.ensureBinding();
+    if (isStopping()) return;
+    await this.ensureBinding(isStopping);
+    if (isStopping()) return;
     if (this.installedScriptId) {
-      await this.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: this.installedScriptId }).catch(() => {});
-      this.installedScriptId = null;
+      await this.removeOnNewDocument();
+      if (isStopping()) return;
     }
-    const res = await this.send('Page.addScriptToEvaluateOnNewDocument', { source: script });
-    if (res?.identifier) this.installedScriptId = String(res.identifier);
+    this.installing = this.send('Page.addScriptToEvaluateOnNewDocument', { source: script });
+    try {
+      const res = await this.installing;
+      if (res?.identifier) this.installedScriptId = String(res.identifier);
+    } finally { this.installing = null; }
   }
 
-  async removeOnNewDocument() {
+  async removeOnNewDocument(timeoutMs = 8000) {
+    // A shutdown may race the reply containing the new registration ID.
+    if (this.installing) await this.installing.catch(() => {});
     if (!this.installedScriptId) return;
-    await this.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: this.installedScriptId }).catch(() => {});
+    await this.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: this.installedScriptId }, timeoutMs).catch(() => {});
     this.installedScriptId = null;
   }
 
   close() {
+    if (this.closed) return;
     this.closed = true;
+    this.cancelConnect?.(Error('CDP session closed'));
+    for (const call of this.pending.values()) {
+      clearTimeout(call.timer);
+      call.reject(Error('CDP socket closed'));
+    }
+    this.pending.clear();
+    this.bindingHandlers.clear();
     try {
       this.ws?.close();
     } catch {}

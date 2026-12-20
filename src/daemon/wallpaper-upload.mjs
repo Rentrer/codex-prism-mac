@@ -21,7 +21,7 @@ export function createWallpaperUpload(homeDir, onSaved) {
         return;
       }
       uploads.set(entry, {
-        id, thumb: msg.thumb,
+        id, generation: entry.generation, thumb: msg.thumb,
         name: String(msg.name || 'wallpaper').slice(0, 128),
         mime,
         totalChunks,
@@ -32,7 +32,7 @@ export function createWallpaperUpload(homeDir, onSaved) {
     }
     if (type === 'wallpaperChunk') {
       const up = uploads.get(entry);
-      if (up?.id !== msg.id || msg.data?.length > CHUNK_CHARS) return;
+      if (up?.generation !== entry.generation || up?.id !== msg.id || msg.data?.length > CHUNK_CHARS) return;
       const idx = Number(msg.index);
       if (!up || !Number.isInteger(idx) || idx < 0 || idx >= up.totalChunks || typeof msg.data !== 'string') return;
       if (up.chunks[idx] === undefined) up.received += 1;
@@ -44,7 +44,7 @@ export function createWallpaperUpload(homeDir, onSaved) {
       const up = uploads.get(entry);
       if (up?.id !== id) return;
       uploads.delete(entry);
-      if (!up || up.received !== up.totalChunks) return;
+      if (!up || up.generation !== entry.generation || up.received !== up.totalChunks) return;
       try {
         const buf = Buffer.from(up.chunks.join(''), 'base64');
         const maxBytes = ALLOWED_VIDEO_MIMES.includes(up.mime) ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;

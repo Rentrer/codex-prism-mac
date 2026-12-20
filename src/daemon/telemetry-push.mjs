@@ -7,6 +7,7 @@ export const wantsTelemetry = cfg => Boolean(cfg.enabled && (cfg.contextVial || 
 export function createTelemetryPush({ homeDir, telemetryReader, homeStatsReader, isStopping }) {
   async function pushTelemetry(entry, force = false, deliver = false) {
     if (!entry || entry.session.closed || isStopping()) return Promise.resolve();
+    const generation = entry.generation;
     let payload;
     try {
       const cfg=readConfig(homeDir);
@@ -14,7 +15,7 @@ export function createTelemetryPush({ homeDir, telemetryReader, homeStatsReader,
       const threadId=entry.threadId || '';
       const ticket=entry.telemetryTicket=Symbol();
       payload=await telemetryReader.read({threadId,force,includeConfig:cfg.contextVial});
-      if (!payload || entry.telemetryTicket!==ticket || threadId!==(entry.threadId || '') ||
+      if (!payload || entry.generation!==generation || entry.telemetryTicket!==ticket || threadId!==(entry.threadId || '') ||
           isStopping() || entry.session.closed || !wantsTelemetry(readConfig(homeDir))) return;
       entry.lastTelemetryAt=Date.now();
     } catch {
@@ -26,16 +27,17 @@ export function createTelemetryPush({ homeDir, telemetryReader, homeStatsReader,
     return entry.session
       .evaluate('window.__codexPrismTelemetry?.(' + JSON.stringify(payload) + ')')
       .catch(() => {
-        entry.pushedTelemetrySig = '';
+        if (entry.generation===generation) entry.pushedTelemetrySig = '';
       });
   }
   async function pushHomeStats(entry, force = false, deliver = false) {
     if (!entry || entry.session.closed || isStopping()) return;
+    const generation = entry.generation;
     let payload;
     try {
       if (!wantsHomeStats(readConfig(homeDir))) return;
       payload = await homeStatsReader.refresh({ force });
-      if (isStopping() || entry.session.closed || !wantsHomeStats(readConfig(homeDir))) return;
+      if (entry.generation!==generation || isStopping() || entry.session.closed || !wantsHomeStats(readConfig(homeDir))) return;
     } catch {
       return;
     }
@@ -44,7 +46,7 @@ export function createTelemetryPush({ homeDir, telemetryReader, homeStatsReader,
     await entry.session
       .evaluate('window.__codexPrismHomeStats?.(' + JSON.stringify(payload) + ')', { timeoutMs: 5000 })
       .catch(() => {
-        entry.pushedHomeStatsSig = '';
+        if (entry.generation===generation) entry.pushedHomeStatsSig = '';
       });
   }
   return { pushTelemetry, pushHomeStats };

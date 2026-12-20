@@ -7,7 +7,8 @@
 import fs from 'node:fs';
 import { BASE_VERSION, compileRuntimeBundle } from '../src/runtime/bundle-compiler.mjs';
 import { getPaths, readConfig, readRuntimeState } from '../src/config/store.mjs';
-import { readExistingDaemonPid, runDaemon, stopDaemonAndWait } from '../src/daemon/daemon.mjs';
+import { runDaemon } from '../src/daemon/daemon.mjs';
+import { daemonStatus, readExistingDaemonPid, stopDaemonAndWait } from '../src/daemon/daemon-lock.mjs';
 import { discoverActiveCodexEndpoint } from '../src/platform/codex-env.mjs';
 import {
   getScheduledTaskStatus,
@@ -82,7 +83,7 @@ async function cmdUninstall() {
 
 async function cmdStatus() {
   const paths = getPaths();
-  const daemonPid = readExistingDaemonPid();
+  const {pid:daemonPid,issue:daemonLockIssue} = daemonStatus();
   const state = readRuntimeState();
   const cfg = fs.existsSync(paths.configFile) ? readConfig() : null;
   const endpoint = await discoverActiveCodexEndpoint({ verifyProcessOwner: true });
@@ -94,6 +95,7 @@ async function cmdStatus() {
         dataDir: paths.root,
         daemonPid,
         daemonAlive: Boolean(daemonPid),
+        daemonLockIssue,
         scheduledTask: task,
         codexEndpoint: endpoint,
         state,

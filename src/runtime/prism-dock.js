@@ -233,8 +233,9 @@ function mountPrismDock() {
   function requestUpdate(event,action,version,current,extra) {
     if(!(event instanceof MouseEvent) || !event.isTrusted || !panel.contains(event.currentTarget) ||
        !open || activeTab!=='system' || disposed) return;
+    const needsDownload = action === 'apply' && ui.update?.installKind === 'archive' && !ui.update?.staged;
     const optimistic = action === 'check' ? 'checking'
-      : (action === 'download' || action === 'resume' || action === 'redownload') ? 'downloading'
+      : (action === 'download' || action === 'resume' || action === 'redownload' || needsDownload) ? 'downloading'
       : (action === 'upgrade' || action === 'install') ? 'updating'
       : (action === 'apply' || action === 'confirmBusy' || action === 'rollback') ? 'applying'
       : '';

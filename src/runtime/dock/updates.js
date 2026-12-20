@@ -90,8 +90,8 @@ function updateCard(ui) {
         ]
       : isVerifiedZip
         ? [
-            '发现已签名的新版本 v' + available + '，可下载校验并就地切换版本目录（设置与壁纸完整保留，Codex 不会退出）。',
-            'Signed release v' + available + ' is available. Download, verify, and switch version directory without restarting Codex.',
+            '发现新版本 v' + available + '，点击即可在线下载校验并热更新（壁纸与设置完整保留，Codex 不会退出）。',
+            'v' + available + ' is available. Click to download, verify, and hot-reload online without quitting Codex.',
           ]
         : [
             '发现新版本 v' + available + '。下载新版解压后双击 Codex-Prism-Manager.command 选 [1] 覆盖安装即可，壁纸与设置自动保留。',
@@ -134,8 +134,8 @@ function updateCard(ui) {
       'Running post-update health checks across daemon and windows…',
     ],
     succeeded: [
-      '更新已完成，新版 Prism 已接管全部窗口。',
-      'Update succeeded. The new Prism runtime is active.',
+      '已更新到 v' + current + '，当前已是最新版本，Codex 未退出。',
+      'Updated to v' + current + '. You are on the latest version without restarting Codex.',
     ],
     'rolled-back': [
       '新版无法正常启动。已恢复到上一个可用版本。',
@@ -226,33 +226,23 @@ function updateCard(ui) {
       });
       actions.append(upBtn);
     } else if (isVerifiedZip) {
-      const dlBtn = button('chip', text('下载更新', 'Download update'), (ev) => ui.requestUpdate(ev, 'download', available, current));
-      const applyLabel = text('下载并应用 v' + available, 'Download & apply v' + available);
-      const applyQuestion = text(
-        '下载已签名的 v' + available + ' 并应用？应用时只会重新加载 Prism，Codex 不会退出，壁纸与设置自动保留。',
-        'Download and apply signed v' + available + '? Only Prism reloads; Codex will not quit and all settings stay intact.'
+      const updateBtn = button(
+        'chip primary',
+        text('立即更新到 v' + available, 'Update to v' + available),
+        (ev) => ui.requestUpdate(ev, 'apply', available, current)
       );
-      const applyBtn = button('chip primary', applyLabel, (ev) => {
-        if (ev.isTrusted) ui.ask(applyQuestion, applyLabel, (event) => ui.requestUpdate(event, 'apply', available, current));
-      });
-      actions.append(dlBtn, applyBtn);
+      actions.append(updateBtn);
     }
   } else if (phase === 'downloading') {
     actions.append(button('chip', text('暂停下载', 'Pause'), (ev) => ui.requestUpdate(ev, 'pause', available, current)));
   } else if (phase === 'paused') {
     actions.append(
-      button('chip primary', text('继续下载', 'Resume download'), (ev) => ui.requestUpdate(ev, 'resume', available, current)),
+      button('chip primary', text('继续更新', 'Resume update'), (ev) => ui.requestUpdate(ev, 'apply', available, current)),
       button('chip', text('取消', 'Cancel'), (ev) => ui.requestUpdate(ev, 'cancelDownload', available, current))
     );
   } else if (phase === 'ready' && staged && available) {
-    const label = text('应用更新 v' + available, 'Apply v' + available);
-    const question = text(
-      '确认立即应用 v' + available + '？应用时只会重新加载 Prism，Codex 不会退出。',
-      'Apply verified v' + available + ' now? Only Prism reloads; Codex stays open.'
-    );
-    actions.append(button('chip primary', label, (ev) => {
-      if (ev.isTrusted) ui.ask(question, label, (event) => ui.requestUpdate(event, 'apply', available, current));
-    }));
+    const label = text('立即应用 v' + available, 'Apply v' + available);
+    actions.append(button('chip primary', label, (ev) => ui.requestUpdate(ev, 'apply', available, current)));
   } else if (phase === 'waiting-for-idle') {
     const forceLabel = text('仍然立即应用', 'Apply now anyway');
     actions.append(

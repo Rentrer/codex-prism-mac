@@ -33,10 +33,13 @@ import {
   fetchManifestWithFallback,
   validateReleaseSource,
 } from '../src/updates/sources.mjs';
+import { detectInstallOrigin } from '../src/platform/mac-launcher.mjs';
+import { ensureManagedArchiveInstall } from '../src/updates/managed-install.mjs';
 import {
   acquireUpdateCycleLock,
   createInitialUpdateState,
   readUpdateState,
+  readVersionPointer,
   recoverInterruptedUpdateState,
   writeUpdateState,
 } from '../src/updates/state-store.mjs';
@@ -800,7 +803,7 @@ test('Dock updateCard renders auto-check switch, release notes, progress bar, bu
       ask() {},
     });
 
-  // 1. Auto-check switch + signed ZIP available + localized release notes
+  // 1. Auto-check switch + signed ZIP available + localized release notes + single Status-Trio primary button
   const availCard = renderCard({
     phase: 'available',
     current: '0.3.0',
@@ -811,8 +814,14 @@ test('Dock updateCard renders auto-check switch, release notes, progress bar, bu
   });
   assert.match(allText(availCard), /自动检查更新/);
   assert.match(allText(availCard), /新增签名更新与回滚/);
-  assert.match(allText(availCard), /下载更新/);
-  assert.match(allText(availCard), /下载并应用 v0\.4\.0/);
+  assert.match(allText(availCard), /立即更新到 v0\.4\.0/);
+  assert.doesNotMatch(allText(availCard), /下载并应用/);
+
+  const pausedCard = renderCard({ phase: 'paused', current: '0.3.0', available: '0.4.0', bytes: 1024, totalBytes: 2048, progress: 50 });
+  assert.match(allText(pausedCard), /继续更新/);
+
+  const okCard = renderCard({ phase: 'succeeded', current: '0.4.0' });
+  assert.match(allText(okCard), /已更新到 v0\.4\.0/);
 
   // 2. Downloading progress bar & pause button
   const dlCard = renderCard({
@@ -927,5 +936,35 @@ test('coordinator supports Git auto-rollback on health failure, live download pa
   });
   const parsed = JSON.parse(cliOut);
   assert.equal(parsed.lifecycle, 'succeeded');
+});
+
+test('initial ZIP install self-hosts into managed versions dir so deleting download folder never breaks Prism', (t) => {
+  const homeDir = makeTempDir(t, 'prism-managed-home-');
+  const downloadsDir = makeTempDir(t, 'prism-downloads-');
+  const unzipped = path.join(downloadsDir, 'Codex-Prism-macOS-v0.3.1');
+  fs.mkdirSync(path.join(unzipped, 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(unzipped, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(unzipped, 'package.json'), JSON.stringify({ name: 'codex-prism-mac', version: '0.3.1', type: 'module' }));
+  fs.writeFileSync(path.join(unzipped, 'release-meta.json'), JSON.stringify({ version: '0.3.1', build: 301, commit: 'c'.repeat(40) }));
+  fs.writeFileSync(path.join(unzipped, 'bin', 'codex-prism.mjs'), '#!/usr/bin/env node\n');
+  fs.writeFileSync(path.join(unzipped, '.DS_Store'), 'junk');
+
+  const first = ensureManagedArchiveInstall({ sourceRoot: unzipped, homeDir });
+  assert.equal(first.copied, true);
+  assert.equal(first.version, '0.3.1');
+  assert.equal(first.build, 301);
+  assert.ok(first.managedRoot.endsWith(path.join('.codex-prism', 'update', 'versions', 'v0.3.1-b301')));
+  assert.equal(fs.existsSync(path.join(first.managedRoot, '.DS_Store')), false);
+
+  // User deletes original downloaded folder -> managed copy & version pointer stay intact!
+  fs.rmSync(unzipped, { recursive: true, force: true });
+  assert.equal(fs.existsSync(first.managedCli), true);
+  assert.equal(readVersionPointer(homeDir).active.rootPath, first.managedRoot);
+  assert.equal(detectInstallOrigin(first.managedRoot).managed, true);
+
+  // Re-installing from inside the managed dir reuses it in place without copying again.
+  const second = ensureManagedArchiveInstall({ sourceRoot: first.managedRoot, homeDir });
+  assert.equal(second.copied, false);
+  assert.equal(second.managedRoot, first.managedRoot);
 });
 

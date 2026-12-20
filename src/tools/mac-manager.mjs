@@ -109,6 +109,7 @@ export async function collectDoctorReport(homeDir = os.homedir()) {
     nodeVersion: process.version,
     prismVersion: BASE_VERSION,
     installKind: installOrigin.kind,
+    managedInstall: Boolean(installOrigin.managed),
     installed: isInstalled(homeDir),
     launcherAppPath,
     launcherAppExists,
@@ -137,7 +138,11 @@ export function formatDoctorReport(report, { color = false, homeDir = os.homedir
   // 1. Environment & App
   lines.push('');
   lines.push(c.bold('1. 基础环境与应用'));
-  const kindLabels = { homebrew: 'Homebrew', git: 'Git 仓库', archive: '独立源码包' };
+  const kindLabels = {
+    homebrew: 'Homebrew',
+    git: 'Git 开发者源码',
+    archive: report?.managedInstall ? '托管安装包（支持应用内在线更新）' : '独立压缩包',
+  };
   if (report?.prismVersion || report?.installKind) {
     const verStr = report?.prismVersion ? `v${report.prismVersion}` : `v${BASE_VERSION}`;
     const kindStr = kindLabels[report?.installKind] || report?.installKind || '未知';
@@ -342,6 +347,9 @@ async function doInstallAndOptionallyLaunch(rl, { autoLaunch = true } = {}) {
     console.log(c.green(`✅ 安装完成！守护进程已运行 (PID ${waitRes.daemonPid})`));
     if (entry.launcherAppPath) {
       console.log(c.dim(`   启动器位置: ${shortenHome(entry.launcherAppPath)}`));
+    }
+    if (entry.managedRoot) {
+      console.log(c.dim(`   托管运行目录: ${shortenHome(entry.managedRoot)}（安装完成后可删除原下载目录，后续可直接在 Prism Dock 内一键在线更新）`));
     }
   } else {
     console.log(c.red('❌ 守护进程未能正常拉起，请查看 ~/.codex-prism/daemon.log'));
@@ -549,7 +557,7 @@ export async function runInteractiveManager() {
       console.log('  [1] 🚀 一键安装 / 更新并启动 Codex (Prism)');
       console.log('  [2] ▶️  启动 / 重启 Codex (Prism)（含卡死启动恢复）');
       console.log('  [3] 🩺 一键体检与 Codex 26.1212 兼容诊断（支持自动修复）');
-      console.log('  [4] ⬆️  检查并一键统一升级 / 回滚（ZIP / Git / Homebrew）');
+      console.log('  [4] ⬆️  检查并在线更新 / 恢复上一版');
       console.log('  [5] ⏹️  停止后台守护进程');
       console.log('  [6] 🧹 卸载（保留壁纸与个人设置）');
       console.log('  [7] 🗑️  彻底卸载（同时删除壁纸与全部本地配置）');

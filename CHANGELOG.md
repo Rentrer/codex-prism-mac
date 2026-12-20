@@ -1,5 +1,32 @@
 # 更新日志 · Changelog
 
+## [v0.3.1](https://github.com/Rentrer/codex-prism-mac/releases/tag/v0.3.1) · 2026-12-21
+
+**[下载 macOS 完整包](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.1/Codex-Prism-macOS-v0.3.1.zip)** · [SHA-256 校验文件](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.1/SHA256SUMS.txt) · [签名清单](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.1/release-manifest.json) · [对比 v0.3.0](https://github.com/Rentrer/codex-prism-mac/compare/v0.3.0...v0.3.1)
+
+本次更新带来了 **应用内一键在线更新与托管运行目录**，并包含多项启动速度、渲染复用与可靠性优化。
+
+> **从 v0.3.0 升级的 ZIP 用户**：仅本次需要下载 v0.3.1 完整包并运行 `Codex-Prism-Manager.command` 选 **[1]** 完成首次托管迁移（完成后可删除原下载目录，原有壁纸与配置保留在 `~/.codex-prism/`）。从 v0.3.1 起，后续版本均可直接在 Prism Dock 内一键在线下载并热重载，无需退出 Codex。
+
+### 应用内在线更新与发布校验
+
+- **Ed25519 签名更新清单**：发布时生成绑定版本号、单调构建号、源码提交、文件大小、SHA-256、最低环境要求与中英文更新说明的 `release-manifest.json`。仅在 DNS/超时/临时 5xx 网络故障时允许回退维护者官方镜像，签名或哈希异常立即删文件并中止。
+- **统一托管安装与一键热更新**：首次 ZIP 安装自动托管到 `~/.codex-prism/update/versions/`，Prism Dock「系统 → 软件更新」提供自动检查开关（空闲时仅查清单，不自动下载）与单一主按钮「立即更新」，支持暂停与 `Range 206` 断点续传、ZIP 路径穿越/软链拦截、独立进程预编译校验，以及不退出 Codex 的后台与页面热重载。
+- **任务感知防打扰与双层自动回滚**：后台检查与应用更新会感知所有 Codex 窗口的任务执行、审批等待与中文输入状态，忙碌时温和提示并可等待空闲自动应用；切换后执行 8 项运行时健康检查（含多窗口重挂载、Dock 与主机绑定），失败时自动回滚上一版并在面板内联查看日志。
+
+### 性能、兼容性与稳定性
+
+- **切换复用与启动提速**：跨面板切换复用对话光晕、首页涟漪、伙伴舞台、天气画布、液态玻璃与用量状态；压缩运行时 CSS、延后首帧光效编译、异步延迟传输壁纸并加速 CDP 端口发现与统计线程。
+- **主题可读性与统计修正**：修复浅色/深色跨极性主题下的 Diff 与搜索面板可读性；结构化解析 rollout 元数据修正首页统计计数；加固守护进程锁恢复、窗口同步与优雅退出隔离，改进用量胶囊适配与抚摸伙伴手势。
+
+### English
+
+- **Signed In-App Online Updates & Managed Installs**: First-time ZIP installs now self-host under `~/.codex-prism/update/versions/` so you can safely delete the unzipped download folder while preserving `~/.codex-prism/` settings and wallpapers. Subsequent releases update with one click inside Prism Dock (**System → Software updates**) using Ed25519-signed `release-manifest.json`, `Range 206` pause/resume, safe ZIP central-directory inspection, Codex task/IME-aware scheduling, 8-point health checks, and automatic rollback — all without quitting Codex.
+- **Runtime & Startup Performance**: Reuse conversation glow, home ripples, mascot stages, weather canvases, liquid glass, and quota state across pane switches; compact the CSS bundle, defer first-paint optics, stream wallpapers asynchronously, and speed up CDP discovery.
+- **Reliability & UI Fixes**: Keep diffs and search panels legible across light and dark themes, parse rollout metadata structurally for accurate Home usage counts, harden daemon lock recovery and shutdown isolation, and refine usage chips and companion petting gestures.
+
+---
+
 ## [v0.3.0](https://github.com/Rentrer/codex-prism-mac/releases/tag/v0.3.0) · 2026-12-19
 
 **[下载 macOS 完整包](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/Codex-Prism-macOS-v0.3.0.zip)** · [SHA-256 校验文件](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/SHA256SUMS.txt) · [对比 v0.2.2](https://github.com/Rentrer/codex-prism-mac/compare/v0.2.2...v0.3.0)

@@ -12,9 +12,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { atomicWriteFileSync, ensureDataDirs, getPaths } from '../config/store.mjs';
 import { readCodexModelCatalog, readCodexTelemetry, rolloutMetadata } from './codex-telemetry.mjs';
+import { findLatestStateDb } from './telemetry/rollout-index.mjs';
+import { StringDecoder } from 'node:string_decoder';
 import { Worker } from 'node:worker_threads';
 
-const CACHE_VERSION = 5;
+const CACHE_VERSION = 6;
 const MIN_REFRESH_MS = 15_000;
 const CHUNK = 256 * 1024;
 const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
@@ -114,7 +116,7 @@ export function parseRolloutUsage(text, fallbackMs = 0) {
 
 function accumulateUsage(lines, fallbackMs, prior = {}) {
   let {model='', project='', subagent=false, lastTs=fallbackMs, days=Object.create(null)} = prior;
-  let {messages=0, tokenSteps=0, prevTotalIn=0, prevTotalCached=0, prevTotalOut=0,
+  let {messages=0, userScope={}, prevTotalIn=0, prevTotalCached=0, prevTotalOut=0,
     prevTotalAll=0, seenTotal=false} = prior.cursor || {};
   const ensureDay = (dayKey) => {
     if (!days[dayKey]) {
@@ -125,19 +127,17 @@ function accumulateUsage(lines, fallbackMs, prior = {}) {
 
   for (const line of lines) {
     if (!line) continue;
-    const isTok = line.includes('"token_count"');
-    const isTurn = line.includes('"turn_context"');
-    const isMeta = !project && line.includes('"session_meta"');
-    const isUser = line.includes('"user_message"');
-    const isRespMsg = line.includes('"response_item"') && line.includes('"message"');
-    if (!isTok && !isTurn && !isMeta && !isUser && !isRespMsg) continue;
-
-    let obj;
-    try {
-      obj = rolloutMetadata(line);
-    } catch {
+    const obj = typeof line === 'string' ? rolloutMetadata(line) : line;
+    if (!obj) continue;
+    if (obj.type === 'event_msg' && obj.payload.type === 'task_started') {
+      userScope = {};
       continue;
     }
+    const isUser = obj.type === 'event_msg' && obj.payload.type === 'user_message';
+    const isMessage = obj.type === 'response_item' && obj.payload.type === 'message' &&
+      (obj.payload.role === 'user' || obj.payload.role === 'assistant');
+    if (!isUser && !isMessage && obj.type !== 'turn_context' && obj.type !== 'session_meta' &&
+        !(obj.type === 'event_msg' && obj.payload.type === 'token_count')) continue;
 
     const parsedTs = typeof obj?.timestamp === 'string' ? Date.parse(obj.timestamp) : 0;
     if (Number.isFinite(parsedTs) && parsedTs > 0) lastTs = parsedTs;
@@ -147,7 +147,7 @@ function accumulateUsage(lines, fallbackMs, prior = {}) {
       if (!project && typeof obj.payload.cwd === 'string') {
         project = sanitizeProjectName(obj.payload.cwd);
       }
-      if (obj.payload.source && typeof obj.payload.source === 'object' && obj.payload.source.subagent) {
+      if (obj.payload.subagent) {
         subagent = true;
       }
       if (typeof obj.payload.parent_thread_id === 'string' && obj.payload.parent_thread_id) {
@@ -166,19 +166,22 @@ function accumulateUsage(lines, fallbackMs, prior = {}) {
       continue;
     }
 
-    if (obj?.type === 'event_msg' && obj?.payload?.type === 'user_message') {
-      messages += 1;
-      if (dayKey) ensureDay(dayKey).m += 1;
-      continue;
-    }
-
-    if (
-      obj?.type === 'response_item' &&
-      obj?.payload?.type === 'message' &&
-      (obj.payload.role === 'user' || obj.payload.role === 'assistant')
-    ) {
-      messages += 1;
-      if (dayKey) ensureDay(dayKey).m += 1;
+    if (isUser || isMessage) {
+      // A turn can log a user action twice, in either order. Keep numeric
+      // state over appends, resetting at the next turn or local date.
+      const bucket = dayKey ? ensureDay(dayKey) : null;
+      if (userScope.day !== dayKey) userScope = {day:dayKey, explicit:false, provisional:0};
+      if (isUser && !userScope.explicit) {
+        userScope.explicit = true;
+        if (bucket) bucket.m -= userScope.provisional;
+        messages -= userScope.provisional;
+        userScope.provisional = 0;
+      } else if (isMessage && obj.payload.role === 'user') {
+        if (userScope.explicit) continue;
+        userScope.provisional++;
+      }
+      messages++;
+      if (bucket) bucket.m++;
       continue;
     }
 
@@ -225,7 +228,6 @@ function accumulateUsage(lines, fallbackMs, prior = {}) {
       }
 
       if (dTotal <= 0 || !dayKey) continue;
-      tokenSteps += 1;
       const dBill = Math.max(0, dIn - dCached) + dOut;
       const bucket = ensureDay(dayKey);
       bucket.t += dTotal;
@@ -242,7 +244,6 @@ function accumulateUsage(lines, fallbackMs, prior = {}) {
         prevH[1] += dBill;
         bucket.h[hk] = prevH;
       }
-      if (messages === 0) bucket.m += 1;
       if (model) {
         const prevM = Object.hasOwn(bucket.ms,model) ? bucket.ms[model] : [0, 0, 0, 0, 0];
         prevM[0] += dTotal;
@@ -259,8 +260,8 @@ function accumulateUsage(lines, fallbackMs, prior = {}) {
     model,
     project,
     subagent,
-    cursor:{messages,tokenSteps,prevTotalIn,prevTotalCached,prevTotalOut,prevTotalAll,seenTotal},
-    messages: messages || tokenSteps,
+    cursor:{messages,userScope,prevTotalIn,prevTotalCached,prevTotalOut,prevTotalAll,seenTotal},
+    messages,
     lastTs,
     days,
   };
@@ -268,21 +269,11 @@ function accumulateUsage(lines, fallbackMs, prior = {}) {
 
 async function readSqliteThreadMetadata(codexDir) {
   const byId = new Map();
-  let files = [];
-  try {
-    files = fs
-      .readdirSync(codexDir)
-      .filter((name) => /^state.*\.sqlite$/.test(name))
-      .sort((a,b)=>a.localeCompare(b,'en',{numeric:true}));
-  } catch {
-    return byId;
-  }
-  if (!files.length) return byId;
-
+  const dbPath = findLatestStateDb(codexDir);
+  if (!dbPath) return byId;
   const sqlite = await loadSqlite();
   if (!sqlite?.DatabaseSync) return byId;
 
-  const dbPath = path.join(codexDir, files[files.length - 1]);
   let db = null;
   try {
     db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
@@ -367,38 +358,57 @@ function prefixStamp(fd, offset) {
   return hash.digest('hex');
 }
 
+// A row crossing a read boundary is consumed lazily by the same metadata
+// scanner. Discard the rest of a malformed row before starting the next one.
 function* usageLines(fd, cursor, size) {
-  const buf=Buffer.allocUnsafe(CHUNK);
-  let pos=cursor.offset, carry=Buffer.alloc(0), oversized=false;
-  while (pos<size) {
-    const length=fs.readSync(fd,buf,0,Math.min(CHUNK,size-pos),pos);
+  const buf = Buffer.allocUnsafe(CHUNK);
+  let pos = cursor.offset, from = 0, length = 0;
+  function refill() {
+    length = fs.readSync(fd,buf,0,Math.min(CHUNK,size-pos),pos);
     if (!length) throw Error('Rollout truncated');
-    let from=0;
-    while (from<length) {
-      const newline=buf.subarray(0,length).indexOf(10,from);
-      const end=newline<0 ? length : newline;
-      const part=buf.subarray(from,end);
-      if (!oversized && carry.length+part.length>CHUNK*4) {
-        carry=Buffer.concat([carry,part],512);
-        oversized=true;
-      }
-      if (newline<0) {
-        if (!oversized) carry=Buffer.concat([carry,part]);
-        break;
-      }
-      const row=oversized ? carry : carry.length ? Buffer.concat([carry,part]) : part;
-      cursor.offset=pos+newline+1;
-      yield row.toString('utf8');
-      carry=Buffer.alloc(0);
-      oversized=false;
-      from=newline+1;
-    }
-    pos+=length;
+    from = 0;
+    pos += length;
   }
-  // Support old files without a final LF. Never checkpoint an unfinished row.
-  if (!oversized && carry.length && carry.toString('utf8').trimEnd().endsWith('}')) {
-    cursor.unterminated=true;
-    yield carry.toString('utf8');
+  function* chunks() {
+    const decoder = new StringDecoder('utf8');
+    for (;;) {
+      const newline = buf.subarray(0,length).indexOf(10,from);
+      if (newline >= 0) {
+        const last = decoder.end(buf.subarray(from,newline));
+        from = newline+1;
+        cursor.offset = pos-length+from;
+        yield last;
+        return;
+      }
+      const part = buf.subarray(from,length);
+      from = length;
+      if (pos === size) {
+        yield decoder.end(part);
+        return;
+      }
+      yield decoder.write(part);
+      refill();
+    }
+  }
+  while (from < length || pos < size) {
+    if (from === length) refill();
+    const newline = buf.subarray(0,length).indexOf(10,from);
+    if (newline >= 0) {
+      const row = buf.toString('utf8',from,newline);
+      from = newline+1;
+      cursor.offset = pos-length+from;
+      if (row) yield row;
+    } else {
+      const parts = chunks();
+      const row = rolloutMetadata(parts);
+      while (!parts.next().done) {} // Complete the cursor even on early rejection.
+      if (row) {
+        // A complete row without LF was counted and may be rewritten. For an
+        // incomplete row, keep the previous LF so appending resumes there.
+        if (cursor.offset < pos-length+from) cursor.unterminated = true;
+        yield row;
+      }
+    }
   }
 }
 
@@ -501,7 +511,7 @@ export async function aggregateHomeStats(homeDir) {
           c: safeInt(d.c),
           o: safeInt(d.o),
           m: safeInt(d.m),
-          ms: d.ms || {},
+          ms: Object.assign(Object.create(null), d.ms),
           ...(Object.keys(hours).length ? { h: hours } : {}),
         };
       }
@@ -517,7 +527,7 @@ export async function aggregateHomeStats(homeDir) {
             i: 0,
             c: 0,
             o: 0,
-            m: parsed.messages || 1,
+            m: mergedDays[dk]?.m ?? 0,
             ms: mId ? { [mId]: [sql.tokensUsed, sql.tokensUsed, 0, 0, 0] } : {},
           };
           fileTokens = sql.tokensUsed;
@@ -553,7 +563,7 @@ export async function aggregateHomeStats(homeDir) {
           i: 0,
           c: 0,
           o: 0,
-          m: 1,
+          m: 0,
           ms: sql.model ? { [sql.model]: [sql.tokensUsed, sql.tokensUsed, 0, 0, 0] } : {},
         };
       }
@@ -564,7 +574,7 @@ export async function aggregateHomeStats(homeDir) {
         subagent: sql.subagent,
         project: sql.project,
         model: sql.model,
-        messages: sql.tokensUsed > 0 ? 1 : 0,
+        messages: 0,
         updatedMs: sql.updatedMs,
         days,
         _tokens: sql.tokensUsed,

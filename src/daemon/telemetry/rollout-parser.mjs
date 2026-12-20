@@ -1,5 +1,7 @@
 /* Codex Prism · GPL-3.0-only */
 import { safeInt, safeFloat } from './utils.mjs';
+import { rolloutMetadata } from './rollout-metadata.mjs';
+export { rolloutMetadata };
 
 const TOOL_CALL_TYPES = new Set(['function_call', 'custom_tool_call', 'web_search_call', 'mcp_tool_call']);
 
@@ -60,70 +62,9 @@ function normalizeRateLimits(raw, sampledAt) {
   };
 }
 
-// Extract only top-level scalar fields. Skip nested values, including replacement
-// history, without deserializing them. State survives chunk and escape boundaries.
 export function compactionHeader(chunks) {
-  let depth = 0, quoted = false, escaped = false, field = '', type, timestamp, ordinal;
-  function readField() {
-    const match = /^\s*"(type|timestamp|ordinal)"\s*:\s*(?:"([\w:.+-]+)"|(\d+))\s*$/.exec(field);
-    if (match?.[1] === 'type') type = match[2];
-    if (match?.[1] === 'timestamp') timestamp = match[2];
-    if (match?.[1] === 'ordinal' && match[3]) ordinal = Number(match[3]);
-    field = '';
-  }
-  for (const chunk of typeof chunks === 'string' ? [chunks] : chunks) {
-    for (let i = 0; i < chunk.length; i++) {
-      const c = chunk[i];
-      if (!quoted) {
-        if (c === '{' || c === '[') { depth++; continue; }
-        if (c === '}' || c === ']') {
-          if (--depth === 0) {
-            readField();
-            return type === 'compacted' ? {type,timestamp,ordinal} : null;
-          }
-          continue;
-        }
-        if (depth === 1 && c === ',') { readField(); continue; }
-      }
-      if (escaped) escaped = false;
-      else if (quoted && c === '\\') escaped = true;
-      else if (c === '"') quoted = !quoted;
-      if (depth === 1 && field.length < 256) field += c;
-    }
-  }
-  // An incomplete known compaction is still a barrier to earlier usage.
-  return type === 'compacted' ? {type,timestamp,ordinal} : null;
-}
-
-// For content-bearing records only keep the small, flat rollout header.
-// Unknown layouts are skipped rather than decoding a message to count it.
-export function rolloutMetadata(line) {
-  if (line.includes('"compacted"')) {
-    const marker = compactionHeader(line);
-    if (marker) return marker;
-  }
-  if (!line.includes('"response_item"') && !/"(?:user_message|task_complete|item_completed|agent_message)"/.test(line)) {
-    return JSON.parse(line);
-  }
-  const split = line.search(/"payload"\s*:\s*\{/);
-  if (split < 0) return null;
-  const header = line.slice(0,split);
-  const payload = line.slice(split,split+512);
-  const type = header.match(/"type"\s*:\s*"(\w+)"/)?.[1];
-  const kind = payload.match(/^"payload"\s*:\s*\{\s*"type"\s*:\s*"(\w+)"/)?.[1];
-  const role = payload.match(/"role"\s*:\s*"(assistant|user)"/)?.[1];
-  const timestamp = header.match(/"timestamp"\s*:\s*"([0-9T:.+Z-]+)"/)?.[1];
-  const metadata = {type:kind,role};
-  if (kind === 'item_completed') {
-    metadata.itemType = payload.match(/"item"\s*:\s*\{\s*"type"\s*:\s*"(\w+)"/)?.[1];
-  } else if (kind === 'task_complete') {
-    // Codex appends timing after last_agent_message. Escaped keys in the
-    // message cannot match a JSON member delimiter followed by a bare key.
-    const tail = line.slice(-512);
-    const ms = Number(tail.match(/,\s*"time_to_first_token_ms"\s*:\s*(\d+)\s*[,}]/)?.[1]);
-    if (Number.isSafeInteger(ms)) metadata.time_to_first_token_ms = ms;
-  }
-  return {type,timestamp,payload:metadata};
+  const row=rolloutMetadata(chunks);
+  return row?.type==='compacted' ? row : null;
 }
 
 // Both tail reads and deeper recovery visit events newest first. Keep only
@@ -215,7 +156,10 @@ function recentTimings() {
 }
 
 export function parseRolloutTail(text) {
-  const lines = String(text || '').split('\n');
+  return summarizeRolloutRows(String(text || '').split('\n'));
+}
+
+export function summarizeRolloutRows(lines) {
   let compacted = false, beforeCompaction = false, compactedAt = 0;
   let tokenCount = null;
   let prevCacheRate = null;
@@ -234,41 +178,15 @@ export function parseRolloutTail(text) {
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
     if (!line) continue;
-    if (line.includes('"compacted"') || line.includes('"context_compacted"')) {
-      let record;
-      try { record = rolloutMetadata(line); } catch { continue; }
-      if (record?.type === 'compacted' || (record?.type === 'event_msg' && record.payload?.type === 'context_compacted')) {
-        if (!beforeCompaction) compactedAt = Date.parse(record.timestamp);
-        beforeCompaction = true;
-        if (!tokenCount?.lastUsage) { compacted = true; tokenCount = null; }
-        continue;
-      }
-    }
-    const isTaskStart = line.includes('"task_started"');
-    const isToolCall =
-      line.includes('"response_item"') &&
-      (line.includes('"function_call"') ||
-        line.includes('"custom_tool_call"') ||
-        line.includes('"web_search_call"') ||
-        line.includes('"mcp_tool_call"'));
-    const coreDone = Boolean(tokenCount && rateLimits && turnContext && seenTaskStart && (history.done || beforeCompaction));
-    if (coreDone) {
-      if (!isTaskStart && !isToolCall) continue;
-    }
-    const isToken = !coreDone && line.includes('"token_count"');
-    const isRate = !rateLimits && line.includes('"rate_limits"');
-    const isTurn = (!turnContext && line.includes('"turn_context"')) || (!directory && line.includes('"session_meta"'));
-    const isTaskEnd = (!seenTaskStart || !history.done) && (line.includes('"task_complete"') || line.includes('"turn_aborted"'));
-    const isItemDone = (!seenTaskStart || !history.done) && line.includes('"item_completed"');
-    if (!isToken && !isRate && !isTurn && !isTaskStart && !isTaskEnd && !isItemDone && !isToolCall) continue;
-
-    let obj;
-    try {
-      obj = rolloutMetadata(line);
-    } catch {
+    const obj = typeof line === 'string' ? rolloutMetadata(line) : line;
+    if (!obj) continue;
+    if (obj.type === 'compacted' || (obj.type === 'event_msg' && obj.payload.type === 'context_compacted')) {
+      if (!beforeCompaction) compactedAt = Date.parse(obj.timestamp);
+      beforeCompaction = true;
+      if (!tokenCount?.lastUsage) { compacted = true; tokenCount = null; }
       continue;
     }
-
+    const coreDone = Boolean(tokenCount && rateLimits && turnContext && seenTaskStart && (history.done || beforeCompaction));
     if (!directory && ['turn_context','session_meta'].includes(obj?.type) && typeof obj.payload?.cwd==='string') {
       directory=obj.payload.cwd;
     }

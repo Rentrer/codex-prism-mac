@@ -111,6 +111,8 @@ The card labels first-token latency as reported by Codex or estimated from outpu
 
 Studio filters usage by project and by main session or subagent and offers 182-day and 365-day heatmaps. It reads logs incrementally in chunks and rebuilds summaries after truncation or cache corruption. Usage derived solely from database totals is marked as estimated by last update date.
 
+**Messages** counts user and assistant messages by local date. Within each turn, Studio uses explicit user events when available and falls back to user message items in older logs. Without turn markers it chooses the source by day. A day with only token readings or database estimates can show zero messages.
+
 Under **Motion → Performance preset**, choose Light, Balanced or Full. **Restore previous** restores the motion and power settings from before the first switch. **Glow by reasoning effort** is off by default. When enabled, it colors the starting sweep by effort and keeps the completion sweep green.
 
 A background worker checks system, user and trusted project TOML settings and the selected profile on subsequent polls. Only the two numeric limits reach the UI. Matching host configuration responses take priority. Managed settings and launch overrides can differ from local files. Prism follows the SQLite rollout index on continuation. If the tail has no usage, recovery checks up to 32 MiB across eight sessions and respects the exclusive fork position.

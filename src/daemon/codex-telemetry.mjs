@@ -81,9 +81,13 @@ export function readCodexTelemetry({ homeDir = os.homedir(), threadId = '', forc
       cached.retryAt = cached.recovery.tokenCount || cached.recovery.compacted ? Infinity : Date.now()+10000;
     }
     const recovered = cached.recovery.tokenCount;
-    if (!count) sessionSummary = {...sessionSummary,...cached.recovery};
+    if (!count) sessionSummary = {...sessionSummary,...cached.recovery,
+      turnContext:sessionSummary.turnContext ?? cached.recovery.turnContext,
+      rateLimits:sessionSummary.rateLimits ?? cached.recovery.rateLimits};
     else if (recovered && recovered.sampledAt === count.sampledAt) {
       sessionSummary = {...sessionSummary,compactedAt:sessionSummary.compactedAt ?? cached.recovery.compactedAt,
+        turnContext:sessionSummary.turnContext ?? cached.recovery.turnContext,
+        rateLimits:sessionSummary.rateLimits ?? cached.recovery.rateLimits,
         recentTurns:cached.recovery.recentTurns,tokenCount:{...count,
         latestTps:count.latestTps ?? recovered.latestTps,
         avgTps:count.avgTps ?? recovered.avgTps,

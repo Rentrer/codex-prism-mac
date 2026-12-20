@@ -1,8 +1,9 @@
 /* Codex Prism · GPL-3.0-only */
 import fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { lookupSqliteRolloutEntry, listRecentRolloutFiles } from './rollout-index.mjs';
-import { compactionHeader, normalizeUsage, rolloutMetadata, turnTiming, HISTORY_SIZE, recentTimings, parseRolloutTail } from './rollout-parser.mjs';
+import { normalizeUsage, rolloutMetadata, turnTiming, HISTORY_SIZE, recentTimings, parseRolloutTail, summarizeRolloutRows } from './rollout-parser.mjs';
 import { readTailChunk, extractThreadIdFromRolloutName, sanitizeThreadId } from './utils.mjs';
 
 const TAIL_BYTES_FAST = 196_608;
@@ -15,25 +16,28 @@ function recoverContext(entry, codexDir, files, cutoff = Infinity, visited = new
   visited.add(entry.filePath);
   const timing = turnTiming();
   const history = recentTimings();
+  const metadata = {};
   let tokenCount = null;
-  const finish = () => tokenCount ? {tokenCount:{...tokenCount,...timing.metrics()},recentTurns:history.points} : null;
+  const finish = () => tokenCount ? {...metadata,tokenCount:{...tokenCount,...timing.metrics()},recentTurns:history.points} : null;
   const boundary = timestamp => {
     const result = finish() || {compacted:true,tokenCount:null};
     const at = Date.parse(timestamp);
     if (Number.isFinite(at)) result.compactedAt = at;
     return result;
   };
-  let fd, end = entry.size, lineEnd = end, carry = '', oversized = false, suffix = '';
-  // The backwards pass retains only the edges of oversized rows. For a
-  // possible compaction, stream the envelope forward in bounded chunks.
+  let fd, end = entry.size, lineEnd = end, carry = '', oversized = false;
+  // Revisit oversized rows in bounded chunks so fields after a body and
+  // reordered compaction headers remain visible without joining fragments.
   function* rowChunks(start, stop) {
     const buf = Buffer.allocUnsafe(TAIL_BYTES_FAST);
+    const decoder = new StringDecoder('utf8');
     while (start < stop) {
       const n = Math.min(buf.length, stop - start);
       if (fs.readSync(fd,buf,0,n,start) !== n) throw Error('Incomplete rollout row');
-      yield buf.toString('latin1',0,n);
+      yield decoder.write(buf.subarray(0,n));
       start += n;
     }
+    yield decoder.end();
   }
   try {
     fd = fs.openSync(entry.filePath,'r');
@@ -51,30 +55,18 @@ function recoverContext(entry, codexDir, files, cutoff = Infinity, visited = new
         if (i === 0 && end > 0) {
           if (!oversized && carry.length > TAIL_BYTES_DEEP) {
             oversized=true;
-            suffix=carry.slice(-512);
           }
-          if (oversized) carry=carry.slice(0,512);
+          if (oversized) carry='';
           break;
         }
         const start = pos, stop = lineEnd;
         pos = lineEnd = start - 1;
-        let line = carry;
+        // Latin-1 above keeps byte offsets exact when splitting backwards.
+        // Decode only after we have both ends of a UTF-8 sequence.
+        if (!oversized && !carry) continue;
+        const row=rolloutMetadata(oversized ? rowChunks(start,stop) : Buffer.from(carry,'latin1').toString('utf8'));
         carry = '';
-        if (oversized) {
-          oversized=false;
-          const prefix = line.split(/"payload"\s*:/,1)[0];
-          const knownType = prefix.match(/"type"\s*:\s*"(\w+)"/)?.[1];
-          const marker = !knownType || knownType === 'compacted' ? compactionHeader(rowChunks(start, stop)) : null;
-          if (marker) {
-            if (marker.ordinal >= cutoff) continue;
-            return boundary(marker.timestamp);
-          }
-          if (!line.slice(0,512).includes('"task_complete"')) continue;
-          line = line.slice(0,512) + suffix;
-        }
-        if (!/"(session_meta|token_count|compacted|context_compacted|task_started|task_complete|turn_aborted|item_completed)"/.test(line)) continue;
-        let row;
-        try { row=rolloutMetadata(line); } catch { continue; }
+        oversized = false;
         if (!row) continue;
         if (row.type === 'session_meta') {
           if (tokenCount) return finish();
@@ -91,13 +83,21 @@ function recoverContext(entry, codexDir, files, cutoff = Infinity, visited = new
           return boundary(row.timestamp);
         }
         if (cutoff !== Infinity && (!Number.isSafeInteger(row.ordinal) || row.ordinal >= cutoff)) continue;
+        if (cutoff === Infinity && row.type === 'turn_context' && !metadata.turnContext) {
+          const {turnContext} = summarizeRolloutRows([row]);
+          if (turnContext) metadata.turnContext = turnContext;
+        }
         if (row.type !== 'event_msg' || !row.payload) continue;
         const ts = Date.parse(row.timestamp);
         if (cutoff === Infinity) history.observe(row.payload,ts);
         if (row.payload.type === 'token_count') {
           const usage = normalizeUsage(row.payload.info?.last_token_usage);
           if (!usage) continue;
-          if (!tokenCount) tokenCount = parseRolloutTail(line).tokenCount;
+          if (!tokenCount) {
+            const sample = summarizeRolloutRows([row]);
+            tokenCount = sample.tokenCount;
+            if (cutoff === Infinity && sample.rateLimits) metadata.rateLimits = sample.rateLimits;
+          }
           // A fork may inherit usage, never its parent's timings.
           if (cutoff !== Infinity) return {tokenCount};
           timing.observe(row.payload, ts, usage.outputTokens);

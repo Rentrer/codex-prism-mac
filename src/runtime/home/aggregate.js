@@ -93,6 +93,7 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const rangeDays = activeRange === '7d' ? 7 : activeRange === '30d' ? 30 : 0;
+    const todayKey = dayKeyFromDate(today);
     let cutoffKey = '';
     if (rangeDays > 0) {
       const cut = new Date(today);
@@ -108,7 +109,7 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
       if (!rec.project) continue;
       let pt = 0;
       for (const [dk, d] of Object.entries(rec.days || {})) {
-        if (cutoffKey && dk < cutoffKey) continue;
+        if (cutoffKey && (dk < cutoffKey || dk > todayKey)) continue;
         pt += metricMode === 'billable' ? (d.b || 0) : (d.t || 0);
       }
       if (pt > 0) projTotals.set(rec.project, (projTotals.get(rec.project) || 0) + pt);
@@ -134,7 +135,7 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
       if (activeProject !== 'all' && rec.project !== activeProject) continue;
 
       let recTok = 0;
-      let recMsg = 0;
+      let recMsg = 0, hasDailyMessages = false;
       let touched = false;
       const seenModels = new Set();
 
@@ -142,6 +143,7 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
         const tok = metricMode === 'billable' ? (d.b || 0) : (d.t || 0);
         const rawTok = d.t || 0;
         const m = d.m || 0;
+        if (d.m != null) hasDailyMessages = true;
 
         // Heatmap & 30d model chart day buckets (project + archive filtered, full date span)
         if (tok > 0) {
@@ -164,7 +166,7 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
           }
         }
 
-        if (cutoffKey && dk < cutoffKey) continue;
+        if (cutoffKey && (dk < cutoffKey || dk > todayKey)) continue;
         if (rawTok <= 0 && m <= 0) continue;
         touched = true;
         rangeDaySet.add(dk);
@@ -193,7 +195,9 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
         }
       }
 
-      if (!touched) continue;
+      // Only legacy all-time snapshots without daily counts use the record total.
+      if (!cutoffKey && !hasDailyMessages) recMsg = rec.messages || 0;
+      if (!touched && !recMsg) continue;
       if (rec.estimated) estimated = true;
       if (rec.subagent) {
         subagentSessions += 1;
@@ -204,7 +208,7 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
         if (rec.archived) archivedSessions += 1;
         else activeSessions += 1;
       }
-      messages += recMsg || rec.messages || 0;
+      messages += recMsg;
       totalTokens += recTok;
     }
 
@@ -322,7 +326,7 @@ losttime|1647000|追忆似水年华|In Search of Lost Time`.split('\n').map((row
     chartStart.setDate(chartStart.getDate() - (chartSpan - 1));
     const chartCutoff = dayKeyFromDate(chartStart);
     const modelDays = [...modelDayMap.keys()]
-      .filter((dk) => dk >= chartCutoff)
+      .filter((dk) => dk >= chartCutoff && dk <= todayKey)
       .sort()
       .map((dk) => ({ date: dk, models: modelDayMap.get(dk) }));
 

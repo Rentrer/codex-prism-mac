@@ -15,7 +15,8 @@ function createVialQueryBridge(anchor, ingestLiveRateLimits) {
   function hasRateLimitPayload(data) {
     return Boolean(
       data && typeof data === 'object' &&
-      (data.rate_limit || data.rateLimits || data.rate_limits || data.primary_window || data.primary)
+      (data.rate_limit || data.rateLimits || data.rate_limits || data.rateLimitsByLimitId ||
+        data.rate_limits_by_limit_id || data.primary_window || data.primary || data.secondary_window || data.secondary)
     );
   }
 
@@ -50,16 +51,15 @@ function createVialQueryBridge(anchor, ingestLiveRateLimits) {
   }
 
   function findHostQueryClient() {
-    const roots = [];
-    if (anchor.composerEl?.isConnected) roots.push(anchor.composerEl);
-    try {
-      const usageBtn = doc.querySelector?.('button[aria-label="用量"], button[aria-label="Usage"]');
-      if (usageBtn) roots.push(usageBtn);
-      const deepNode = doc.querySelector?.('main button, nav button, #root button, #root > *');
-      if (deepNode) roots.push(deepNode);
-    } catch {}
+    // A selector list returns the first DOM match, regardless of priority.
+    const selectors = [null, 'button[aria-label="用量"]', 'button[aria-label="Usage"]',
+      'main button', 'nav button', '#root button', '#root > *'];
     const seen = new Set();
-    for (const el of roots) {
+    for (const selector of selectors) {
+      let el;
+      try {
+        el = selector ? doc.querySelector?.(selector) : (anchor.composerEl?.isConnected && anchor.composerEl);
+      } catch { continue; }
       if (!el || seen.has(el)) continue;
       seen.add(el);
       let fiberKey = '';

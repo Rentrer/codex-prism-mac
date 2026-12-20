@@ -23,10 +23,10 @@ function getSqliteSync() {
   return sqliteMod;
 }
 
-function findLatestStateDb(codexDir) {
+export function findLatestStateDb(codexDir) {
   let names;
   try {
-    names = fs.readdirSync(codexDir);
+    names = fs.readdirSync(codexDir, {withFileTypes:true}).filter(entry => entry.isFile()).map(entry => entry.name);
   } catch {
     return '';
   }

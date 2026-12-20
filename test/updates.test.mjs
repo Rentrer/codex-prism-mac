@@ -328,7 +328,9 @@ test('latestReleaseTag resolves GitHub 302 release redirect without REST API rat
 test('clean Git must reach the selected tag and compile before reload',async t=>{
   const dir=home(t), file=path.join(dir,'package.json');
   const origin={kind:'git',repoRoot:dir,packageJsonPath:file};
-  const req=async()=>new Response(null,{status:302,headers:{location:'https://github.com/'+PROJECT+'/releases/tag/v9.0.0'}});
+  const req=async url=>String(url).endsWith('release-manifest.json')
+    ? new Response(null,{status:404})
+    : new Response(null,{status:302,headers:{location:'https://github.com/'+PROJECT+'/releases/tag/v9.0.0'}});
   let reloads=0,broken=true;
   const calls=[];
   const up=createFullUpdater({origin,request:req,execFileImpl:async(_,args)=>{calls.push(args);return {stdout:''};},
@@ -365,7 +367,9 @@ test('reload handles spawn errors, nonzero exit and timeout; disk checks recover
   assert.equal(up.state().phase,'unpublished');
 });
 test('unified full updater upgrades Homebrew, protects dirty Git, and auto-reloads on disk bump',async t=>{
-  const releaseReq=async()=>new Response(null,{status:302,headers:{location:'https://github.com/'+PROJECT+'/releases/tag/v9.0.0'}});
+  const releaseReq=async url=>String(url).endsWith('release-manifest.json')
+    ? new Response(null,{status:404})
+    : new Response(null,{status:302,headers:{location:'https://github.com/'+PROJECT+'/releases/tag/v9.0.0'}});
 
   // 1. Homebrew unified upgrade + auto reload
   const brewCalls=[];

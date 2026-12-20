@@ -375,14 +375,16 @@ export function createUpdateCoordinator({
     const abortController = new AbortController();
     activeAbort = abortController;
     internal.error = null;
+    const prevPartPath = internal.download?.name === asset.name ? (internal.download.partPath || '') : '';
+    const actualPartBytes = prevPartPath && fs.existsSync(prevPartPath) ? fs.statSync(prevPartPath).size : 0;
     internal.download = {
       name: asset.name,
       sourceId: target.sourceId,
-      receivedBytes: internal.download?.name === asset.name ? (internal.download.receivedBytes || 0) : 0,
+      receivedBytes: actualPartBytes,
       totalBytes: asset.size,
       expectedSha256: asset.sha256,
-      partPath: internal.download?.partPath || '',
-      filePath: internal.download?.filePath || '',
+      partPath: actualPartBytes > 0 ? prevPartPath : '',
+      filePath: internal.download?.name === asset.name ? (internal.download.filePath || '') : '',
     };
     transition('downloading', { phase: 'downloading', detail: asset.name, restore: entry });
 
@@ -464,6 +466,10 @@ export function createUpdateCoordinator({
         return { ok: false, paused: true, state: projectState() };
       }
       const code = mapErrorCode(err, false);
+      if (err?.deleted || code === 'checksum' || code === 'signature') {
+        internal.download = null;
+        internal.staged = null;
+      }
       internal.error = buildFailureInfo(code, err?.detail || err?.message || '', {
         deleted: Boolean(err?.deleted),
         attempts: err?.attempts,

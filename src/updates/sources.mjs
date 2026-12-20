@@ -208,6 +208,7 @@ export async function fetchWithSafeRedirects(startUrl, {
   headers = {},
   signal,
   maxRedirects = 5,
+  onRedirect,
 } = {}) {
   let currentUrl = assertAllowedUrl(startUrl, allowedHosts);
   for (let hop = 0; hop <= maxRedirects; hop++) {
@@ -224,6 +225,7 @@ export async function fetchWithSafeRedirects(startUrl, {
       if (!loc) throw makeUpdateError('redirect', 'Redirect missing Location header');
       if (hop === maxRedirects) throw makeUpdateError('redirect', 'Too many redirects');
       currentUrl = assertAllowedUrl(loc, allowedHosts, currentUrl);
+      onRedirect?.(currentUrl);
       continue;
     }
     return { response: res, finalUrl: currentUrl };
@@ -304,6 +306,12 @@ export async function fetchManifestFromSource(source, {
         allowedHosts: validSource.allowedHosts,
         signal,
         headers: { Accept: 'application/json' },
+        onRedirect(nextUrl) {
+          const u = new URL(nextUrl);
+          if (u.hostname === 'github.com' && (u.pathname === `/${PROJECT}/releases` || u.pathname === `/${PROJECT}/releases/`)) {
+            throw makeUpdateError('unpublished', 'No published release found', { transient: false });
+          }
+        },
       });
       if (response.status !== 200) {
         await response.body?.cancel?.().catch?.(() => {});

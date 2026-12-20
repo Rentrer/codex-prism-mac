@@ -688,7 +688,8 @@ test('release tool generates keys outside repo, builds immutable signed ZIP + ma
   assert.equal((fs.statSync(privPath).mode & 0o777), 0o600);
 
   const repoRoot = path.resolve(import.meta.dirname, '..');
-  const outDir = path.join(distBase, 'v0.3.0');
+  const repoVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
+  const outDir = path.join(distBase, 'v' + repoVersion);
   const packed = await packReleaseArtifacts({
     rootDir: repoRoot,
     outDir,
@@ -699,7 +700,7 @@ test('release tool generates keys outside repo, builds immutable signed ZIP + ma
     skipPrivacyGate: true,
   });
   assert.equal(packed.ok, true);
-  assert.equal(packed.version, '0.3.0');
+  assert.equal(packed.version, repoVersion);
   assert.equal(packed.build, 300);
   assert.equal(packed.keyId, keyInfo.keyId);
   assert.equal(await computeFileSha256(packed.zipPath), packed.sha256);
@@ -722,7 +723,7 @@ test('release tool generates keys outside repo, builds immutable signed ZIP + ma
   const localVerify = await verifyReleaseArtifacts({
     distDir: outDir,
     publicKey: fs.readFileSync(pubPath, 'utf8'),
-    expectedVersion: '0.3.0',
+    expectedVersion: repoVersion,
     expectedBuild: 300,
     expectedCommit: 'b'.repeat(40),
   });
@@ -733,7 +734,7 @@ test('release tool generates keys outside repo, builds immutable signed ZIP + ma
   const zipBytes = fs.readFileSync(packed.zipPath);
   const remoteVerify = await verifyPublishedRelease({
     publicKey: fs.readFileSync(pubPath, 'utf8'),
-    expectedVersion: '0.3.0',
+    expectedVersion: repoVersion,
     expectedBuild: 300,
     expectedCommit: 'b'.repeat(40),
     request: async (url) => {
@@ -880,6 +881,7 @@ test('coordinator supports Git auto-rollback on health failure, live download pa
     homeDir: gitHome,
     origin: { kind: 'git', repoRoot: gitRepo, stableRoot: gitRepo, packageJsonPath: pkgPath, upgradeCommand: 'git pull --ff-only' },
     currentVersion: '0.3.0',
+    publicKey: null,
     request: async () => new Response(null, { status: 302, headers: { location: `https://github.com/${PROJECT}/releases/tag/v0.4.0` } }),
     execFileImpl: async (_bin, args) => {
       gitCalls.push(args);
@@ -966,5 +968,39 @@ test('initial ZIP install self-hosts into managed versions dir so deleting downl
   const second = ensureManagedArchiveInstall({ sourceRoot: first.managedRoot, homeDir });
   assert.equal(second.copied, false);
   assert.equal(second.managedRoot, first.managedRoot);
+});
+
+test('checksum failure resets stale download byte counters before subsequent download', async (t) => {
+  const homeDir = makeTempDir(t, 'prism-checksum-reset-');
+  const kp = generateEd25519KeyPair();
+  const zip = createFakePackageZip(t, { version: '0.4.0', build: 400 });
+  const signed = buildSignedManifest({ keyPair: kp, zip });
+  let tamper = true;
+  const coord = createUpdateCoordinator({
+    homeDir,
+    origin: { kind: 'archive', repoRoot: homeDir, stableRoot: homeDir, packageJsonPath: path.join(homeDir, 'package.json') },
+    currentVersion: '0.3.0',
+    currentBuild: 300,
+    publicKey: kp.publicKey,
+    requireSignedManifest: true,
+    allowLegacyTagFallback: false,
+    request: async (url) => {
+      if (url.endsWith('release-manifest.json')) return new Response(JSON.stringify(signed), { status: 200 });
+      const body = tamper ? Buffer.alloc(zip.size, 0x55) : zip.bytes;
+      return new Response(body, { status: 200 });
+    },
+  });
+
+  await coord.command(null, { action: 'check' });
+  const bad = await coord.command(null, { action: 'download' });
+  assert.equal(bad.ok, false);
+  assert.equal(coord.state().phase, 'checksum');
+  assert.equal(coord.state().bytes, 0);
+
+  tamper = false;
+  await coord.command(null, { action: 'dismiss' });
+  const ok = await coord.command(null, { action: 'download' });
+  assert.equal(ok.ok, true);
+  assert.equal(coord.state().lifecycle, 'ready');
 });
 

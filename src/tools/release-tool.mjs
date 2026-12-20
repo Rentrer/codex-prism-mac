@@ -188,7 +188,7 @@ function extractVersionReleaseNotes(changelogText, version) {
   if (!match) return null;
   const start = match.index + match[0].length;
   const rest = text.slice(start);
-  const nextHeading = rest.search(/^##\s+/m);
+  const nextHeading = rest.search(/^#{1,2}\s+/m);
   const section = (nextHeading >= 0 ? rest.slice(0, nextHeading) : rest).trim();
   if (!section) return null;
   const enSplit = section.search(/^###\s+English\b/m);

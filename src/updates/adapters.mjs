@@ -6,7 +6,9 @@ import { promisify } from 'node:util';
 import { detectInstallOrigin, triggerSelfReload } from '../platform/mac-launcher.mjs';
 import { verifyBundleInFreshProcess } from './health-check.mjs';
 import { makeUpdateError } from './manifest.mjs';
+import { buildProxyChildEnv } from './proxy-fetch.mjs';
 import { readBuildMetadata, validVersion } from './release.mjs';
+import { restoreConfigBackupIfNeeded } from './state-store.mjs';
 import { activateManagedVersion, rollbackManagedVersion, stageZipVersion } from './zip-adapter.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -76,10 +78,12 @@ export async function applyGitUpgrade({
       statusCommand: 'git status --short',
     });
   }
+  const proxyEnv = buildProxyChildEnv();
   await execFileImpl(GIT_BIN, ['fetch', '--tags', 'origin'], {
     cwd: origin.repoRoot,
     timeout: 60000,
     maxBuffer: 2 * 1024 * 1024,
+    ...(proxyEnv ? { env: proxyEnv } : {}),
   });
   await execFileImpl(GIT_BIN, ['merge', '--ff-only', 'refs/tags/' + tag], {
     cwd: origin.repoRoot,
@@ -139,9 +143,11 @@ export async function applyHomebrewUpgrade({
   if (!origin.brewBin || !origin.formula) {
     throw makeUpdateError('manual', 'Homebrew binary or formula name unavailable');
   }
+  const proxyEnv = buildProxyChildEnv();
   await execFileImpl(origin.brewBin, ['upgrade', origin.formula], {
     timeout: 180000,
     maxBuffer: 4 * 1024 * 1024,
+    ...(proxyEnv ? { env: proxyEnv } : {}),
   });
   phase('verifying');
   const diskVersion = readDiskPackageVersion(origin);
@@ -242,6 +248,11 @@ export async function rollbackOriginUpgrade({
   execFileImpl = execFileAsync,
   reloadImpl = triggerSelfReload,
 } = {}) {
+  if (homeDir && previous?.configBackupPath) {
+    try {
+      restoreConfigBackupIfNeeded(homeDir, previous.configBackupPath, { force: false });
+    } catch {}
+  }
   const kind = previous?.installKind || origin?.kind || 'archive';
   if (kind === 'archive') {
     return rollbackManagedVersion({

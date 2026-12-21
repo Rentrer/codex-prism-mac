@@ -6,6 +6,7 @@ import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { assertNoSymlink, atomicWriteFileSync } from '../config/store.mjs';
 import { makeUpdateError } from './manifest.mjs';
+import { proxyFetch } from './proxy-fetch.mjs';
 import { validSafeAssetName, validSha256 } from './release.mjs';
 import {
   buildReleaseSources,
@@ -130,6 +131,41 @@ export function pruneOldDownloadFiles(homeDir = os.homedir(), keepNames = []) {
   return removed;
 }
 
+export function checkAvailableDiskSpace(targetDir, requiredBytes, { statfsSyncImpl = fs.statfsSync } = {}) {
+  const needed = Math.max(0, Number(requiredBytes) || 0);
+  if (needed <= 0 || typeof statfsSyncImpl !== 'function') {
+    return { ok: true, availableBytes: null, requiredBytes: needed };
+  }
+  let probeDir = path.resolve(targetDir);
+  while (probeDir && !fs.existsSync(probeDir)) {
+    const parent = path.dirname(probeDir);
+    if (parent === probeDir) break;
+    probeDir = parent;
+  }
+  let stat;
+  try {
+    stat = statfsSyncImpl(probeDir);
+  } catch {
+    return { ok: true, availableBytes: null, requiredBytes: needed };
+  }
+  const bsize = Number(stat?.bsize);
+  const bavail = Number(stat?.bavail);
+  if (!Number.isFinite(bsize) || !Number.isFinite(bavail) || bsize <= 0 || bavail < 0) {
+    return { ok: true, availableBytes: null, requiredBytes: needed };
+  }
+  const availableBytes = bsize * bavail;
+  if (availableBytes < needed) {
+    const needMb = Math.max(1, Math.ceil(needed / (1024 * 1024)));
+    const availMb = Math.floor(availableBytes / (1024 * 1024));
+    throw makeUpdateError(
+      'disk-space',
+      `Insufficient disk space (need at least ${needMb} MB, available ${availMb} MB)`,
+      { requiredBytes: needed, availableBytes, transient: false }
+    );
+  }
+  return { ok: true, availableBytes, requiredBytes: needed };
+}
+
 async function downloadFromSingleSource({
   source,
   asset,
@@ -138,7 +174,9 @@ async function downloadFromSingleSource({
   metaPath,
   request,
   signal,
-  timeoutMs,
+  connectTimeoutMs,
+  stallTimeoutMs,
+  maxTotalMs,
   onProgress,
 }) {
   const url = resolveSourceAssetUrl(source, asset, version);
@@ -174,17 +212,46 @@ async function downloadFromSingleSource({
       if (etag) headers['If-Range'] = etag;
     }
 
-    const timeoutSignal = AbortSignal.timeout(timeoutMs);
-    const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+    const attemptAbort = new AbortController();
+    const combinedSignal = signal ? AbortSignal.any([signal, attemptAbort.signal]) : attemptAbort.signal;
+    let connectTimer = setTimeout(() => {
+      attemptAbort.abort(new DOMException('Download connection timed out', 'TimeoutError'));
+    }, connectTimeoutMs);
+    let totalTimer = setTimeout(() => {
+      attemptAbort.abort(new DOMException('Download total duration exceeded', 'TimeoutError'));
+    }, maxTotalMs);
+    let stallTimer = null;
+    const clearTimers = () => {
+      if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
+      if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+      if (totalTimer) { clearTimeout(totalTimer); totalTimer = null; }
+    };
 
-    const { response, finalUrl } = await fetchWithSafeRedirects(url, {
-      request,
-      allowedHosts: source.allowedHosts,
-      headers,
-      signal: combinedSignal,
-    });
+    let response;
+    let finalUrl;
+    try {
+      const fetched = await fetchWithSafeRedirects(url, {
+        request,
+        allowedHosts: source.allowedHosts,
+        headers,
+        signal: combinedSignal,
+      });
+      response = fetched.response;
+      finalUrl = fetched.finalUrl;
+      if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
+    } catch (err) {
+      clearTimers();
+      if (signal?.aborted) {
+        throw makeUpdateError('paused', 'Download paused', { paused: true, receivedBytes: offset, totalBytes: expectedSize, partPath });
+      }
+      if (attemptAbort.signal.aborted) {
+        throw attemptAbort.signal.reason || new DOMException('Download connection timed out', 'TimeoutError');
+      }
+      throw err;
+    }
 
     if (response.status === 416 && offset > 0 && rangeRetry === 0) {
+      clearTimers();
       await response.body?.cancel?.().catch?.(() => {});
       removeIfExists(partPath);
       removeIfExists(metaPath);
@@ -194,6 +261,7 @@ async function downloadFromSingleSource({
     }
 
     if (response.status !== 200 && response.status !== 206) {
+      clearTimers();
       await response.body?.cancel?.().catch?.(() => {});
       throw classifyDownloadHttpStatus(response);
     }
@@ -202,6 +270,7 @@ async function downloadFromSingleSource({
     if (response.status === 206) {
       const range = parseContentRange(response.headers?.get?.('content-range'));
       if (!range || range.start !== offset || (range.total !== null && range.total !== expectedSize)) {
+        clearTimers();
         await response.body?.cancel?.().catch?.(() => {});
         if (rangeRetry === 0) {
           removeIfExists(partPath);
@@ -235,21 +304,59 @@ async function downloadFromSingleSource({
     const fd = fs.openSync(partPath, appendMode ? 'a' : 'w', 0o600);
     let receivedBytes = offset;
     let lastReportAt = 0;
+    const speedSamples = [{ at: Date.now(), bytes: offset }];
+    const SPEED_WINDOW_MS = 3000;
+
+    const computeMetrics = (nowTs) => {
+      speedSamples.push({ at: nowTs, bytes: receivedBytes });
+      while (speedSamples.length > 2 && nowTs - speedSamples[1].at > SPEED_WINDOW_MS) {
+        speedSamples.shift();
+      }
+      const oldest = speedSamples[0];
+      const dtSec = (nowTs - oldest.at) / 1000;
+      const dBytes = receivedBytes - oldest.bytes;
+      const speedBps = dtSec >= 0.1 && dBytes > 0 ? Math.round(dBytes / dtSec) : 0;
+      const remaining = Math.max(0, expectedSize - receivedBytes);
+      const etaSeconds = speedBps > 0 ? Math.max(0, Math.ceil(remaining / speedBps)) : null;
+      return { speedBps, etaSeconds };
+    };
+
     const emitProgress = (force = false) => {
-      const now = Date.now();
-      if (!force && now - lastReportAt < 120) return;
-      lastReportAt = now;
+      const nowTs = Date.now();
+      if (!force && nowTs - lastReportAt < 120) return;
+      lastReportAt = nowTs;
+      const { speedBps, etaSeconds } = computeMetrics(nowTs);
       onProgress?.({
         receivedBytes,
         totalBytes: expectedSize,
         percent: expectedSize > 0 ? Math.min(100, Math.round((receivedBytes / expectedSize) * 100)) : 0,
+        speedBps,
+        etaSeconds,
         sourceId: source.id,
         partPath,
       });
     };
 
+    const armStallTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        attemptAbort.abort(new DOMException('Download stalled with no progress', 'TimeoutError'));
+      }, stallTimeoutMs);
+    };
+
+    let onAttemptAbort = null;
+    const abortRace = new Promise((_, reject) => {
+      onAttemptAbort = () => {
+        reject(attemptAbort.signal.reason || new DOMException('Download stalled with no progress', 'TimeoutError'));
+      };
+      if (attemptAbort.signal.aborted) onAttemptAbort();
+      else attemptAbort.signal.addEventListener('abort', onAttemptAbort, { once: true });
+    });
+    abortRace.catch(() => {});
+
     try {
       emitProgress(true);
+      armStallTimer();
       if (response.body && typeof response.body.getReader === 'function') {
         const reader = response.body.getReader();
         try {
@@ -258,9 +365,10 @@ async function downloadFromSingleSource({
               await reader.cancel().catch(() => {});
               throw makeUpdateError('paused', 'Download paused', { paused: true });
             }
-            const { done, value } = await reader.read();
+            const { done, value } = await Promise.race([reader.read(), abortRace]);
             if (done) break;
             const buf = Buffer.from(value);
+            if (buf.byteLength > 0) armStallTimer();
             if (receivedBytes + buf.byteLength > expectedSize) {
               await reader.cancel().catch(() => {});
               fs.closeSync(fd);
@@ -272,11 +380,17 @@ async function downloadFromSingleSource({
             receivedBytes += buf.byteLength;
             emitProgress(false);
           }
+        } catch (readErr) {
+          if (attemptAbort.signal.aborted) {
+            await reader.cancel().catch(() => {});
+          }
+          throw readErr;
         } finally {
           try { reader.releaseLock(); } catch {}
         }
       } else {
-        const buf = Buffer.from(await response.arrayBuffer());
+        const rawBuf = await Promise.race([response.arrayBuffer(), abortRace]);
+        const buf = Buffer.from(rawBuf);
         if (receivedBytes + buf.byteLength > expectedSize) {
           fs.closeSync(fd);
           removeIfExists(partPath);
@@ -293,7 +407,13 @@ async function downloadFromSingleSource({
       if (signal?.aborted || err?.code === 'paused') {
         throw makeUpdateError('paused', 'Download paused', { paused: true, receivedBytes, totalBytes: expectedSize, partPath });
       }
+      if (attemptAbort.signal.aborted) {
+        throw attemptAbort.signal.reason || new DOMException('Download stalled with no progress', 'TimeoutError');
+      }
       throw err;
+    } finally {
+      clearTimers();
+      if (onAttemptAbort) attemptAbort.signal.removeEventListener('abort', onAttemptAbort);
     }
 
     emitProgress(true);
@@ -314,9 +434,14 @@ export async function downloadAndVerifyAsset({
   version = '',
   sources = buildReleaseSources(),
   preferredSourceId = '',
-  request = fetch,
+  request = proxyFetch,
   signal,
-  timeoutMs = 120000,
+  timeoutMs,
+  connectTimeoutMs = timeoutMs ?? 20000,
+  stallTimeoutMs = timeoutMs ?? 30000,
+  maxTotalMs = 30 * 60 * 1000,
+  minFreeBytes,
+  statfsSyncImpl = fs.statfsSync,
   retryDelayMs = 300,
   onProgress,
 } = {}) {
@@ -334,6 +459,8 @@ export async function downloadAndVerifyAsset({
         receivedBytes: asset.size,
         totalBytes: asset.size,
         percent: 100,
+        speedBps: 0,
+        etaSeconds: 0,
         sourceId: preferredSourceId || 'cache',
         reused: true,
       });
@@ -350,6 +477,10 @@ export async function downloadAndVerifyAsset({
     // Corrupt cached file — delete immediately before re-downloading.
     removeIfExists(filePath);
   }
+
+  // 1.5 Pre-check available disk space before hitting the network.
+  const requiredBytes = Number.isFinite(minFreeBytes) ? minFreeBytes : Math.max(asset.size * 3, 64 * 1024 * 1024);
+  checkAvailableDiskSpace(path.dirname(partPath), requiredBytes, { statfsSyncImpl });
 
   // Order sources so preferred source (the one that served the manifest) is tried first.
   const validatedSources = sources.map(validateReleaseSource);
@@ -375,7 +506,9 @@ export async function downloadAndVerifyAsset({
           metaPath,
           request,
           signal,
-          timeoutMs,
+          connectTimeoutMs,
+          stallTimeoutMs,
+          maxTotalMs,
           onProgress,
         });
         attempts.push({ sourceId: source.id, ok: true });

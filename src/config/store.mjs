@@ -42,6 +42,7 @@ export function getPaths(homeDir = os.homedir()) {
     updateDownloadsDir: path.join(updateDir, 'downloads'),
     updateVersionsDir: path.join(updateDir, 'versions'),
     updateStagingDir: path.join(updateDir, 'staging'),
+    updateBackupsDir: path.join(updateDir, 'backups'),
     updateCurrentFile: path.join(updateDir, 'current.json'),
   };
 }

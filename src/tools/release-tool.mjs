@@ -17,7 +17,7 @@ import {
   DEFAULT_PUBLISHER_PUB_PATH,
   exportRawPublicKeyBase64,
   generateEd25519KeyPair,
-  parseEd25519PublicKey,
+  parseEd25519PublicKeys,
   publicKeyFingerprint,
   readBundledPublicKey,
   signReleaseManifest,
@@ -37,6 +37,7 @@ import {
   validVersion,
 } from '../updates/release.mjs';
 import { buildReleaseSources, fetchManifestWithFallback } from '../updates/sources.mjs';
+import { proxyFetch } from '../updates/proxy-fetch.mjs';
 import { inspectZipArchive, safeExtractZip } from '../updates/zip-adapter.mjs';
 import { runPrivacyAndLicenseGate } from './privacy-gate.mjs';
 
@@ -419,10 +420,10 @@ export async function verifyReleaseArtifacts({
   if (!fs.existsSync(manifestPath)) {
     throw Error(`Missing release-manifest.json in ${distDir}`);
   }
-  const pubKeyObj = parseEd25519PublicKey(publicKey);
+  const pubKeys = parseEd25519PublicKeys(publicKey).map(k => k.keyObj);
   const rawManifest = fs.readFileSync(manifestPath, 'utf8');
   const manifest = verifyReleaseManifest(rawManifest, {
-    publicKey: pubKeyObj,
+    publicKey: pubKeys.length === 1 ? pubKeys[0] : pubKeys,
     checkCompatibility: false,
   });
 
@@ -494,7 +495,7 @@ export async function verifyReleaseArtifacts({
 export async function verifyPublishedRelease({
   sources = buildReleaseSources(),
   publicKey = readBundledPublicKey(),
-  request = fetch,
+  request = proxyFetch,
   expectedVersion = '',
   expectedBuild = 0,
   expectedCommit = '',

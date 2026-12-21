@@ -41,7 +41,7 @@ export function isProcessAlive(pid) {
 
 export function ensureUpdateDirs(homeDir = os.homedir()) {
   const paths = ensureDataDirs(homeDir);
-  for (const dir of [paths.updateDir, paths.updateDownloadsDir, paths.updateVersionsDir, paths.updateStagingDir]) {
+  for (const dir of [paths.updateDir, paths.updateDownloadsDir, paths.updateVersionsDir, paths.updateStagingDir, paths.updateBackupsDir]) {
     assertNoSymlink(dir);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
@@ -77,6 +77,9 @@ export function buildFailureInfo(code, detail = '', extra = {}) {
   } else if (cleanCode === 'expired') {
     category = 'expired';
     actions = ['retry'];
+  } else if (cleanCode === 'disk-space') {
+    category = 'disk';
+    actions = ['retry', 'dismiss'];
   }
 
   return {
@@ -129,6 +132,7 @@ export function createInitialUpdateState({
       userConfirmedBusy: false,
     },
     offerExpiresAt: 0,
+    snoozeUntil: 0,
     lastCheckedAt: 0,
     pendingHealthCheck: false,
     updatedAt: new Date().toISOString(),
@@ -179,6 +183,7 @@ export function normalizeUpdateState(raw, defaults = {}) {
       userConfirmedBusy: Boolean(taskSrc.userConfirmedBusy),
     },
     offerExpiresAt: Number.isFinite(raw.offerExpiresAt) ? raw.offerExpiresAt : 0,
+    snoozeUntil: Number.isFinite(raw.snoozeUntil) && raw.snoozeUntil >= 0 ? raw.snoozeUntil : 0,
     lastCheckedAt: Number.isFinite(raw.lastCheckedAt) ? raw.lastCheckedAt : 0,
     pendingHealthCheck: Boolean(raw.pendingHealthCheck),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : base.updatedAt,
@@ -380,4 +385,103 @@ export function writeVersionPointer(pointer, homeDir = os.homedir()) {
   };
   atomicWriteFileSync(paths.updateCurrentFile, JSON.stringify(payload, null, 2) + '\n');
   return payload;
+}
+
+export function backupConfigBeforeUpgrade(homeDir = os.homedir(), {
+  fromVersion = '',
+  toVersion = '',
+  maxBackups = 5,
+  now = Date.now,
+} = {}) {
+  const paths = ensureUpdateDirs(homeDir);
+  if (!fs.existsSync(paths.configFile)) {
+    return { backedUp: false, backupPath: '', reason: 'no-config' };
+  }
+  assertNoSymlink(paths.configFile);
+  const raw = fs.readFileSync(paths.configFile);
+  const safeFrom = String(fromVersion || 'unknown').replace(/[^0-9A-Za-z._-]/g, '_').slice(0, 32);
+  const safeTo = String(toVersion || 'next').replace(/[^0-9A-Za-z._-]/g, '_').slice(0, 32);
+  const fileName = `config-${safeFrom}-to-${safeTo}-${now()}.json`;
+  const backupPath = path.join(paths.updateBackupsDir, fileName);
+  atomicWriteFileSync(backupPath, raw);
+
+  try {
+    const entries = fs.readdirSync(paths.updateBackupsDir, { withFileTypes: true })
+      .filter(ent => ent.isFile() && /^config-.*\.json$/.test(ent.name))
+      .map(ent => {
+        const full = path.join(paths.updateBackupsDir, ent.name);
+        let mtimeMs = 0;
+        try { mtimeMs = fs.statSync(full).mtimeMs; } catch {}
+        return { full, name: ent.name, mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+    const keep = Math.max(1, Number(maxBackups) || 5);
+    for (const stale of entries.slice(keep)) {
+      try { fs.unlinkSync(stale.full); } catch {}
+    }
+  } catch {}
+
+  return { backedUp: true, backupPath };
+}
+
+export function restoreConfigBackupIfNeeded(homeDir = os.homedir(), backupPath = '', { force = false } = {}) {
+  if (!backupPath || typeof backupPath !== 'string' || !fs.existsSync(backupPath)) {
+    return { restored: false, reason: 'missing-backup' };
+  }
+  const paths = ensureUpdateDirs(homeDir);
+  const resolvedBackup = assertNoSymlink(backupPath);
+  const rel = path.relative(path.resolve(paths.updateBackupsDir), resolvedBackup);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { restored: false, reason: 'outside-backups-dir' };
+  }
+
+  let backupBytes;
+  let backupObj;
+  try {
+    backupBytes = fs.readFileSync(resolvedBackup);
+    backupObj = parseJsonObject(backupBytes);
+  } catch {
+    return { restored: false, reason: 'corrupt-backup' };
+  }
+
+  let shouldRestore = Boolean(force);
+  let reason = force ? 'forced' : 'current-config-healthy';
+  if (!shouldRestore) {
+    if (!fs.existsSync(paths.configFile)) {
+      shouldRestore = true;
+      reason = 'config-missing';
+    } else {
+      try {
+        const curBytes = fs.readFileSync(assertNoSymlink(paths.configFile));
+        const curObj = parseJsonObject(curBytes);
+        const curSchema = Number(curObj.schemaVersion || 1);
+        const bakSchema = Number(backupObj.schemaVersion || 1);
+        if (Number.isFinite(curSchema) && Number.isFinite(bakSchema) && curSchema > bakSchema) {
+          shouldRestore = true;
+          reason = 'schema-downgrade';
+        }
+      } catch {
+        shouldRestore = true;
+        reason = 'config-corrupt';
+      }
+    }
+  }
+
+  if (!shouldRestore) {
+    return { restored: false, reason };
+  }
+
+  atomicWriteFileSync(paths.configFile, backupBytes);
+  atomicWriteFileSync(paths.configFile + '.bak', backupBytes);
+  return { restored: true, backupPath: resolvedBackup, reason };
+}
+
+export function touchDaemonWake(homeDir = os.homedir()) {
+  try {
+    const paths = ensureDataDirs(homeDir);
+    atomicWriteFileSync(paths.wakeFile, `${Date.now()}\n`);
+    return true;
+  } catch {
+    return false;
+  }
 }

@@ -191,14 +191,21 @@ export async function runRuntimeHealthCheck({
       if (!acceptable) failures.push('windowStatus');
     } else {
       let pages = [];
+      let listFailed = false;
       try {
         pages = await listPages(endpoint.port);
       } catch (err) {
+        listFailed = true;
         checks.windowStatus = { ok: false, status: 'list-failed', error: err?.message || String(err) };
+        checks.dock = { ok: false, skipped: true };
+        checks.binding = { ok: false, skipped: true };
+        checks.multiWindow = { ok: false, total: 0, healthy: 0 };
         failures.push('windowStatus');
       }
 
-      if (pages.length === 0) {
+      if (listFailed) {
+        // Keep the list-failed diagnostic intact; never overwrite with no-eligible-pages.
+      } else if (pages.length === 0) {
         const acceptable = checks.daemonVersion.ok && runtimeState?.status === 'waiting-for-window';
         checks.windowStatus = { ok: acceptable, status: 'no-eligible-pages' };
         checks.dock = { ok: acceptable, skipped: true };

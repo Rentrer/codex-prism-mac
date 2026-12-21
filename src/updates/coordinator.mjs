@@ -16,16 +16,19 @@ import {
 import { clearAssetDownloadFiles, downloadAndVerifyAsset, pruneOldDownloadFiles } from './downloader.mjs';
 import { runRuntimeHealthCheck, verifyBundleInFreshProcess } from './health-check.mjs';
 import { collectMissedChangelog, makeUpdateError, readBundledPublicKey } from './manifest.mjs';
+import { proxyFetch } from './proxy-fetch.mjs';
 import { compare, PROJECT, readBuildMetadata, validVersion } from './release.mjs';
 import { buildReleaseSources, fetchManifestWithFallback, isTimedOutError } from './sources.mjs';
 import {
   acquireUpdateCycleLock,
   appendStateHistory,
+  backupConfigBeforeUpgrade,
   buildFailureInfo,
   createInitialUpdateState,
   readUpdateState,
   readVersionPointer,
   recoverInterruptedUpdateState,
+  restoreConfigBackupIfNeeded,
   writeUpdateState,
 } from './state-store.mjs';
 import { pruneOldManagedVersions, stageZipVersion } from './zip-adapter.mjs';
@@ -34,6 +37,7 @@ const execFileAsync = promisify(execFile);
 
 const OFFER_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const DEFAULT_SNOOZE_MS = 24 * 60 * 60 * 1000;
 
 const BUSY_PHASES = new Set([
   'checking',
@@ -61,6 +65,7 @@ const KNOWN_ERROR_PHASES = new Set([
   'manifest',
   'extract',
   'rollback',
+  'disk-space',
 ]);
 
 export function createUpdateCoordinator({
@@ -74,8 +79,9 @@ export function createUpdateCoordinator({
   requireSignedManifest = false,
   autoCheckIntervalMs = DEFAULT_AUTO_CHECK_INTERVAL_MS,
   offerTtlMs = OFFER_TTL_MS,
+  snoozeDurationMs = DEFAULT_SNOOZE_MS,
   verifyImpl = verifyBundleInFreshProcess,
-  request = fetch,
+  request = proxyFetch,
   execFileImpl = execFileAsync,
   reloadImpl = triggerSelfReload,
   healthCheckImpl = null,
@@ -113,6 +119,7 @@ export function createUpdateCoordinator({
 
   let activeCycle = false;
   let activeAbort = null;
+  let activeAbortReason = '';
   let activeLock = null;
   let attemptedDiskVersion = '';
   let pendingApply = null;
@@ -163,10 +170,14 @@ export function createUpdateCoordinator({
       published: internal.published,
       available: internal.available,
       skippedVersion: internal.skippedVersion || '',
+      snoozeUntil: internal.snoozeUntil || 0,
+      snoozed: Boolean(internal.snoozeUntil && now() < internal.snoozeUntil),
       targetBuild: internal.target?.build || 0,
       bytes: receivedBytes,
       totalBytes,
       progress,
+      speedBps: Number(dl?.speedBps || 0),
+      etaSeconds: Number.isFinite(dl?.etaSeconds) ? dl.etaSeconds : null,
       previous: internal.previous ? { ...internal.previous } : null,
       canRollback: canRollback(),
       installKind: origin.kind,
@@ -225,6 +236,7 @@ export function createUpdateCoordinator({
   function endCycle() {
     activeCycle = false;
     activeAbort = null;
+    activeAbortReason = '';
     internal.ownerPid = 0;
     if (activeLock) {
       activeLock.release();
@@ -269,6 +281,7 @@ export function createUpdateCoordinator({
         internal.available = null;
         internal.published = null;
         internal.offerExpiresAt = 0;
+        internal.snoozeUntil = 0;
       }
       transition('checking', { phase: 'checking', detail: trigger, restore: restoreTarget });
 
@@ -291,6 +304,7 @@ export function createUpdateCoordinator({
         internal.available = null;
         internal.target = null;
         internal.offerExpiresAt = 0;
+        internal.snoozeUntil = 0;
         // Background auto-check returns silently to idle; manual check shows 'current'.
         transition('idle', {
           phase: isAuto ? 'idle' : 'current',
@@ -337,6 +351,11 @@ export function createUpdateCoordinator({
       // Preserve staged dir if it already matches this exact version/build.
       if (internal.staged && (internal.staged.version !== target.version || internal.staged.build !== target.build)) {
         internal.staged = null;
+      }
+
+      // Clear prior snooze if a newer version has appeared since snooze was set.
+      if (internal.snoozeUntil && internal.available && compare(target.version, internal.available) > 0) {
+        internal.snoozeUntil = 0;
       }
 
       internal.available = target.version;
@@ -394,6 +413,7 @@ export function createUpdateCoordinator({
 
     const abortController = new AbortController();
     activeAbort = abortController;
+    activeAbortReason = '';
     internal.error = null;
     const prevPartPath = internal.download?.name === asset.name ? (internal.download.partPath || '') : '';
     const actualPartBytes = prevPartPath && fs.existsSync(prevPartPath) ? fs.statSync(prevPartPath).size : 0;
@@ -423,6 +443,8 @@ export function createUpdateCoordinator({
           totalBytes: progress.totalBytes,
           sourceId: progress.sourceId || target.sourceId,
           partPath: progress.partPath || internal.download?.partPath || '',
+          speedBps: Number(progress.speedBps || 0),
+          etaSeconds: Number.isFinite(progress.etaSeconds) ? progress.etaSeconds : null,
         };
         notify(projectState(), null);
       },
@@ -438,6 +460,8 @@ export function createUpdateCoordinator({
       sourceId: dl.sourceId,
       reused: dl.reused,
       resumed: dl.resumed,
+      speedBps: 0,
+      etaSeconds: 0,
     };
     transition('downloaded', { phase: 'downloaded', detail: `${asset.name} (${dl.size}B)`, restore: entry });
 
@@ -476,11 +500,23 @@ export function createUpdateCoordinator({
       await downloadAndStageInternal({ entry, reset });
       return { ok: true, state: projectState() };
     } catch (err) {
+      if (activeAbortReason === 'cancel') {
+        const assetName = internal.download?.name || internal.target?.asset?.name || '';
+        if (homeDir && assetName) {
+          try { clearAssetDownloadFiles(homeDir, assetName); } catch {}
+        }
+        internal.download = null;
+        const nextLife = internal.available ? 'available' : 'idle';
+        transition(nextLife, { phase: nextLife, detail: 'cancelled-download', restore: entry });
+        return { ok: false, cancelled: true, state: projectState() };
+      }
       if (err?.paused || err?.code === 'paused') {
         internal.download = {
           ...(internal.download || {}),
           receivedBytes: err.receivedBytes ?? internal.download?.receivedBytes ?? 0,
           partPath: err.partPath || internal.download?.partPath || '',
+          speedBps: 0,
+          etaSeconds: null,
         };
         transition('paused', { phase: 'paused', detail: 'download-paused', restore: entry });
         return { ok: false, paused: true, state: projectState() };
@@ -508,6 +544,7 @@ export function createUpdateCoordinator({
     internal.download = null;
     internal.staged = null;
     internal.offerExpiresAt = 0;
+    internal.snoozeUntil = 0;
     internal.error = null;
     internal.pendingHealthCheck = false;
     if (homeDir) {
@@ -553,6 +590,13 @@ export function createUpdateCoordinator({
         } catch {}
       }
 
+      if (homeDir && previousSnapshot?.configBackupPath) {
+        try {
+          const cfgRestore = restoreConfigBackupIfNeeded(homeDir, previousSnapshot.configBackupPath, { force: false });
+          if (cfgRestore.restored) log(`Restored pre-upgrade config backup (${cfgRestore.reason})`);
+        } catch {}
+      }
+
       const rolled = await rollbackOriginUpgrade({
         homeDir,
         origin,
@@ -584,15 +628,31 @@ export function createUpdateCoordinator({
 
   async function runApply({ entry = null, version = '', confirmBusy = false, waitForIdle = true } = {}) {
     const validPhases = new Set(['available', 'paused', 'downloaded', 'ready', 'waiting-for-idle']);
-    const isPrepared = Boolean(internal.staged?.dir && fs.existsSync(internal.staged.dir));
-    const targetVer = internal.available || internal.staged?.version || '';
+    let isPrepared = Boolean(internal.staged?.dir && fs.existsSync(internal.staged.dir));
+    let targetVer = internal.available || internal.staged?.version || '';
     const offerExpired = !isPrepared && internal.offerExpiresAt > 0 && now() >= internal.offerExpiresAt;
 
-    if (!validPhases.has(internal.lifecycle) || !targetVer || (version && version !== targetVer) || offerExpired) {
+    if (!validPhases.has(internal.lifecycle) || !targetVer || (version && version !== targetVer)) {
       internal.error = buildFailureInfo('expired', 'Update offer expired');
       transition('failed', { phase: 'expired', detail: 'expired', restore: entry });
       return { ok: false, code: 'expired', state: projectState() };
     }
+
+    if (offerExpired) {
+      const priorVer = targetVer;
+      const refreshed = await runCheck({ entry, trigger: 'manual', force: true });
+      if (!refreshed?.ok) return refreshed;
+      if (!refreshed.available || !internal.available) {
+        return { ok: true, available: false, refreshed: true, state: projectState() };
+      }
+      isPrepared = Boolean(internal.staged?.dir && fs.existsSync(internal.staged.dir));
+      targetVer = internal.available || internal.staged?.version || '';
+      if (version && targetVer !== priorVer) {
+        return { ok: true, refreshed: true, versionChanged: true, state: projectState() };
+      }
+    }
+
+    internal.snoozeUntil = 0;
 
     if (origin.kind === 'archive' && !hasVerifiedAsset() && !isPrepared) {
       internal.error = buildFailureInfo('manual', 'Archive install requires manual download without a signed manifest');
@@ -627,6 +687,16 @@ export function createUpdateCoordinator({
       previousSnapshot = await captureOriginSnapshot(origin, { execFileImpl });
       if (!previousSnapshot.version) previousSnapshot.version = currentVersion;
       if (!previousSnapshot.build) previousSnapshot.build = currentBuild;
+      if (homeDir) {
+        try {
+          const bk = backupConfigBeforeUpgrade(homeDir, {
+            fromVersion: previousSnapshot.version,
+            toVersion: targetVer,
+            now,
+          });
+          if (bk.backedUp) previousSnapshot.configBackupPath = bk.backupPath;
+        } catch {}
+      }
       internal.previous = previousSnapshot;
 
       if (origin.kind === 'archive') {
@@ -733,7 +803,24 @@ export function createUpdateCoordinator({
       });
       return { ok: true, state: projectState() };
     } catch (err) {
+      if (activeAbortReason === 'cancel') {
+        const assetName = internal.download?.name || internal.target?.asset?.name || '';
+        if (homeDir && assetName) {
+          try { clearAssetDownloadFiles(homeDir, assetName); } catch {}
+        }
+        internal.download = null;
+        const nextLife = internal.available ? 'available' : 'idle';
+        transition(nextLife, { phase: nextLife, detail: 'cancelled-download', restore: entry });
+        return { ok: false, cancelled: true, state: projectState() };
+      }
       if (err?.paused || err?.code === 'paused') {
+        internal.download = {
+          ...(internal.download || {}),
+          receivedBytes: err.receivedBytes ?? internal.download?.receivedBytes ?? 0,
+          partPath: err.partPath || internal.download?.partPath || '',
+          speedBps: 0,
+          etaSeconds: null,
+        };
         transition('paused', { phase: 'paused', detail: 'download-paused', restore: entry });
         return { ok: false, paused: true, state: projectState() };
       }
@@ -743,7 +830,7 @@ export function createUpdateCoordinator({
       // If apply failed after mutating disk (e.g. reload/startup failure), attempt automatic rollback for ZIP/Git!
       const canAutoRb = previousSnapshot &&
         ['archive', 'git'].includes(origin.kind) &&
-        !['dirty', 'manual', 'expired', 'signature', 'checksum', 'manifest', 'incompatible', 'network', 'timeout'].includes(code) &&
+        !['dirty', 'manual', 'expired', 'signature', 'checksum', 'manifest', 'incompatible', 'network', 'timeout', 'disk-space'].includes(code) &&
         (origin.kind === 'archive' ? Boolean(previousSnapshot.rootPath && fs.existsSync(previousSnapshot.rootPath)) : Boolean(previousSnapshot.gitHead));
 
       if (canAutoRb && !compatMode) {
@@ -801,6 +888,13 @@ export function createUpdateCoordinator({
             }),
             history: appendStateHistory(internal, 'rolled-back', `restored:${prev.version}`, now),
           }, homeDir);
+        } catch {}
+      }
+
+      if (homeDir && prev?.configBackupPath) {
+        try {
+          const cfgRestore = restoreConfigBackupIfNeeded(homeDir, prev.configBackupPath, { force: false });
+          if (cfgRestore.restored) log(`Restored pre-upgrade config backup (${cfgRestore.reason})`);
         } catch {}
       }
 
@@ -870,6 +964,19 @@ export function createUpdateCoordinator({
       internal.error = buildFailureInfo('startup', `Post-restart health check failed (${(health?.failures || []).join(', ')})`);
       transition('failed', { phase: 'failed', detail: 'post-restart-unhealthy' });
       return { ok: false, health };
+    } catch (err) {
+      const detail = err?.detail || err?.message || String(err || 'unknown error');
+      log(`Post-restart health check threw: ${detail}`);
+      internal.pendingHealthCheck = false;
+      if (canRollback()) {
+        return await attemptAutoRollback({
+          reason: `Post-restart health check error (${detail})`,
+          previousSnapshot: internal.previous,
+        });
+      }
+      internal.error = buildFailureInfo('startup', `Post-restart health check error (${detail})`);
+      transition('failed', { phase: 'failed', detail: 'post-restart-health-error' });
+      return { ok: false, error: detail, state: projectState() };
     } finally {
       endCycle();
     }
@@ -881,6 +988,7 @@ export function createUpdateCoordinator({
     // Allow pausing an active download immediately!
     if (action === 'pause') {
       if (internal.lifecycle === 'downloading' && activeAbort) {
+        activeAbortReason = 'pause';
         activeAbort.abort();
       }
       return projectState();
@@ -898,6 +1006,7 @@ export function createUpdateCoordinator({
 
     if (action === 'cancelDownload') {
       if (internal.lifecycle === 'downloading' && activeAbort) {
+        activeAbortReason = 'cancel';
         activeAbort.abort();
       } else if (internal.lifecycle === 'paused') {
         if (homeDir && internal.download?.name) {
@@ -918,6 +1027,7 @@ export function createUpdateCoordinator({
             clearAssetDownloadFiles(homeDir, internal.download.name);
           }
           internal.skippedVersion = ver;
+          internal.snoozeUntil = 0;
           internal.available = null;
           internal.target = null;
           internal.download = null;
@@ -942,6 +1052,12 @@ export function createUpdateCoordinator({
     }
 
     if (action === 'remindLater') {
+      if (!BUSY_PHASES.has(internal.phase)) {
+        internal.snoozeUntil = now() + snoozeDurationMs;
+        internal.history = appendStateHistory(internal, internal.lifecycle, `snoozed:${internal.available || 'update'}`, now);
+        persist();
+        notify(projectState(), null);
+      }
       return projectState();
     }
 

@@ -12,6 +12,7 @@ import {
 import { createUpdateCoordinator } from './coordinator.mjs';
 import { verifyBundleInFreshProcess } from './health-check.mjs';
 import { readBundledPublicKey } from './manifest.mjs';
+import { proxyFetch } from './proxy-fetch.mjs';
 import { validVersion } from './release.mjs';
 import { buildReleaseSources } from './sources.mjs';
 
@@ -93,7 +94,7 @@ export function createFullUpdater({
   allowLegacyTagFallback = true,
   requireSignedManifest = false,
   verifyImpl = verifyBundleInFreshProcess,
-  request = fetch,
+  request = proxyFetch,
   execFileImpl = execFileAsync,
   reloadImpl = triggerSelfReload,
   healthCheckImpl = null,

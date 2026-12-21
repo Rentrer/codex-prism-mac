@@ -122,20 +122,105 @@ export function publicKeyFingerprint(publicKey) {
   return crypto.createHash('sha256').update(der).digest('hex').slice(0, 16);
 }
 
-export function readBundledPublicKey(pubPath = DEFAULT_PUBLISHER_PUB_PATH) {
-  try {
-    if (!pubPath || !fs.existsSync(pubPath)) return null;
-    const text = fs.readFileSync(pubPath, 'utf8').trim();
-    if (!text) return null;
-    if (text.startsWith('{')) {
-      const parsed = JSON.parse(text);
-      if (!parsed?.publicKey) return null;
-      return parseEd25519PublicKey(parsed);
+export function parseEd25519PublicKeys(keyInput, { now = Date.now, allowExpired = false } = {}) {
+  if (!keyInput) throw makeUpdateError('signature', 'Missing publisher public key');
+
+  let raw = keyInput;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) throw makeUpdateError('signature', 'Empty publisher public key');
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        raw = JSON.parse(trimmed);
+      } catch {
+        throw makeUpdateError('signature', 'Malformed publisher public key JSON');
+      }
     }
-    return parseEd25519PublicKey(text);
-  } catch {
-    return null;
   }
+
+  const rawEntries = [];
+  if (Array.isArray(raw)) {
+    rawEntries.push(...raw);
+  } else if (raw && typeof raw === 'object' && !Buffer.isBuffer(raw) && !(raw instanceof Uint8Array) && !(raw instanceof crypto.KeyObject)) {
+    const list = Array.isArray(raw.keys) ? raw.keys : (Array.isArray(raw.publicKeys) ? raw.publicKeys : null);
+    if (list) {
+      rawEntries.push(...list);
+      // Support dual-format keyring objects that also keep a top-level `publicKey` for older clients.
+      if (raw.publicKey || raw.spki || raw.key) {
+        rawEntries.push({
+          keyId: raw.keyId,
+          publicKey: raw.publicKey || raw.spki || raw.key,
+          status: raw.status || 'active',
+          expiresAt: raw.expiresAt,
+        });
+      }
+    } else {
+      rawEntries.push(raw);
+    }
+  } else {
+    rawEntries.push(raw);
+  }
+
+  const resolved = [];
+  const seenKeyIds = new Set();
+  const nowTs = now();
+
+  for (const item of rawEntries) {
+    if (!item) continue;
+    let status = 'active';
+    let declaredKeyId = '';
+    if (typeof item === 'object' && !Buffer.isBuffer(item) && !(item instanceof Uint8Array) && !(item instanceof crypto.KeyObject)) {
+      status = String(item.status || 'active').trim().toLowerCase();
+      if (status === 'revoked' || status === 'disabled') continue;
+      if (!allowExpired && item.expiresAt) {
+        const expTs = Date.parse(String(item.expiresAt));
+        if (Number.isFinite(expTs) && expTs <= nowTs) continue;
+      }
+      if (typeof item.keyId === 'string') {
+        declaredKeyId = item.keyId.trim().toLowerCase();
+      }
+    }
+    const keyObj = parseEd25519PublicKey(item);
+    const keyId = publicKeyFingerprint(keyObj);
+    if (declaredKeyId && declaredKeyId !== keyId) {
+      throw makeUpdateError('signature', `Publisher keyring entry keyId mismatch (expected ${keyId}, got ${declaredKeyId})`);
+    }
+    if (seenKeyIds.has(keyId)) continue;
+    seenKeyIds.add(keyId);
+    resolved.push({ keyObj, keyId, status });
+  }
+
+  if (resolved.length === 0) {
+    throw makeUpdateError('signature', 'No valid active publisher public keys configured');
+  }
+  return resolved;
+}
+
+export function hasConfiguredPublicKey(publicKey) {
+  if (!publicKey) return false;
+  if (Array.isArray(publicKey)) return publicKey.length > 0;
+  if (typeof publicKey === 'object' && !Buffer.isBuffer(publicKey) && !(publicKey instanceof Uint8Array) && !(publicKey instanceof crypto.KeyObject)) {
+    if (Array.isArray(publicKey.keys)) return publicKey.keys.length > 0 || Boolean(publicKey.publicKey || publicKey.spki || publicKey.key);
+    if (Array.isArray(publicKey.publicKeys)) return publicKey.publicKeys.length > 0 || Boolean(publicKey.publicKey || publicKey.spki || publicKey.key);
+  }
+  return true;
+}
+
+export function readBundledPublicKeys(pubPath = DEFAULT_PUBLISHER_PUB_PATH) {
+  try {
+    if (!pubPath || !fs.existsSync(pubPath)) return [];
+    const text = fs.readFileSync(pubPath, 'utf8').trim();
+    if (!text) return [];
+    return parseEd25519PublicKeys(text).map(entry => entry.keyObj);
+  } catch {
+    return [];
+  }
+}
+
+export function readBundledPublicKey(pubPath = DEFAULT_PUBLISHER_PUB_PATH) {
+  const keys = readBundledPublicKeys(pubPath);
+  if (keys.length === 0) return null;
+  return keys.length === 1 ? keys[0] : keys;
 }
 
 function canonicalizeValue(value) {
@@ -455,12 +540,8 @@ export function signReleaseManifest(manifestBody, privateKey) {
 }
 
 export function verifyManifestSignature(rawManifest, publicKey) {
-  const pubKeyObj = parseEd25519PublicKey(publicKey);
+  const candidates = parseEd25519PublicKeys(publicKey);
   const sig = parseSignatureField(rawManifest?.signature);
-  const expectedKeyId = publicKeyFingerprint(pubKeyObj);
-  if (sig.keyId && sig.keyId !== expectedKeyId) {
-    throw makeUpdateError('signature', `Publisher keyId mismatch (expected ${expectedKeyId}, got ${sig.keyId})`);
-  }
   if (!/^[A-Za-z0-9+/]+=*$/.test(sig.value)) {
     throw makeUpdateError('signature', 'Signature is not valid base64');
   }
@@ -468,17 +549,28 @@ export function verifyManifestSignature(rawManifest, publicKey) {
   if (sigBytes.length !== 64) {
     throw makeUpdateError('signature', 'Ed25519 signature must be 64 bytes');
   }
+
+  const matching = sig.keyId
+    ? candidates.filter(c => c.keyId === sig.keyId)
+    : candidates;
+  if (sig.keyId && matching.length === 0) {
+    const trustedIds = candidates.map(c => c.keyId).join(', ');
+    throw makeUpdateError('signature', `Publisher keyId mismatch (expected ${trustedIds}, got ${sig.keyId})`);
+  }
+
   const payload = canonicalizeManifestPayload(rawManifest);
-  let valid = false;
-  try {
-    valid = crypto.verify(null, payload, pubKeyObj, sigBytes);
-  } catch {
-    valid = false;
+  for (const candidate of matching) {
+    let valid = false;
+    try {
+      valid = crypto.verify(null, payload, candidate.keyObj, sigBytes);
+    } catch {
+      valid = false;
+    }
+    if (valid) {
+      return { algorithm: 'ed25519', keyId: candidate.keyId };
+    }
   }
-  if (!valid) {
-    throw makeUpdateError('signature', 'Ed25519 manifest signature verification failed');
-  }
-  return { algorithm: 'ed25519', keyId: expectedKeyId };
+  throw makeUpdateError('signature', 'Ed25519 manifest signature verification failed');
 }
 
 export function checkManifestCompatibility(manifest, {

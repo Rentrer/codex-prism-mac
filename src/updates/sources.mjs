@@ -1,7 +1,8 @@
 /* Codex Prism (macOS) · GPL-3.0-only · Official release sources & transient-network-only fallback */
 import { setTimeout as wait } from 'node:timers/promises';
 import { latestReleaseTag } from './github.mjs';
-import { MAX_MANIFEST_BYTES, makeUpdateError, verifyReleaseManifest } from './manifest.mjs';
+import { MAX_MANIFEST_BYTES, hasConfiguredPublicKey, makeUpdateError, verifyReleaseManifest } from './manifest.mjs';
+import { proxyFetch } from './proxy-fetch.mjs';
 import { PROJECT } from './release.mjs';
 
 export const USER_AGENT = 'Codex-Prism-Updater';
@@ -57,6 +58,7 @@ const NON_FALLBACK_CODES = new Set([
   'install',
   'health-check',
   'rollback',
+  'disk-space',
 ]);
 
 export function isTimedOutError(err) {
@@ -203,7 +205,7 @@ export function assertAllowedUrl(rawUrl, allowedHosts, baseUrl) {
 }
 
 export async function fetchWithSafeRedirects(startUrl, {
-  request = fetch,
+  request = proxyFetch,
   allowedHosts,
   headers = {},
   signal,
@@ -281,7 +283,7 @@ function classifyHttpFailure(response) {
 }
 
 export async function fetchManifestFromSource(source, {
-  request = fetch,
+  request = proxyFetch,
   publicKey,
   currentVersion = '',
   currentBuild = 0,
@@ -360,7 +362,7 @@ export async function fetchManifestFromSource(source, {
 
 export async function fetchManifestWithFallback({
   sources = buildReleaseSources(),
-  request = fetch,
+  request = proxyFetch,
   publicKey = null,
   currentVersion = '',
   currentBuild = 0,
@@ -380,7 +382,7 @@ export async function fetchManifestWithFallback({
 
   // If no publicKey is configured and signed manifests are not strictly required,
   // legacy tag-only check remains available for Git/Homebrew backward compatibility.
-  if (!publicKey && allowLegacyTagFallback && !requireSignedManifest) {
+  if (!hasConfiguredPublicKey(publicKey) && allowLegacyTagFallback && !requireSignedManifest) {
     const tagInfo = await latestReleaseTag(request);
     return {
       mode: 'tag-only',

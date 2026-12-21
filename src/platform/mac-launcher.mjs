@@ -87,15 +87,71 @@ export function triggerSelfReload(origin, version, {spawnImpl=spawn, timeoutMs=4
   const nodeExe = origin?.stableNode && fs.existsSync(origin.stableNode) ? origin.stableNode : process.execPath;
   const cwd = origin?.stableRoot && fs.existsSync(origin.stableRoot) ? origin.stableRoot : REPO_ROOT;
   return new Promise((resolve,reject)=>{
-    const child = spawnImpl(nodeExe, [cliPath, 'install', '--expect-version', version], {
-      detached: true, stdio: 'ignore', cwd,
-    });
-    const timer = setTimeout(()=>reject(new DOMException('Reload timeout','TimeoutError')),timeoutMs);
-    child.once('error',err=>{ clearTimeout(timer); reject(err); });
-    child.once('exit',code=>{
+    let logPath = '';
+    let logFd = null;
+    let stdio = 'ignore';
+    try {
+      logPath = path.join(
+        os.tmpdir(),
+        `codex-prism-reload-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}.log`
+      );
+      logFd = fs.openSync(logPath, 'w', 0o600);
+      stdio = ['ignore', logFd, logFd];
+    } catch {
+      logPath = '';
+      logFd = null;
+      stdio = 'ignore';
+    }
+    const readAndCleanupLog = () => {
+      let tail = '';
+      if (logPath) {
+        try {
+          if (fs.existsSync(logPath)) {
+            const raw = fs.readFileSync(logPath, 'utf8').trim();
+            tail = raw.length > 2048 ? raw.slice(-2048) : raw;
+          }
+        } catch {}
+        try { fs.unlinkSync(logPath); } catch {}
+      }
+      return tail;
+    };
+    let child;
+    try {
+      child = spawnImpl(nodeExe, [cliPath, 'install', '--expect-version', version], {
+        detached: true, stdio, cwd,
+      });
+    } catch (spawnErr) {
+      if (logFd !== null) { try { fs.closeSync(logFd); } catch {} }
+      readAndCleanupLog();
+      reject(spawnErr);
+      return;
+    }
+    if (logFd !== null) {
+      try { fs.closeSync(logFd); } catch {}
+      logFd = null;
+    }
+    const timer = setTimeout(()=>{
+      const tail = readAndCleanupLog();
+      reject(new DOMException(tail ? `Reload timeout: ${tail}` : 'Reload timeout','TimeoutError'));
+    },timeoutMs);
+    child.once('error',err=>{
       clearTimeout(timer);
+      readAndCleanupLog();
+      reject(err);
+    });
+    child.once('exit',(code, signal)=>{
+      clearTimeout(timer);
+      const tail = readAndCleanupLog();
       if (code===0) resolve();
-      else reject(Error('Reload failed'));
+      else {
+        const reason = signal ? `signal ${signal}` : `exit code ${code}`;
+        const detail = tail ? `Reload failed (${reason}): ${tail}` : `Reload failed (${reason})`;
+        const err = new Error(detail);
+        err.exitCode = code;
+        err.signal = signal || null;
+        err.detail = detail;
+        reject(err);
+      }
     });
   });
 }

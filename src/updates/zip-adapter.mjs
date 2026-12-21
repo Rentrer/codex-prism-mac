@@ -7,6 +7,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { assertNoSymlink } from '../config/store.mjs';
 import { triggerSelfReload } from '../platform/mac-launcher.mjs';
+import { checkAvailableDiskSpace } from './downloader.mjs';
 import { verifyBundleInFreshProcess } from './health-check.mjs';
 import { makeUpdateError } from './manifest.mjs';
 import { readBuildMetadata, validBuildNumber, validVersion } from './release.mjs';
@@ -171,8 +172,9 @@ function resolveExtractedPackageRoot(extractDir) {
   throw makeUpdateError('extract', 'Extracted ZIP does not contain a valid Prism package root');
 }
 
-export async function safeExtractZip(zipPath, targetDir, { execFileImpl = execFileAsync } = {}) {
+export async function safeExtractZip(zipPath, targetDir, { execFileImpl = execFileAsync, statfsSyncImpl = fs.statfsSync } = {}) {
   const audit = inspectZipArchive(zipPath);
+  checkAvailableDiskSpace(path.dirname(targetDir), Math.max(audit.totalUncompressed * 2, 32 * 1024 * 1024), { statfsSyncImpl });
   assertNoSymlink(targetDir);
   fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
 
@@ -220,11 +222,11 @@ function validateExtractedReleaseMetadata(rootDir, { targetVersion, targetBuild 
   if (meta.version !== targetVersion) {
     throw makeUpdateError('extract', `Extracted package version mismatch (expected ${targetVersion}, got ${meta.version || 'none'})`);
   }
-  if (targetBuild > 0 && meta.build > 0 && meta.build !== targetBuild) {
-    throw makeUpdateError('extract', `Extracted build number mismatch (expected ${targetBuild}, got ${meta.build})`);
+  if (targetBuild > 0 && meta.build !== targetBuild) {
+    throw makeUpdateError('extract', `Extracted build number mismatch (expected ${targetBuild}, got ${meta.build || 'missing'})`);
   }
-  if (targetCommit && meta.commit && meta.commit !== targetCommit) {
-    throw makeUpdateError('extract', `Extracted commit mismatch (expected ${targetCommit}, got ${meta.commit})`);
+  if (targetCommit && meta.commit !== targetCommit) {
+    throw makeUpdateError('extract', `Extracted commit mismatch (expected ${targetCommit}, got ${meta.commit || 'missing'})`);
   }
   const cliPath = path.join(rootDir, 'bin', 'codex-prism.mjs');
   if (!fs.existsSync(cliPath)) {

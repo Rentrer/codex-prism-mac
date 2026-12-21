@@ -1,9 +1,10 @@
 /* Codex Prism · GPL-3.0-only · Only reached by a manual Dock action. */
 import { PROJECT, validVersion } from './release.mjs';
+import { proxyFetch } from './proxy-fetch.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 
 // Rate-limit-free release tag check using github.com/releases/latest 302 Location.
-export async function latestReleaseTag(request=fetch){
+export async function latestReleaseTag(request=proxyFetch){
   const url='https://github.com/'+PROJECT+'/releases/latest';
   const signal=AbortSignal.timeout(10000);
   const init={

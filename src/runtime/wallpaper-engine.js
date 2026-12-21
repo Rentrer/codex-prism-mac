@@ -125,7 +125,14 @@
       } else capped ||= capImportedVideo(mediaEl);
     }
 
+    function hintScene() {
+      if (!mediaEl) return;
+      mediaEl.__cpTypingBudget = typing && config.adaptiveFps && !config.inputPriority;
+      mediaEl.__cpScrollBudget = scrolling && config.adaptiveFps && !config.freezeOnScroll;
+    }
+
     function syncVideoPlayback() {
+      hintScene();
       if (mediaEl?.tagName !== 'VIDEO') return;
       const busy = (typing && config.inputPriority) || (scrolling && config.freezeOnScroll);
       const away = pauseOnBlur && (doc.hidden || !doc.hasFocus());
@@ -532,8 +539,19 @@
       apply,
       setMediaBlob,
       reading(value) { reading=value; syncReading(); },
-      typing(value) { typing = value; if (!disposed) syncVideoPlayback(); },
-      scrolling(value) { scrolling = value; if (!disposed && config.freezeOnScroll) syncVideoPlayback(); },
+      typing(value) {
+        typing = value;
+        if (disposed || !mediaEl) return;
+        // Do not call play/pause on a running wallpaper for an input hint.
+        if (config.inputPriority) syncVideoPlayback();
+        else hintScene();
+      },
+      scrolling(value) {
+        scrolling = value;
+        if (disposed) return;
+        if (config.freezeOnScroll) syncVideoPlayback();
+        else hintScene();
+      },
       get media(){return activeEnabled ? mediaEl : null;},
       getPreviewUrl,
       getKind,

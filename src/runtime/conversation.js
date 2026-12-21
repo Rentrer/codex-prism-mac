@@ -246,7 +246,7 @@ function mountConversation() {
   function refresh() {
     if (!config.enabled) mascot.destroy();
     readingClock.apply();
-    if (!config.enabled || !config.inputPriority) endTyping();
+    if (!config.enabled || (!config.inputPriority && !config.adaptiveFps)) endTyping();
     focusBudget();
     const hidden=config.enabled && config.deepSleep && doc.hidden;
     if(hidden) {

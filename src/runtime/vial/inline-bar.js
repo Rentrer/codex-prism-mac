@@ -1,6 +1,6 @@
 /* Codex Prism · GPL-3.0-only */
 function createVialInlineBar(ui, panel, anchor, {
-  computeResolvedState, closePopover, onTriggerEnter, onTriggerLeave, onTriggerClick,
+  computeResolvedState, closePopover, positionCard, onTriggerEnter, onTriggerLeave, onTriggerClick,
   ensureQueryCacheBridge, syncFromQueryCache,
 }) {
   const WEEKLY_PRIORITY_THRESHOLD = 20;
@@ -214,7 +214,7 @@ function createVialInlineBar(ui, panel, anchor, {
     barRow = row;
     editorSlot = slot;
     barResizeObserver = new ResizeObserver(() => {
-      if (!fitFrame) fitFrame = requestAnimationFrame(() => { fitFrame = 0; updateBarTier(); });
+      if (!fitFrame) fitFrame = requestAnimationFrame(() => { fitFrame = 0; updateBarTier(); if (panel.open) positionCard?.(); });
     });
     for (const el of new Set([barHostEl, barRow, editorSlot, target.parent, ...barRow.children])) {
       if (el) barResizeObserver.observe(el);

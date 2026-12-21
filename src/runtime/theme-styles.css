@@ -831,6 +831,11 @@ html[data-codex-prism-wp-blur="1"] :is(.cp-wp-media,.cp-wp-outgoing) {
 .cp-wp-hold { inset:0!important; width:100%!important; height:100%!important; filter:none!important; }
 .cp-wp-dim { position:absolute; inset:0; background:var(--cp-bg); opacity:var(--codex-prism-dim); }
 html[data-codex-prism-enabled="1"][data-codex-prism-wallpaper="1"] {
+  /* Codex copies theme attributes and stylesheets into transparent comment
+     windows. Only the document that owns the wallpaper needs an opaque base. */
+  &:has(> body > #codex-prism-wallpaper-layer) {
+    background-color:var(--cp-bg)!important;
+  }
   --cp-panel:color-mix(in srgb,var(--cp-card) calc(var(--codex-prism-panel-alpha)*100%),transparent);
   --cp-bubble:color-mix(in srgb,color-mix(in srgb,var(--cp-tint) 16%,var(--cp-card)) calc(var(--codex-prism-bubble-alpha)*100%),transparent);
   --cp-sel-bg:light-dark(color-mix(in srgb,var(--cp-card) 82%,transparent),rgb(255 255 255 / 11%));

@@ -121,7 +121,8 @@ function createConversationBudget(session, scene, activity, {
       if (!composing) updateTypeTimer = setTimeout(endUpdateTyping, 1500);
     }
     if (ev.type==='input') hold(180);
-    if (!config.inputPriority || !ev.target.closest?.(editorSel)) return;
+    // Delay lens regeneration and decorative work independently of video pause.
+    if ((!config.inputPriority && !config.adaptiveFps) || !ev.target.closest?.(editorSel)) return;
     if (!activity.typing) {
       activity.typing=true;
       paper.typing(true);

@@ -28,8 +28,10 @@ function createConversationObserver(session, scene, activity, {
       checkedTurn = true;
     };
     for (const change of changes) {
-      // Caption text and deferred scroll reconciliation still need these records.
-      if (!details && !activity.scrolled && change.type === 'childList' &&
+      // Replacing a text node cannot add controls or change turn identity.
+      // Keep the existing deferred geometry pass while scrolling.
+      if (!activity.scrolled && change.type === 'childList' &&
+          (!details || (activity.typing && session.composer?.contains(change.target) && change.target.closest?.(editorSel))) &&
           change.addedNodes.length <= 1 && change.removedNodes.length <= 1 &&
           change.addedNodes[0]?.nodeType !== 1 && change.removedNodes[0]?.nodeType !== 1) continue;
       if (change.attributeName === 'data-app-action-sidebar-thread-selected') {

@@ -58,10 +58,10 @@ function mountContextVial(onVisibilityChange, onLiveRateLimits, usageStream = cr
     computeResolvedState, renderTelemetryLine, ensureQueryCacheBridge, syncFromQueryCache,
     requestFreshTelemetry, onVisibilityChange,
   });
-  const { bindMeter, closePopover, onTriggerEnter, onTriggerLeave, onTriggerClick } = interaction;
+  const { bindMeter, closePopover, positionCard, onTriggerEnter, onTriggerLeave, onTriggerClick } = interaction;
   const { ensureInlineBar, renderInlineBar, unmountInlineBar, isNonThreadComposer } =
     createVialInlineBar(ui, panel, anchor, {
-      computeResolvedState, closePopover, onTriggerEnter, onTriggerLeave, onTriggerClick,
+      computeResolvedState, closePopover, positionCard, onTriggerEnter, onTriggerLeave, onTriggerClick,
       ensureQueryCacheBridge, syncFromQueryCache,
     });
   const ensurePopover = createVialPopover(ui, panel, order, {

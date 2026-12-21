@@ -56,23 +56,27 @@ function createVialInteraction(ui, panel, anchor, order, {
     const anchor = getAnchorEl();
     if (!anchor?.isConnected) return;
     const rect = anchor.getBoundingClientRect();
-    const vw = win.innerWidth || 1280;
-    const vh = win.innerHeight || 800;
+    // Client rects and innerWidth/Height are in visual viewport px; fixed insets,
+    // maxWidth and offsetHeight are in the card's pre-zoom CSS pixel space.
+    const zoom = ui.card.currentCSSZoom || 1;
+    const vw = (win.innerWidth || 1280) / zoom;
+    const vh = (win.innerHeight || 800) / zoom;
     // Reserve max width (436px) from left edge so Vial <-> Bar never clips off-screen
-    const maxW = Math.min(436, vw - 24);
-    const desiredRight = Math.round(vw - rect.right);
+    const maxW = Math.max(0, Math.min(436, vw - 24));
+    ui.card.style.maxWidth = Math.max(0, Math.floor(vw - 24)) + 'px';
+    const desiredRight = Math.round(vw - rect.right / zoom);
     const minRight = 12;
-    const maxRight = Math.max(12, vw - maxW - 12);
+    const maxRight = Math.max(minRight, Math.floor(vw - maxW - 12));
     const rightPx = Math.max(minRight, Math.min(maxRight, desiredRight));
     const cardH = Math.max(240, Math.round(ui.card.offsetHeight || (panel.viewMode === 'vial' ? 320 : 275)));
-    const maxBottom = Math.max(12, vh - cardH - 12);
-    const bottomPx = Math.max(12, Math.min(maxBottom, Math.round(vh - rect.top + 10)));
+    const maxBottom = Math.max(12, Math.floor(vh - cardH - 12));
+    const bottomPx = Math.max(12, Math.min(maxBottom, Math.round(vh - rect.top / zoom + 10)));
     ui.card.style.left = 'auto';
     ui.card.style.top = 'auto';
     ui.card.style.right = rightPx + 'px';
     ui.card.style.bottom = bottomPx + 'px';
     if (ui.bridgeEl) {
-      const cardW = panel.viewMode === 'vial' ? maxW : Math.min(324, vw - 24);
+      const cardW = panel.viewMode === 'vial' ? maxW : Math.max(0, Math.min(324, vw - 24));
       ui.bridgeEl.style.right = rightPx + 'px';
       ui.bridgeEl.style.width = cardW + 'px';
       ui.bridgeEl.style.bottom = Math.max(0, bottomPx - 14) + 'px';
@@ -214,6 +218,6 @@ function createVialInteraction(ui, panel, anchor, order, {
     if (panel.open && e.key === 'Escape') closePopover();
   });
   listen(win, 'resize', positionCard, { passive: true });
-  return { bindMeter, toggleViewMode, setHoveredSlice, scheduleHoverClose, closePopover,
+  return { bindMeter, toggleViewMode, setHoveredSlice, scheduleHoverClose, closePopover, positionCard,
     onTriggerEnter, onTriggerLeave, onTriggerClick };
 }

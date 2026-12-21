@@ -5114,3 +5114,99 @@ test('switching built-in scenes holds the current crisp wallpaper until the full
   assert.ok(res.seen.length>0 && res.seen.every(s=>s.blob && s.w>=1600),'must not flash 336x189 preview during switch');
   assert.equal(res.seen.some(s=>s.source==='dune'),false,'superseded rapid switch must not overwrite final scene');
 });
+
+test('Context Vial popover stays anchored and inside viewport under CSS zoom',async t=>{
+  const page=await usagePair(t);
+  await page.locator('.cp-pb-chip[data-role=ctx]').click();
+  await page.locator('.pv-card').waitFor();
+  for(const [width,height,zoom] of [[1200,800,1.25],[1200,800,0.8],[500,800,1.25],[1200,800,1]]){
+    await page.setViewportSize({width,height});
+    await page.evaluate(z=>{
+      document.documentElement.style.zoom=String(z);
+      const frame=document.querySelector('[data-app-shell-frame]');
+      if(frame) frame.style.height=(window.innerHeight/z)+'px';
+      window.dispatchEvent(new Event('resize'));
+    },zoom);
+    await page.waitForTimeout(220);
+    const state=await page.evaluate(()=>{
+      const anchor=document.querySelector('.cp-pulse-bar');
+      const host=document.querySelector('#codex-prism-vial-host');
+      const card=host?.shadowRoot?.querySelector('.pv-card');
+      const a=anchor.getBoundingClientRect();
+      const c=card.getBoundingClientRect();
+      return {
+        zoom: card.currentCSSZoom || 1,
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+        anchor: { left: a.left, right: a.right, top: a.top, bottom: a.bottom },
+        card: { left: c.left, right: c.right, top: c.top, bottom: c.bottom, width: c.width, height: c.height },
+      };
+    });
+    assert.ok(state.card.left >= -1 && state.card.right <= state.vw + 1, 'horizontal clip: '+JSON.stringify(state));
+    assert.ok(state.card.top >= -1 && state.card.bottom <= state.vh + 1, 'vertical clip: '+JSON.stringify(state));
+    assert.ok(state.card.bottom <= state.anchor.top + 1, 'card overlaps anchor: '+JSON.stringify(state));
+    if (width === 1200) {
+      assert.ok(Math.abs(state.card.right - state.anchor.right) <= 3, 'right edge drifted under zoom: '+JSON.stringify(state));
+      assert.ok(Math.abs((state.anchor.top - state.card.bottom) - 10 * state.zoom) <= 3, 'vertical gap drifted under zoom: '+JSON.stringify(state));
+    }
+  }
+});
+
+test('Browser comment overlays stay transparent when they inherit wallpaper styles',async t=>{
+  const page=await fixture(t,{wallpaper:{enabled:true,scene:'aurora'}});
+  await page.waitForSelector('#codex-prism-wallpaper-layer',{state:'attached'});
+  for(const themeMode of ['dark','light']){
+    await page.evaluate(cfg=>window.__codexPrismApplyHostState(cfg,false),
+      normalizeConfig({themeMode,wallpaper:{enabled:true,scene:'aurora'}}));
+    const colors=await page.evaluate(()=>{
+      const frame=document.createElement('iframe');
+      document.body.append(frame);
+      const overlay=frame.contentDocument;
+      for(const attr of document.documentElement.attributes)
+        overlay.documentElement.setAttribute(attr.name,attr.value);
+      overlay.documentElement.classList.add('compact-window');
+      overlay.documentElement.style.background='transparent';
+      overlay.body.style.background='transparent';
+      for(const style of document.head.querySelectorAll('style'))
+        overlay.head.append(overlay.importNode(style,true));
+      const host=getComputedStyle(document.documentElement).backgroundColor;
+      const popup=frame.contentWindow.getComputedStyle(overlay.documentElement).backgroundColor;
+      frame.remove();
+      return {host,popup};
+    });
+    assert.notEqual(colors.host,'rgba(0, 0, 0, 0)');
+    assert.equal(colors.popup,'rgba(0, 0, 0, 0)');
+  }
+});
+
+test('adaptiveFps defers typing/IME decorative budget without pausing video when inputPriority is off',async t=>{
+  const {page,video,update}=await playingPaper(t,{inputPriority:false,adaptiveFps:true,freezeOnScroll:false});
+  const editor=page.locator('.ProseMirror');
+  await editor.focus();
+  await page.evaluate(()=>{
+    const v=document.querySelector('video.cp-wp-media');
+    window.__videoCalls={play:0,pause:0};
+    const origPlay=v.play.bind(v), origPause=v.pause.bind(v);
+    v.play=()=>{window.__videoCalls.play++; return origPlay();};
+    v.pause=()=>{window.__videoCalls.pause++; return origPause();};
+  });
+  await editor.dispatchEvent('compositionstart');
+  const during=await page.evaluate(()=>{
+    const v=document.querySelector('video.cp-wp-media');
+    return {
+      paused: v.paused,
+      typingBudget: !!v.__cpTypingBudget,
+      calls: {...window.__videoCalls},
+    };
+  });
+  assert.equal(during.paused, false);
+  assert.equal(during.typingBudget, true);
+  assert.deepEqual(during.calls, {play:0, pause:0});
+  await editor.dispatchEvent('compositionend');
+  await page.waitForFunction(()=>!document.querySelector('video.cp-wp-media').__cpTypingBudget);
+  await update({adaptiveFps:false});
+  await editor.dispatchEvent('compositionstart');
+  assert.equal(await page.evaluate(()=>!!document.querySelector('video.cp-wp-media').__cpTypingBudget), false);
+  await editor.dispatchEvent('compositionend');
+});
+

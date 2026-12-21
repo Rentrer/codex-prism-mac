@@ -3,12 +3,14 @@ function createVialInlineBar(ui, panel, anchor, {
   computeResolvedState, closePopover, onTriggerEnter, onTriggerLeave, onTriggerClick,
   ensureQueryCacheBridge, syncFromQueryCache,
 }) {
+  const WEEKLY_PRIORITY_THRESHOLD = 20;
   let barHostEl = null;
   let chipQuota = null, chipQuotaDim = null, chipQuotaVal = null;
+  let chipQuotaWeek = null, chipQuotaWeekDim = null, chipQuotaWeekVal = null;
   let chipTps = null, chipTpsVal = null;
   let chipCache = null, chipCacheVal = null;
   let chipCtx = null, chipCtxRing = null, chipCtxBar = null, chipCtxVal = null;
-  let barResizeObserver = null, barWidthTier = 3, barInlineCompact = false;
+  let barResizeObserver = null, barWidthTier = 3, barDualQuotaFits = true, barInlineCompact = false;
   let fitFrame = 0, barRow = null, editorSlot = null;
   function unmountInlineBar() {
     if (fitFrame) cancelAnimationFrame(fitFrame);
@@ -21,7 +23,7 @@ function createVialInlineBar(ui, panel, anchor, {
       barHostEl = null;
     }
     ui.barEl?.remove();
-    ui.barEl = chipQuota = chipQuotaDim = chipQuotaVal = chipTps = chipTpsVal = chipCache = chipCacheVal = null;
+    ui.barEl = chipQuota = chipQuotaDim = chipQuotaVal = chipQuotaWeek = chipQuotaWeekDim = chipQuotaWeekVal = chipTps = chipTpsVal = chipCache = chipCacheVal = null;
     chipCtx = chipCtxRing = chipCtxBar = chipCtxVal = null;
   }
 
@@ -57,18 +59,22 @@ function createVialInlineBar(ui, panel, anchor, {
     let next = barInlineCompact
       ? (w >= 680 ? 3 : w >= 560 ? 2 : w >= 440 ? 1 : 0)
       : (w >= 620 ? 3 : w >= 500 ? 2 : w >= 400 ? 1 : 0);
+    let nextDual = barInlineCompact ? w >= 740 : w >= 680;
     const bar = ui.barEl;
     const budget = availableWidth(bar);
     if (Number.isFinite(budget)) {
       // Reserve the quota slot before its first reading. Leave a small margin on expansion.
       const fits = (tier, width) => budget >= width + (barWidthTier < tier ? 8 : 0);
       next = fits(3, 340) ? 3 : fits(2, 240) ? 2 : fits(1, 156) ? 1 : 0;
+      const dualNeed = next >= 3 ? 398 : next >= 2 ? 298 : 214;
+      nextDual = next >= 1 && budget >= dualNeed + (barDualQuotaFits ? 0 : 8);
     }
     const iconOnly = budget != null && budget < 84;
     setAttr(bar, 'data-icon-only', iconOnly ? '1' : null);
     setAttr(chipCtx, 'aria-label', iconOnly ? text('查看用量详情', 'Show usage details') : null);
-    if (next !== barWidthTier) {
+    if (next !== barWidthTier || nextDual !== barDualQuotaFits) {
       barWidthTier = next;
+      barDualQuotaFits = nextDual;
       renderInlineBar();
     }
   }
@@ -167,6 +173,14 @@ function createVialInlineBar(ui, panel, anchor, {
     chipQuotaVal.className = 'cp-pb-val';
     chipQuota = makeChip('quota', [chipQuotaDim, chipQuotaVal]);
 
+    chipQuotaWeekDim = doc.createElement('span');
+    chipQuotaWeekDim.className = 'cp-pb-dim';
+    chipQuotaWeekDim.textContent = text('周', 'Wk');
+    chipQuotaWeekVal = doc.createElement('span');
+    chipQuotaWeekVal.className = 'cp-pb-val';
+    chipQuotaWeek = makeChip('quota-week', [chipQuotaWeekDim, chipQuotaWeekVal]);
+    chipQuotaWeek.hidden = true;
+
     chipTpsVal = doc.createElement('span');
     chipTpsVal.className = 'cp-pb-val';
     const tDim = doc.createElement('span');
@@ -192,7 +206,7 @@ function createVialInlineBar(ui, panel, anchor, {
     chipCtxVal.className = 'cp-pb-val';
     chipCtx = makeChip('ctx', [chipCtxRing, chipCtxBar, chipCtxVal]);
 
-    ui.barEl.append(chipQuota, chipTps, chipCache, chipCtx);
+    ui.barEl.append(chipQuota, chipQuotaWeek, chipTps, chipCache, chipCtx);
     target.parent.insertBefore(ui.barEl, target.before);
 
     barHostEl = anchor.composerEl;
@@ -233,24 +247,49 @@ function createVialInlineBar(ui, panel, anchor, {
     writeField(ui.barEl.dataset, 'tier', String(barWidthTier));
     const context = s.inlineContext;
     writeField(ui.barEl.dataset, 'critical', context?.critical ? '1' : '0');
-    for (const [role, el] of [['quota', chipQuota], ['tps', chipTps], ['cache', chipCache], ['ctx', chipCtx]]) {
+    for (const [role, el] of [['quota', chipQuota], ['quota-week', chipQuotaWeek], ['tps', chipTps], ['cache', chipCache], ['ctx', chipCtx]]) {
       if (el) writeField(el.dataset, 'active', panel.open && panel.activeChipRole === role ? '1' : '0');
     }
 
-    // Match Obsidian Prism capsule-skin: surface whichever quota window is tighter,
-    // and always prioritize weekly when weekly is exhausted (0% blocks all turns).
-    const useWeekly = Boolean(s.secondary && (!s.primary || Math.round(s.secondary.rem) <= 0 || s.secondary.rem < s.primary.rem));
-    const leadQuota = useWeekly ? s.secondary : s.primary;
-    const showQuota = Boolean(leadQuota) && barWidthTier >= 1;
-    writeField(chipQuota, 'hidden', !showQuota);
-    if (showQuota) {
-      writeField(chipQuotaDim, 'textContent', useWeekly ? text('周', 'Wk') : '5h');
-      writeField(chipQuotaVal, 'textContent', `${Math.round(leadQuota.rem)}%`);
-      writeField(chipQuota.dataset, 'warn', String(leadQuota.warn));
-      const qTips = [];
-      if (s.primary) qTips.push(`5h: ${Math.round(s.primary.rem)}%${s.primary.eta ? ' · ' + s.primary.eta : ''}`);
-      if (s.secondary) qTips.push(`${text('周额度', 'Weekly')}: ${Math.round(s.secondary.rem)}%${s.secondary.eta ? ' · ' + s.secondary.eta : ''}`);
-      writeField(chipQuota, 'title', panel.open ? '' : qTips.join(' | '));
+    // Scheme A (smart single-slot default): stay on 5h while weekly is healthy (> 20%);
+    // switch to weekly only when weekly is exhausted (0% blocks all turns) or enters the
+    // low-quota threshold (<= 20%) while tighter than 5h.
+    // Scheme D (optional dual-slot): show both 5h and Weekly when width allows, falling
+    // back cleanly to smart single-slot on narrow composers.
+    const wantDual = config.quotaDisplay === 'both' && Boolean(s.primary && s.secondary) && barWidthTier >= 1 && barDualQuotaFits;
+    if (wantDual) {
+      writeField(chipQuota, 'hidden', false);
+      writeField(chipQuotaDim, 'textContent', '5h');
+      writeField(chipQuotaVal, 'textContent', `${Math.round(s.primary.rem)}%`);
+      writeField(chipQuota.dataset, 'warn', String(s.primary.warn));
+      writeField(chipQuota, 'title', panel.open ? '' : `5h: ${Math.round(s.primary.rem)}%${s.primary.eta ? ' · ' + s.primary.eta : ''}`);
+
+      writeField(chipQuotaWeek, 'hidden', false);
+      writeField(chipQuotaWeekDim, 'textContent', text('周', 'Wk'));
+      writeField(chipQuotaWeekVal, 'textContent', `${Math.round(s.secondary.rem)}%`);
+      writeField(chipQuotaWeek.dataset, 'warn', String(s.secondary.warn));
+      writeField(chipQuotaWeek, 'title', panel.open ? '' : `${text('周额度', 'Weekly')}: ${Math.round(s.secondary.rem)}%${s.secondary.eta ? ' · ' + s.secondary.eta : ''}`);
+    } else {
+      writeField(chipQuotaWeek, 'hidden', true);
+      const useWeekly = Boolean(
+        s.secondary && (
+          !s.primary ||
+          Math.round(s.secondary.rem) <= 0 ||
+          (s.secondary.rem <= WEEKLY_PRIORITY_THRESHOLD && s.secondary.rem < s.primary.rem)
+        )
+      );
+      const leadQuota = useWeekly ? s.secondary : s.primary;
+      const showQuota = Boolean(leadQuota) && barWidthTier >= 1;
+      writeField(chipQuota, 'hidden', !showQuota);
+      if (showQuota) {
+        writeField(chipQuotaDim, 'textContent', useWeekly ? text('周', 'Wk') : '5h');
+        writeField(chipQuotaVal, 'textContent', `${Math.round(leadQuota.rem)}%`);
+        writeField(chipQuota.dataset, 'warn', String(leadQuota.warn));
+        const qTips = [];
+        if (s.primary) qTips.push(`5h: ${Math.round(s.primary.rem)}%${s.primary.eta ? ' · ' + s.primary.eta : ''}`);
+        if (s.secondary) qTips.push(`${text('周额度', 'Weekly')}: ${Math.round(s.secondary.rem)}%${s.secondary.eta ? ' · ' + s.secondary.eta : ''}`);
+        writeField(chipQuota, 'title', panel.open ? '' : qTips.join(' | '));
+      }
     }
 
     // CSS reserves the number's width even before the first reading.

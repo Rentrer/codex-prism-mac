@@ -42,6 +42,9 @@ test('schema normalization clamps ranges and rejects unsafe filenames', () => {
   assert.equal(norm.wallpaper.convOverlay, 85);
   assert.equal(norm.mascot.species, 'cat');
   assert.equal(norm.mascot.size, 'sm');
+  assert.equal(norm.quotaDisplay, 'smart');
+  assert.equal(normalizeConfig({ quotaDisplay: 'both' }).quotaDisplay, 'both');
+  assert.equal(normalizeConfig({ quotaDisplay: 'bogus' }).quotaDisplay, 'smart');
 });
 
 test('target filter accepts main & detached windows while rejecting avatar-overlay and devtools', () => {

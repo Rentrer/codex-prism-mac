@@ -13,6 +13,7 @@ export const CORNER_STYLES = Object.freeze(['balanced', 'soft', 'sharp']);
 export const BUBBLE_STYLES = Object.freeze(['prism', 'aura', 'classic']);
 export const DARK_AURAS = Object.freeze(['subtle', 'balanced', 'vivid']);
 export const DARK_AURA_STYLES = Object.freeze(['prism', 'neon']);
+export const QUOTA_DISPLAY_MODES = Object.freeze(['smart', 'both']);
 export const WALLPAPER_KINDS = Object.freeze(['none', 'image', 'video']);
 export const WALLPAPER_FITS = Object.freeze(['cover', 'contain']);
 export const WALLPAPER_POSITIONS = Object.freeze(['center', 'top', 'bottom', 'left', 'right']);
@@ -68,6 +69,7 @@ export function createDefaultConfig() {
     liquidGlass: true,
     glassStrength: 58,
     contextVial: true,
+    quotaDisplay: 'smart',
     hideNativeRing: true,
     contextWarning: 80,
     effortGlow: false,
@@ -222,6 +224,7 @@ export function normalizeConfig(raw) {
     liquidGlass: typeof src.liquidGlass === 'boolean' ? src.liquidGlass : def.liquidGlass,
     glassStrength: clampInt(src.glassStrength, 0, 100, def.glassStrength),
     contextVial: src.contextVial !== false,
+    quotaDisplay: pickEnum(src.quotaDisplay, QUOTA_DISPLAY_MODES, def.quotaDisplay),
     hideNativeRing: typeof src.hideNativeRing === 'boolean' ? src.hideNativeRing : def.hideNativeRing,
     contextWarning: [0,75,80,85,90].includes(src.contextWarning) ? src.contextWarning : def.contextWarning,
     effortGlow: src.effortGlow === true,

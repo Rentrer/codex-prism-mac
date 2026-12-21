@@ -2,7 +2,7 @@
 function createVialMetrics(ui, panel, { computeResolvedState, applyBlockOrder, format }) {
   const { formatTok, formatTokPrecise, formatTps, formatEffortLabel, formatSec, formatWindowLabel } = format;
   let copyTimer;
-  function syncShadowTheme(critical = false) {
+  function syncShadowTheme(critical = false, band = 'normal', quotaWarn = 0) {
     if (!ui.host) return;
     const dk = mode() === 'dark';
     setAttr(ui.host, 'data-theme', dk ? 'dark' : 'light');
@@ -11,6 +11,8 @@ function createVialMetrics(ui, panel, { computeResolvedState, applyBlockOrder, f
     setAttr(ui.host, 'data-corners', config.cornerStyle || 'balanced');
     setAttr(ui.host, 'data-motion', motion());
     setAttr(ui.host, 'data-critical', critical ? '1' : null);
+    setAttr(ui.host, 'data-band', band === 'high' ? 'high' : band === 'near' ? 'near' : null);
+    setAttr(ui.host, 'data-quota-warn', quotaWarn === 2 ? '2' : quotaWarn === 1 ? '1' : null);
     const tinted = de.getAttribute('data-codex-prism-tint') === '1';
     setAttr(ui.host, 'data-tinted', tinted ? '1' : null);
     if (tinted) {
@@ -92,7 +94,8 @@ function createVialMetrics(ui, panel, { computeResolvedState, applyBlockOrder, f
   function renderContent(resolved) {
     if (!ui.card || !panel.open) return;
     const s = resolved ?? computeResolvedState();
-    syncShadowTheme(s.critical);
+    const quotaWarn = Math.max(s.primary?.warn || 0, s.secondary?.warn || 0);
+    syncShadowTheme(s.critical, s.band, quotaWarn);
 
     ui.card.dataset.mode = panel.viewMode;
     ui.card.dataset.pending = s.pending ? '1' : '0';

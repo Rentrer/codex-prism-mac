@@ -146,6 +146,12 @@ html[data-codex-prism-enabled="1"][data-codex-prism-vial="1"] .cp-pb-chip[data-w
   --cp-pb-accent: light-dark(#dc2626, #f87171);
 }
 
+html[data-codex-prism-enabled="1"][data-codex-prism-vial="1"] .cp-pulse-bar:not([data-tier="0"]) .cp-pb-chip[data-role="ctx"][data-warn="2"],
+html[data-codex-prism-enabled="1"][data-codex-prism-vial="1"] .cp-pb-chip[data-role^="quota"][data-warn="2"] {
+  background: light-dark(rgba(220, 38, 38, 0.08), rgba(248, 113, 113, 0.1));
+  box-shadow: inset 0 0 0 1px light-dark(rgba(220, 38, 38, 0.34), rgba(248, 113, 113, 0.38));
+}
+
 /* Narrow composer capsule mode (Obsidian Prism Tier 5 pill) */
 html[data-codex-prism-enabled="1"][data-codex-prism-vial="1"] .cp-pulse-bar[data-icon-only="1"] .cp-pb-val {
   display: none;

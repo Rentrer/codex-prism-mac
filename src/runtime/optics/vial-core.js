@@ -236,7 +236,7 @@ void main(){v_uv=a_pos*.5+.5;gl_Position=vec4(a_pos,0.,1.);}`;
 precision mediump float;
 in highp vec2 v_uv;out vec4 outColor;
 uniform highp vec2 u_res;uniform highp float u_time;
-uniform float u_dark,u_fill,u_tilt,u_camp,u_accent,u_critical,u_pendant,u_wetL,u_wetR,u_hoverSlice,u_wpOn;
+uniform float u_dark,u_fill,u_tilt,u_camp,u_accent,u_critical,u_danger,u_pendant,u_wetL,u_wetR,u_hoverSlice,u_wpOn;
 uniform vec3 u_tiltTrig;uniform vec3 u_tint,u_ratios,u_wpBase,u_wpG0,u_wpG1,u_wpG2;
 uniform sampler2D u_waveTex;uniform sampler2D u_scaleTex;
 uniform vec4 u_drops[4],u_bubbles[8];uniform vec2 u_bubShape[8];
@@ -367,7 +367,8 @@ layerOver(col,alpha,wpOn>.5?mix(u_wpG0,vec3(1.),.48):(u_dark>.5?sHaze:vec3(1.)),
 float rM=smoothstep(1.65,.95,dOut)*smoothstep(-.35,.35,dOut),pG=.5+.5*sin(px.y*.032-u_time*.4+dx*.04);vec3 rC;
 if(wpOn>.5){vec3 wRS=wpPrismRamp(pG);rC=mix(mix(vec3(.86,.91,.98),mix(u_wpBase,wRS,.45),.56),mix(u_wpBase*.46,vec3(.18,.22,.3),.48),smoothstep(-.6,.7,uOut));rC=mix(rC,mix(wRS,vec3(1.),.5),cB*.64);}
 else{vec3 dRL=mix(mix(vec3(.78,.80,.84),sHaze,.42),mix(iMid,sTint,pG),.28);rC=u_dark>.5?mix(dRL,mix(vec3(.22,.24,.28),iDeep,.42),smoothstep(-.6,.7,uOut)):mix(mix(vec3(.62,.64,.68),iMid,.32),mix(vec3(.38,.40,.44),iDeep,.30),.34+.26*smoothstep(-.6,.7,uOut));}
-layerOver(col,alpha,rC,rM*(mix(.54,.86,eDk)+.14*cB));
+if(u_danger>.5){float dP=.55+.45*cw*cw;vec3 dgC=u_dark>.5?vec3(.97,.38,.38):vec3(.86,.15,.15);layerOver(col,alpha,dgC,smoothstep(3.2,.5,dOut)*bAA*dP*(u_dark>.5?.30:.22));rC=mix(rC,mix(dgC,vec3(1.,.78,.78),.22*dP),.72+.20*dP);}
+layerOver(col,alpha,rC,rM*(mix(.54,.86,eDk)+.14*cB+.14*u_danger));
 if(wpOn<.5&&u_accent>2.5&&u_critical<.5){float l=dot(col,vec3(.299,.587,.114));col=mix(col,vec3(l*.99,l,l*1.01),.94);}
 float dith=(hash12(gl_FragCoord.xy+fract(u_time*7.)*31.)+hash12(gl_FragCoord.xy+vec2(17.31,41.7))-1.)/255.;
 vec3 vC=clamp(col+vec3(dith),0.,1.);float vA=clamp(alpha+dith*step(.01,alpha),0.,1.);vec4 sc=texture(u_scaleTex,sUv);
@@ -423,7 +424,7 @@ outColor=clamp(vec4(sc.rgb+vC*vA*(1.-sc.a),sc.a+vA*(1.-sc.a)),0.,1.);}`;
       userGetState ? userGetState() : { isDark: manualDark, camp: 'gemini', critical: manualFill >= 0.85, fill: manualFill, maxTokens: Number(options.maxTokens) > 0 ? Number(options.maxTokens) : 258400, hoveredSlice: -1, streaming: manualStreaming };
 
     let lastExtFill = clampFillVal(readExternalState().fill ?? manualFill), lastDom = null, lastDomAt = -1, lastRaw = null;
-    const RK = ['isDark', 'fill', 'critical', 'hoveredSlice', 'accentTone', 'palette', 'motion'];
+    const RK = ['isDark', 'fill', 'critical', 'danger', 'hoveredSlice', 'accentTone', 'palette', 'motion'];
     const resSt = (forceDom) => {
       const raw = readExternalState() || {}, extFill = clampFillVal(raw.fill ?? manualFill);
       if (ab(extFill - lastExtFill) > 1e-6) { lastExtFill = extFill; useManualFill = false; }
@@ -449,6 +450,7 @@ outColor=clamp(vec4(sc.rgb+vC*vA*(1.-sc.a),sc.a+vA*(1.-sc.a)),0.,1.);}`;
         accentTone: rt === 'iris' || rt === 'amber' || rt === 'mono' || rt === 'cobalt' ? rt : rp === 'warm' ? 'amber' : 'cobalt',
         camp: raw.camp === 'claude' ? 'claude' : 'gemini',
         critical: raw.critical !== undefined ? B(raw.critical) : effFill >= 0.85,
+        danger: raw.danger !== undefined ? B(raw.danger) : effFill >= 0.92,
         fill: effFill,
         maxTokens: Number(raw.maxTokens) > 0 ? Number(raw.maxTokens) : 258400,
         hoveredSlice: typeof raw.hoveredSlice === 'number' ? raw.hoveredSlice : -1,
@@ -500,7 +502,7 @@ outColor=clamp(vec4(sc.rgb+vC*vA*(1.-sc.a),sc.a+vA*(1.-sc.a)),0.,1.);}`;
       if (uWT != null && typeof gl.uniform1i === 'function') gl.uniform1i(uWT, 0);
       if (uST != null && typeof gl.uniform1i === 'function') gl.uniform1i(uST, 1);
       const u = {};
-      for (const k of 'res,time,dark,fill,tilt,tiltTrig,tint,camp,accent,critical,pendant,wetL,wetR,hoverSlice,drops[0],bubbles[0],bubShape[0],ratios,wpOn,wpBase,wpG0,wpG1,wpG2'.split(',')) u[k.replace('[0]', '')] = ul('u_' + k);
+      for (const k of 'res,time,dark,fill,tilt,tiltTrig,tint,camp,accent,critical,danger,pendant,wetL,wetR,hoverSlice,drops[0],bubbles[0],bubShape[0],ratios,wpOn,wpBase,wpG0,wpG1,wpG2'.split(',')) u[k.replace('[0]', '')] = ul('u_' + k);
       return { gl, prog, buf, waveTex, scaleTex, u };
     };
 
@@ -566,7 +568,7 @@ outColor=clamp(vec4(sc.rgb+vC*vA*(1.-sc.a),sc.a+vA*(1.-sc.a)),0.,1.);}`;
     const dropArr = new Float32Array(16), bubArr = new Float32Array(32), bubShapeArr = new Float32Array(16), waveTexBuf = new Uint8Array(WAVE_NODES * 4), snapBuf = {}, gradCache = new Map();
 
     const buildVisualSig = (st) =>
-      `${st.isDark ? 1 : 0}|${st.lightPreset}|${st.camp}|${st.critical ? 1 : 0}|${st.hoveredSlice}|${st.maxTokens}|${st.fill.toFixed(4)}|${st.accentTone}|${st.rm ? 1 : 0}${st.subtle ? 1 : 0}|${st.wp.sig}`;
+      `${st.isDark ? 1 : 0}|${st.lightPreset}|${st.camp}|${st.critical ? 1 : 0}|${st.danger ? 1 : 0}|${st.hoveredSlice}|${st.maxTokens}|${st.fill.toFixed(4)}|${st.accentTone}|${st.rm ? 1 : 0}${st.subtle ? 1 : 0}|${st.wp.sig}`;
     const notifyWake = () => { dR = true; lastDom = null; onWake(); };
 
     const wpWin = getWin();
@@ -633,10 +635,10 @@ outColor=clamp(vec4(sc.rgb+vC*vA*(1.-sc.a),sc.a+vA*(1.-sc.a)),0.,1.);}`;
       for (let i = 0; i < 3; i++) {
         const frac = [0.25, 0.5, 0.75][i], ty = R(botCh - frac * hCh), reached = curFill >= frac - 0.012;
         if (reached) {
-          ctx.fillStyle = wp.on ? rgbaArr(i < 2 ? wp.base : wp.glow[0], st.critical ? 0.34 : 0.22) : `rgba(${st.critical ? '234, 88, 12, 0.20' : glowCols[ti]})`;
+          ctx.fillStyle = st.danger ? (dk ? 'rgba(248, 113, 113, 0.28)' : 'rgba(220, 38, 38, 0.22)') : (wp.on ? rgbaArr(i < 2 ? wp.base : wp.glow[0], st.critical ? 0.34 : 0.22) : `rgba(${st.critical ? '234, 88, 12, 0.20' : glowCols[ti]})`);
           ctx.fillRect(tickX - 0.5, ty - 1.1, 4.2, 2.2);
         }
-        ctx.fillStyle = reached ? (st.critical && !wp.on ? (dk ? '#F59E0B' : '#EA580C') : activeCols[i]) : (dk ? 'rgba(172, 194, 228, 0.28)' : 'rgba(30, 41, 59, 0.36)');
+        ctx.fillStyle = reached ? (st.danger ? (dk ? '#F87171' : '#DC2626') : (st.critical && !wp.on ? (dk ? '#F59E0B' : '#EA580C') : activeCols[i])) : (dk ? 'rgba(172, 194, 228, 0.28)' : 'rgba(30, 41, 59, 0.36)');
         ctx.fillRect(tickX, ty - 0.5, 3.2, 1.0);
         ctx.fillStyle = reached ? (dk ? 'rgba(226, 238, 255, 0.92)' : 'rgba(15, 23, 42, 0.90)') : (dk ? 'rgba(140, 154, 178, 0.58)' : 'rgba(51, 65, 85, 0.58)');
         ctx.fillText(formatTickTokens(maxTok * frac), tickX + 4.8, ty + 0.3);
@@ -763,8 +765,10 @@ outColor=clamp(vec4(sc.rgb+vC*vA*(1.-sc.a),sc.a+vA*(1.-sc.a)),0.,1.);}`;
       ctx.fillRect(tx - 2.6, topTY, 5.2, botTY - topTY);
 
       trCap(ctx, TUBE_X, TUBE_OUT_R, TOP_OUT, FLOOR_OUT, RC_OUT, RC_OUT);
-      ctx.strokeStyle = wpOn ? rgbaArr(mixRgb(wpCrit ? wp.glow[0] : mixRgb(wp.base, wp.glow[0], 0.45), W, 0.3 + 0.42 * cB), +(0.74 + 0.2 * cB).toFixed(2)) : (dk ? rgT(ti === 3 ? '172, 204, 248' : D_TOP[ti], ti === 1 ? 0.62 : ti === 2 ? 0.64 : 0.68) : rgT(L_RIM[ti], 0.68));
-      ctx.lineWidth = wpCrit ? 1.25 : (dk ? 1.0 : 1.15); ctx.stroke(); ctx.restore();
+      ctx.strokeStyle = st.danger
+        ? (dk ? 'rgba(248, 113, 113, 0.92)' : 'rgba(220, 38, 38, 0.88)')
+        : wpOn ? rgbaArr(mixRgb(wpCrit ? wp.glow[0] : mixRgb(wp.base, wp.glow[0], 0.45), W, 0.3 + 0.42 * cB), +(0.74 + 0.2 * cB).toFixed(2)) : (dk ? rgT(ti === 3 ? '172, 204, 248' : D_TOP[ti], ti === 1 ? 0.62 : ti === 2 ? 0.64 : 0.68) : rgT(L_RIM[ti], 0.68));
+      ctx.lineWidth = st.danger ? 1.45 : wpCrit ? 1.25 : (dk ? 1.0 : 1.15); ctx.stroke(); ctx.restore();
     };
 
     const stepInternal = (dtSec, isInitBoot) => {
@@ -800,7 +804,7 @@ outColor=clamp(vec4(sc.rgb+vC*vA*(1.-sc.a),sc.a+vA*(1.-sc.a)),0.,1.);}`;
           if (typeof gl.texSubImage2D === 'function') gl.texSubImage2D(T2D, 0, 0, 0, WAVE_NODES, 1, RGBA, UB, waveTexBuf);
           else if (typeof gl.texImage2D === 'function') gl.texImage2D(T2D, 0, RGBA, WAVE_NODES, 1, 0, RGBA, UB, waveTexBuf);
         }
-        const sSig = `${st.isDark ? 1 : 0}|${st.accentTone}|${st.critical ? 1 : 0}|${st.maxTokens}|${snap.fill >= 0.238 ? 1 : 0}${snap.fill >= 0.488 ? 1 : 0}${snap.fill >= 0.738 ? 1 : 0}|${targetW}x${targetH}|${wp.sig}`;
+        const sSig = `${st.isDark ? 1 : 0}|${st.accentTone}|${st.critical ? 1 : 0}|${st.danger ? 1 : 0}|${st.maxTokens}|${snap.fill >= 0.238 ? 1 : 0}${snap.fill >= 0.488 ? 1 : 0}${snap.fill >= 0.738 ? 1 : 0}|${targetW}x${targetH}|${wp.sig}`;
         if (sSig !== lastScaleSig && scaleTex && scaleCanvas && scaleCtx) {
           if (scaleCanvas.width !== targetW || scaleCanvas.height !== targetH) { scaleCanvas.width = targetW; scaleCanvas.height = targetH; }
           scaleCtx.setTransform(dpr, 0, 0, dpr, 0, 0); scaleCtx.clearRect(0, 0, cssW, cssH); dSc(scaleCtx, st, snap.fill);
@@ -814,7 +818,7 @@ outColor=clamp(vec4(sc.rgb+vC*vA*(1.-sc.a),sc.a+vA*(1.-sc.a)),0.,1.);}`;
         if (u.tiltTrig != null) gl.uniform3f(u.tiltTrig, M.cos(snap.tiltAngle), M.sin(snap.tiltAngle), M.tan(snap.tiltAngle));
         gl.uniform3f(u.ratios, Number(st.ratios[0]) || 0, Number(st.ratios[1]) || 0, Number(st.ratios[2]) || 0);
         gl.uniform3fv(u.tint, tintVec); gl.uniform4fv(u.drops, dropArr); gl.uniform4fv(u.bubbles, bubArr); gl.uniform2fv(u.bubShape, bubShapeArr);
-        for (const [k, v] of [['time', eT], ['dark', st.isDark ? 1 : 0], ['fill', snap.fill], ['tilt', snap.tiltAngle], ['camp', st.camp === 'claude' ? 1 : 0], ['accent', st.accentTone === 'mono' ? 3 : st.accentTone === 'amber' ? 2 : st.accentTone === 'iris' ? 1 : 0], ['critical', st.critical ? 1 : 0], ['pendant', snap.streaming ? snap.pendantSize : 0], ['wetL', snap.wetLeft], ['wetR', snap.wetRight], ['hoverSlice', st.hoveredSlice], ['wpOn', wp.on ? 1 : 0]]) if (u[k] != null) gl.uniform1f(u[k], v);
+        for (const [k, v] of [['time', eT], ['dark', st.isDark ? 1 : 0], ['fill', snap.fill], ['tilt', snap.tiltAngle], ['camp', st.camp === 'claude' ? 1 : 0], ['accent', st.accentTone === 'mono' ? 3 : st.accentTone === 'amber' ? 2 : st.accentTone === 'iris' ? 1 : 0], ['critical', st.critical ? 1 : 0], ['danger', st.danger ? 1 : 0], ['pendant', snap.streaming ? snap.pendantSize : 0], ['wetL', snap.wetLeft], ['wetR', snap.wetRight], ['hoverSlice', st.hoveredSlice], ['wpOn', wp.on ? 1 : 0]]) if (u[k] != null) gl.uniform1f(u[k], v);
         for (const [k, p] of [['wpBase', 'base'], ['wpG0', 'g0'], ['wpG1', 'g1'], ['wpG2', 'g2']]) if (u[k] != null) gl.uniform3fv(u[k], wp.on ? wp.f32[p] : WP_ZERO3);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       } else if (ctx2d) {

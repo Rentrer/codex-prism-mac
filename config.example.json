@@ -9,6 +9,7 @@
   "liquidGlass": true,
   "glassStrength": 58,
   "contextVial": true,
+  "quotaDisplay": "smart",
   "hideNativeRing": true,
   "contextWarning": 80,
   "effortGlow": false,

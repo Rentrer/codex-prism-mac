@@ -59,6 +59,7 @@ function createVialCanvas(ui, panel, model, computeResolvedState) {
           motion: motion(),
           camp: 'gemini',
           critical: s.critical,
+          danger: s.band === 'high',
           fill: Math.max(0.06, s.fraction),
           maxTokens: s.maxTokens,
           hoveredSlice: panel.hoveredSlice,

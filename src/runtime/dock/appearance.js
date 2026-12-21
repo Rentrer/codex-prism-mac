@@ -234,6 +234,12 @@ function appearanceView(ui) {
         text('在输入框下方显示液态上下文试管、缓存命中率与实时配额。','Show the liquid context vial, cache hit rate and live quotas beside the input box.'))),
       line(hideRingLabel,toggle(hideRingLabel,config.hideNativeRing,on=>patchConfig({hideNativeRing:on}),
         text('独立隐藏 Codex 自带的上下文圆环，与上下文玻璃瓶开关互不影响。','Hide the native Codex context ring independently of the context vial toggle.'))),
+      config.contextVial && line(text('底栏配额','Quota strip'),segments(text('底栏配额','Quota strip'),[
+        ['smart',text('智能','Smart')],['both',text('5h + 周','5h + Wk')]],
+        config.quotaDisplay||'smart',v=>patchConfig({quotaDisplay:v}))),
+      config.contextVial && note((config.quotaDisplay||'smart')==='both'
+        ? text('宽屏同时显示 5h 与周额度，窗口较窄时自动折叠为智能单槽。','Shows both 5h and Weekly when wide; falls back to smart single-slot when narrow.')
+        : text('默认显示 5h；仅当周额度 ≤ 20% 且更紧（或已耗尽）时自动切为周额度。','Shows 5h by default; switches to Weekly only when Weekly ≤ 20% and tighter (or exhausted).')),
       config.contextVial && heading(text('上下文预警','Context warning')),
       config.contextVial && segments(text('上下文预警','Context warning'),[[0,text('关闭','Off')],...[75,80,85,90].map(n=>[n,n+'%'])],
         config.contextWarning,v=>patchConfig({contextWarning:v}),'wide'),

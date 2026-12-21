@@ -134,7 +134,8 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
   vial.update({box:composer,usage:20,streaming:true});
   const bar=toolbarRow.children[0];
   assert.equal(bar.className,'cp-pulse-bar');
-  const [chipQuota,chipTps,chipCache,chipCtx]=bar.children;
+  const [chipQuota,chipQuotaWeek,chipTps,chipCache,chipCtx]=bar.children;
+  assert.equal(chipQuotaWeek.hidden,true);
   assert.equal(chipCache.hidden,false);
   assert.equal(chipCache.children[0].textContent,'Cache');
   assert.equal(chipCache.children[1].textContent,'');
@@ -183,7 +184,7 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
   assert.equal(chipQuota.hidden,true);
   assert.ok(hostCalls.some(c=>c.type==='requestTelemetry' && c.threadId===tid));
 
-  // Inline quota chip automatically prioritizes whichever window (5h vs weekly) is tighter
+  // Scheme A smart quota: stay on 5h while weekly > 20%, switch to Weekly when weekly <= 20% and tighter (or exhausted)
   const futureReset=Date.now()+7200_000;
   vial.setTelemetry({
     rateLimits:{
@@ -193,27 +194,79 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
     },
   });
   assert.equal(chipQuota.hidden,false);
-  assert.equal(chipQuota.children[0].textContent,'Wk');
-  assert.equal(chipQuota.children[1].textContent,'24%');
-  assert.equal(chipQuota.dataset.warn,'1');
+  assert.equal(chipQuotaWeek.hidden,true);
+  assert.equal(chipQuota.children[0].textContent,'5h');
+  assert.equal(chipQuota.children[1].textContent,'55%');
+  assert.equal(chipQuota.dataset.warn,'0');
   assert.match(chipQuota.title,/5h: 55%.*Weekly: 24%/);
 
+  // Weekly <= 20% and tighter than 5h -> switches to Weekly
+  vial.setTelemetry({
+    rateLimits:{
+      planType:'plus',
+      primary:{remainingPercent:55,usedPercent:45,windowMinutes:300,resetsAt:futureReset},
+      secondary:{remainingPercent:18,usedPercent:82,windowMinutes:10080,resetsAt:futureReset+86400_000},
+    },
+  });
+  assert.equal(chipQuota.children[0].textContent,'Wk');
+  assert.equal(chipQuota.children[1].textContent,'18%');
+  assert.equal(chipQuota.dataset.warn,'1');
+
+  // 5h tighter than weekly (12% < 18%) -> switches back to 5h
   vial.setTelemetry({
     rateLimits:{
       planType:'plus',
       primary:{remainingPercent:12,usedPercent:88,windowMinutes:300,resetsAt:futureReset},
-      secondary:{remainingPercent:40,usedPercent:60,windowMinutes:10080,resetsAt:futureReset+86400_000},
+      secondary:{remainingPercent:18,usedPercent:82,windowMinutes:10080,resetsAt:futureReset+86400_000},
     },
   });
   assert.equal(chipQuota.children[0].textContent,'5h');
   assert.equal(chipQuota.children[1].textContent,'12%');
   assert.equal(chipQuota.dataset.warn,'2');
 
+  // Weekly exhausted (0%) always takes precedence even if 5h is also 0%
+  vial.setTelemetry({
+    rateLimits:{
+      planType:'plus',
+      primary:{remainingPercent:0,usedPercent:100,windowMinutes:300,resetsAt:futureReset},
+      secondary:{remainingPercent:0,usedPercent:100,windowMinutes:10080,resetsAt:futureReset+86400_000},
+    },
+  });
+  assert.equal(chipQuota.children[0].textContent,'Wk');
+  assert.equal(chipQuota.children[1].textContent,'0%');
+  assert.equal(chipQuota.dataset.warn,'2');
+
+  // Scheme D dual-slot ('both'): wide shows both 5h and Wk; narrow collapses cleanly to smart single-slot
+  ctx.config.quotaDisplay='both';
+  vial.setTelemetry({
+    rateLimits:{
+      planType:'plus',
+      primary:{remainingPercent:90,usedPercent:10,windowMinutes:300,resetsAt:futureReset},
+      secondary:{remainingPercent:72,usedPercent:28,windowMinutes:10080,resetsAt:futureReset+86400_000},
+    },
+  });
+  assert.equal(chipQuota.hidden,false);
+  assert.equal(chipQuota.children[0].textContent,'5h');
+  assert.equal(chipQuota.children[1].textContent,'90%');
+  assert.equal(chipQuotaWeek.hidden,false);
+  assert.equal(chipQuotaWeek.children[0].textContent,'Wk');
+  assert.equal(chipQuotaWeek.children[1].textContent,'72%');
+  composer.clientWidth=540;
+  resizeBar();fitFrame();
+  assert.equal(chipQuotaWeek.hidden,true,'narrow composer collapses dual-slot to smart single-slot');
+  assert.equal(chipQuota.children[0].textContent,'5h');
+  assert.equal(chipQuota.children[1].textContent,'90%');
+  composer.clientWidth=700;
+  resizeBar();fitFrame();
+  assert.equal(chipQuotaWeek.hidden,false,'wide composer restores dual-slot');
+  ctx.config.quotaDisplay='smart';
+
   // Live mcp-notification (account/rateLimits/updated) and mcp-response override stale rollout snapshots
   const futureSec=Math.floor((Date.now()+14400_000)/1000);
   emit({source:win,origin:'app://-',data:{type:'mcp-notification',method:'account/rateLimits/updated',params:{rateLimits:{limitId:'codex',planType:'plus',primary:{usedPercent:18,windowDurationMins:300,resetsAt:futureSec},secondary:{usedPercent:30,windowDurationMins:10080,resetsAt:futureSec+86400}}}}});
-  assert.equal(chipQuota.children[0].textContent,'Wk');
-  assert.equal(chipQuota.children[1].textContent,'70%');
+  assert.equal(chipQuotaWeek.hidden,true);
+  assert.equal(chipQuota.children[0].textContent,'5h');
+  assert.equal(chipQuota.children[1].textContent,'82%');
   assert.equal(chipQuota.dataset.warn,'0');
 
   // Stale rollout telemetry with an older sampledAt must NOT overwrite fresher live MCP quota
@@ -225,11 +278,12 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
       secondary:{remainingPercent:16,usedPercent:84,windowMinutes:10080,resetsAt:futureReset+86400_000},
     },
   });
-  assert.equal(chipQuota.children[1].textContent,'70%');
+  assert.equal(chipQuota.children[1].textContent,'82%');
 
   // mcp-response with Codex's actual msg.message.result envelope updates live quota cleanly
   emit({source:win,origin:'app://-',data:{type:'mcp-response',requestMethod:'account/rateLimits/read',message:{id:'rl-1',result:{rateLimitsByLimitId:{codex:{planType:'plus',primary:{used_percent:9,window_minutes:300,resets_at:futureSec},secondary:{used_percent:22,window_minutes:10080,resets_at:futureSec+86400}}}}}}});
-  assert.equal(chipQuota.children[1].textContent,'78%');
+  assert.equal(chipQuota.children[0].textContent,'5h');
+  assert.equal(chipQuota.children[1].textContent,'91%');
 
   // wham/usage bodyJsonString (rate_limit.primary_window / secondary_window) also parses cleanly and ignores null used_percent
   emit({source:win,origin:'app://-',data:{type:'fetch-response',bodyJsonString:JSON.stringify({plan_type:'plus',rate_limit:{primary_window:{used_percent:15,limit_window_seconds:18000,reset_at:futureSec},secondary_window:{used_percent:11,limit_window_seconds:604800,reset_at:futureSec+86400}}})}});
@@ -582,7 +636,8 @@ test('context-vial reads data-above-composer-conversation-id, restores recent se
     },
   });
   const bar = toolbarRow.children[0];
-  const [chipQuota, chipTps, chipCache] = bar.children;
+  const [chipQuota, chipQuotaWeek, chipTps, chipCache] = bar.children;
+  assert.equal(chipQuotaWeek.hidden, true);
   assert.equal(chipQuota.children[1].textContent, '86%');
   assert.equal(chipCache.children[1].textContent, '90.0%');
   assert.equal(chipTps.children[0].textContent, '42.5');
@@ -619,7 +674,7 @@ test('context-vial reads data-above-composer-conversation-id, restores recent se
   const beforeWake = hostCalls.length;
   vial.update({ box: composer, usage: 30, streaming: false });
   assert.equal(subs.size, 1, 'QueryCache must reconnect immediately on wake without 2s throttle');
-  assert.equal(toolbarRow.children[0].children[1].children[0].textContent, '37.1');
+  assert.equal(toolbarRow.children[0].children[2].children[0].textContent, '37.1');
   assert.ok(hostCalls.slice(beforeWake).some(c => c.type === 'requestTelemetry' && c.threadId === tidA && c.force === false));
   vial.destroy();
 });
@@ -713,7 +768,7 @@ test('context-vial computes live TTFT and single-step TPS on first tokenUsage af
 
   const emit = (data) => { for (const fn of listeners.get('message') || []) fn({ source: win, origin: 'app://-', data }); };
   const bar = toolbarRow.children[0];
-  const [, chipTps, , chipCtx] = bar.children;
+  const [, , chipTps, , chipCtx] = bar.children;
 
   // 1. Fresh thread receives turn/started -> records turnStartedAt
   emit({ type: 'mcp-notification', method: 'turn/started', params: { threadId: tid, turnId: 'turn-1' } });
@@ -812,9 +867,9 @@ test('context-vial computes live TTFT and single-step TPS on first tokenUsage af
   emit({ type: 'mcp-notification', method: 'thread/compacted', params: { threadId: `local:${tid}` } });
   selectedRow.dataset.appActionSidebarThreadId = tid;
   vial.update({ box: composer, usage: 5, streaming: false });
-  assert.equal(bar.children[2].hidden, false);
-  assert.equal(bar.children[2].children[1].textContent, '80.0%', 'compaction preserves the last inline reading');
-  assert.equal(bar.children[3].children[2].textContent, '5%', 'the old context count must stay invalidated');
+  assert.equal(bar.children[3].hidden, false);
+  assert.equal(bar.children[3].children[1].textContent, '80.0%', 'compaction preserves the last inline reading');
+  assert.equal(bar.children[4].children[2].textContent, '5%', 'the old context count must stay invalidated');
 
   vial.destroy();
 
@@ -1101,7 +1156,7 @@ test('P0: hideNativeRing is independent, task-feedback avoids root html:has, Dot
   const turnNodeA = makeEl('article', { 'data-turn-id': turnA });
   visibleTurns = [turnNodeA];
   vial.update({ box: composer, home: false, streaming: false });
-  const ctxChip = rowWrap.children[0].children[3];
+  const ctxChip = rowWrap.children[0].children[4];
   assert.equal(ctxChip.hidden, false);
   assert.equal(ctxChip.children[2].textContent, '');
 
@@ -1140,5 +1195,203 @@ test('P0: hideNativeRing is independent, task-feedback avoids root html:has, Dot
   assert.equal(ctxChip.hidden, false);
   assert.equal(ctxChip.children[2].textContent, '', 'short non-UUID turn key must not borrow retained history');
 
+  vial.destroy();
+});
+
+test('scheme 2 vial warning frames expose critical, high-danger, and low-quota states cleanly', () => {
+  const vialSrc = runtimeParts(vialParts);
+  const popoverCss = fs.readFileSync(new URL('../../src/runtime/vial/popover.css', import.meta.url), 'utf8');
+  const inlineCss = fs.readFileSync(new URL('../../src/runtime/context-vial.css', import.meta.url), 'utf8');
+
+  assert.match(popoverCss, /:host\(\[data-tinted="1"\]\[data-critical="1"\]\)\s+\.pv-well/);
+  assert.match(popoverCss, /:host\(\[data-critical="1"\]:not\(\[data-tinted="1"\]\):not\(\[data-band="high"\]\)\)\s+\.pv-well/);
+  assert.match(popoverCss, /:host\(\[data-band="high"\]\)\s+\.pv-well/);
+  assert.match(popoverCss, /:host\(\[data-band="high"\]\)\s+\.pv-card/);
+  assert.match(popoverCss, /:host\(\[data-quota-warn="2"\]:not\(\[data-critical="1"\]\):not\(\[data-band="high"\]\)\)\s+\.pv-card/);
+  assert.match(inlineCss, /\.cp-pb-chip\[data-role\^="quota"\]\[data-warn="2"\]/);
+
+  const makeEl = (tag = 'div') => {
+    const attrs = new Map(), styleMap = new Map(), evs = new Map();
+    const el = {
+      tagName: tag.toUpperCase(), id: '', className: '', textContent: '', title: '', hidden: false, isConnected: true,
+      clientWidth: 700, dataset: {}, children: [], parentElement: null, shadowRoot: null,
+      style: {
+        setProperty(k, v) { styleMap.set(k, String(v)); },
+        removeProperty(k) { styleMap.delete(k); },
+        getPropertyValue(k) { return styleMap.get(k) || ''; },
+      },
+      classList: {
+        _set: new Set(),
+        add(c) { this._set.add(c); },
+        remove(c) { this._set.delete(c); },
+        toggle(c, on) { if (on) this._set.add(c); else this._set.delete(c); },
+        contains(c) { return this._set.has(c); },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      attachShadow() {
+        const sr = makeEl('shadow-root');
+        el.shadowRoot = sr;
+        return sr;
+      },
+      append(...nodes) { for (const n of nodes) { if (n && typeof n === 'object') { n.parentElement = el; n.isConnected = true; el.children.push(n); } } },
+      insertBefore(n, ref) {
+        n.parentElement = el; n.isConnected = true;
+        const idx = el.children.indexOf(ref);
+        if (idx >= 0) el.children.splice(idx, 0, n); else el.children.push(n);
+      },
+      replaceChildren(...nodes) { el.children = []; el.append(...nodes); },
+      remove() {
+        el.isConnected = false;
+        if (el.parentElement) {
+          const i = el.parentElement.children.indexOf(el);
+          if (i >= 0) el.parentElement.children.splice(i, 1);
+        }
+      },
+      addEventListener(type, fn) { (evs.get(type) || evs.set(type, []).get(type)).push(fn); },
+      removeEventListener() {},
+      dispatch(type, evt = {}) { for (const fn of evs.get(type) || []) fn({ preventDefault() {}, stopPropagation() {}, currentTarget: el, target: el, ...evt }); },
+      getBoundingClientRect() { return { left: 400, top: 700, right: 680, bottom: 740, width: 280, height: 40 }; },
+      matches() { return false; },
+      closest() { return null; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+    };
+    return el;
+  };
+
+  const listeners = new Map();
+  const tid = '01b55bbe-92bf-7ab2-a7cf-53ba83e7cca7';
+  const selectedRow = makeEl('div');
+  selectedRow.dataset.appActionSidebarThreadId = tid;
+  selectedRow.matches = (sel) => sel.includes('data-app-action-sidebar-thread-selected');
+  const frame = makeEl('div');
+  frame.querySelector = (sel) => sel.includes('data-app-action-sidebar-thread-selected') ? selectedRow : null;
+  const page = makeEl('main');
+  const trailing = makeEl('div');
+  const toolbarRow = makeEl('div');
+  toolbarRow.append(trailing);
+  const composer = makeEl('div');
+  composer.closest = (sel) => sel.includes('frame') ? frame : sel.includes('active-page') ? page : null;
+  composer.querySelector = (sel) => sel === '[data-composer-trailing-controls]' ? trailing : null;
+  const body = makeEl('body');
+  const de = makeEl('html');
+  let capturedVialGetState = null;
+
+  const win = {
+    location: { origin: 'app://-', pathname: '/', search: '', hash: '' },
+    innerWidth: 1280, innerHeight: 800,
+    addEventListener(type, fn) { (listeners.get(type) || listeners.set(type, []).get(type)).push(fn); },
+    removeEventListener() {},
+    localStorage: { getItem() { return null; }, setItem() {} },
+  };
+  const doc = {
+    hidden: false, body, documentElement: de,
+    createElement: (tag) => makeEl(tag),
+    querySelector: (sel) => sel.includes('data-app-action-sidebar-thread-selected') ? selectedRow : null,
+  };
+  const ctx = vm.createContext({
+    win, doc, de, location: win.location, URLSearchParams,
+    config: { enabled: true, contextVial: true, contextWarning: 80, accent: 'follow', darkPalette: 'obsidian', lightPreset: 'crystal' },
+    disposed: false, editorSel: '.ProseMirror',
+    VIAL_POPOVER_CSS: popoverCss,
+    listen: (t, ev, fn) => { if (t === win) (listeners.get(ev) || listeners.set(ev, []).get(ev)).push(fn); },
+    setAttr: (el, k, v) => { if (v == null) el.removeAttribute(k); else el.setAttribute(k, v); },
+    text: (_zh, en) => en,
+    mode: () => 'dark', palette: () => 'obsidian', motion: () => 'smooth', perfActive: () => false,
+    sendHost: () => true,
+    vialCore: {
+      mountPhysicalWaterVial(_canvas, opts) {
+        capturedVialGetState = opts.getState;
+        return {
+          step() { return true; },
+          isSettled() { return true; },
+          isCalm() { return true; },
+          impulse() {},
+          wake() {},
+          dispose() {},
+        };
+      },
+    },
+    performance: { now: () => 1000 },
+    CSS: { escape: (s) => s },
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    setTimeout, clearTimeout,
+  });
+  vm.runInContext(vialSrc, ctx);
+  const vial = vm.runInContext('mountContextVial()', ctx);
+  vial.update({ box: composer, usage: 40, streaming: false });
+  const bar = toolbarRow.children[0];
+  const ctxChip = bar.children[4];
+  ctxChip.dispatch('click');
+  const host = body.children.find((n) => n.id === 'codex-prism-vial-host');
+  assert.ok(host, 'popover host should be mounted');
+  assert.equal(host.getAttribute('data-critical'), null);
+  assert.equal(host.getAttribute('data-band'), null);
+  assert.equal(host.getAttribute('data-quota-warn'), null);
+
+  // Low quota (<= 15%) with healthy context -> card gets quota warn only, vial stays non-critical
+  const futureReset = Date.now() + 7200_000;
+  vial.setTelemetry({
+    rateLimits: {
+      planType: 'plus',
+      primary: { remainingPercent: 12, usedPercent: 88, windowMinutes: 300, resetsAt: futureReset },
+      secondary: { remainingPercent: 60, usedPercent: 40, windowMinutes: 10080, resetsAt: futureReset + 86400_000 },
+    },
+  });
+  assert.equal(host.getAttribute('data-quota-warn'), '2');
+  assert.equal(host.getAttribute('data-critical'), null);
+  assert.equal(host.getAttribute('data-band'), null);
+  assert.equal(capturedVialGetState().critical, false);
+  assert.equal(capturedVialGetState().danger, false);
+
+  // Context >= 85% (< 92%) -> critical amber frame, danger still false
+  const emit = (data) => { for (const fn of listeners.get('message') || []) fn({ source: win, origin: 'app://-', data }); };
+  emit({
+    type: 'mcp-notification', method: 'thread/tokenUsage/updated',
+    params: { threadId: tid, turnId: 't1', tokenUsage: { last: { inputTokens: 86000, cachedInputTokens: 40000, outputTokens: 1000, totalTokens: 87000 }, modelContextWindow: 100000 } },
+  });
+  assert.equal(host.getAttribute('data-critical'), '1');
+  assert.equal(host.getAttribute('data-band'), 'near');
+  assert.equal(capturedVialGetState().critical, true);
+  assert.equal(capturedVialGetState().danger, false);
+
+  // Context >= 92% -> high danger red frame + red glass rim
+  emit({
+    type: 'mcp-notification', method: 'thread/tokenUsage/updated',
+    params: { threadId: tid, turnId: 't1', tokenUsage: { last: { inputTokens: 93000, cachedInputTokens: 40000, outputTokens: 1000, totalTokens: 94000 }, modelContextWindow: 100000 } },
+  });
+  assert.equal(host.getAttribute('data-critical'), '1');
+  assert.equal(host.getAttribute('data-band'), 'high');
+  assert.equal(capturedVialGetState().critical, true);
+  assert.equal(capturedVialGetState().danger, true);
+
+  // Verify vial-core 2D fallback draws red rim cleanly when danger=true
+  const coreSrc = fs.readFileSync(new URL('../../src/runtime/optics/vial-core.js', import.meta.url), 'utf8');
+  const core = vm.runInNewContext(coreSrc + '\nvialCore', {});
+  const strokes = [];
+  const noopGrad = () => ({ addColorStop() {} });
+  const fake2d = {
+    setTransform() {}, clearRect() {}, save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {},
+    arcTo() {}, closePath() {}, fill() {}, clip() {}, ellipse() {}, fillRect() {}, fillText() {},
+    translate() {}, rotate() {},
+    createLinearGradient: noopGrad,
+    stroke() { strokes.push({ style: this.strokeStyle, width: this.lineWidth }); },
+    strokeStyle: '', lineWidth: 1, fillStyle: '', font: '', textBaseline: 'middle',
+  };
+  const fakeCanvas = {
+    width: 104, height: 236,
+    getContext: (kind) => kind === '2d' ? fake2d : null,
+    addEventListener() {}, removeEventListener() {},
+  };
+  const mounted = core.mountPhysicalWaterVial(fakeCanvas, {
+    isDark: true, fill: 0.94,
+    getState: () => ({ isDark: true, fill: 0.94, critical: true, danger: true, maxTokens: 100000, hoveredSlice: -1, streaming: false }),
+  });
+  assert.ok(strokes.some((s) => /248,\s*113,\s*113/.test(String(s.style)) && s.width >= 1.4), '2D fallback should stroke red danger rim');
+  mounted.dispose();
   vial.destroy();
 });

@@ -19,6 +19,7 @@ import { createTelemetryPush, wantsHomeStats, wantsTelemetry } from './telemetry
 import { createConfigBroadcast } from './config-broadcast.mjs';
 import { shutdownResources, consumeStopFlag } from './shutdown.mjs';
 import { createBindingRouter } from './binding-router.mjs';
+import { createUpdateRecovery } from './update-recovery.mjs';
 import { createWindowMount, windowPollDelay, WINDOW_STATUS, POLL_MS, STEADY_POLL_MS, FAST_POLL_MS } from './window-mount.mjs';
 
 export { acquireDaemonLock, readExistingDaemonPid, stopDaemonAndWait } from './daemon-lock.mjs';
@@ -131,6 +132,16 @@ export async function runDaemon({ homeDir = os.homedir() } = {}, io = connection
     isStopping, showUpdate, updater, pushStateToSession, pushTelemetry, pushHomeStats,
     latestConfig: () => readConfig(homeDir),
   });
+  const recoveryOpts = {
+    homeDir,
+    signal,
+    log: (msg) => appendLog(msg, homeDir),
+    getLanguage: () => readConfig(homeDir)?.language || 'auto',
+    onLaunched: () => wakePoll(FAST_WINDOW_MS),
+  };
+  const recover = typeof io.createUpdateRecovery === 'function'
+    ? io.createUpdateRecovery(recoveryOpts)
+    : createUpdateRecovery(recoveryOpts);
 
   let watcher, stopTimer;
   async function cleanupAndExit(reason) {
@@ -250,6 +261,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}, io = connection
 
       // Discovery has already checked the running processes for this poll.
       const bareCodexRunning = Boolean(endpoint.bareCodexRunning);
+      if (endpoint.pkg) recover(endpoint.pkg);
       report({
         status: bareCodexRunning ? 'bare-codex-running' : 'waiting-for-codex',
         daemonPid: process.pid,
@@ -260,6 +272,9 @@ export async function runDaemon({ homeDir = os.homedir() } = {}, io = connection
       });
       if (Date.now() < fastUntil) nextPollMs = FAST_POLL_MS;
     } else {
+      recover(endpoint.pkg?.ok
+        ? { ...endpoint.pkg, bareCodexRunning: false, cdpPorts: endpoint.pkg.cdpPorts?.length ? endpoint.pkg.cdpPorts : [endpoint.port] }
+        : { ok: true, bareCodexRunning: false, running: true, cdpPorts: [endpoint.port] });
       try {
         const pages = await io.listEligiblePages(endpoint.port, signal);
         if (stopping) break;

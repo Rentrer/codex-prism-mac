@@ -379,6 +379,7 @@ export async function discoverActiveCodexEndpoint({ verifyProcessOwner = false, 
         source: cand.source,
         portFile: fast?.portFile || '',
         packageFamily: CODEX_BUNDLE_ID,
+        pkg,
       };
     }
   }
@@ -390,6 +391,7 @@ export async function discoverActiveCodexEndpoint({ verifyProcessOwner = false, 
     wsPath: '',
     portFile: fast?.portFile || '',
     packageFamily: CODEX_BUNDLE_ID,
+    pkg,
   };
 }
 

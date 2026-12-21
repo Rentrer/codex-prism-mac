@@ -15,7 +15,7 @@ function mountConversation() {
     };
   };
   publishActivity();
-  let rescanId = 0, finishAt = 0;
+  let rescanId = 0, finishAt = 0, runStartedAt = 0;
   let opticsFrame = 0;
   const { isHomeComposer, resolve } = createSurfaceResolver();
   const syncFooterGutter = createFooterGutter();
@@ -35,6 +35,8 @@ function mountConversation() {
   const aura=convAuraCore.createConvAuraState();
   const glass = mountLiquidGlass(pacer,()=>opticsFrame || activity.typing || activity.scrolled);
   const usage = createUsageStream(() => session.composer);
+  const stage = mountStageChoreography({ getSession: () => session, wake: ms => wake(ms) });
+  const sidebarMotion = mountSidebarChoreography(usage, dir => stage.triggerStageGlide(session.pane, dir));
   const feedback=mountTaskFeedback((target=session.composer)=>readThreadId(target),()=>activity.away,usage);
   const historyWindow=mountHistoryWindow(()=>{
     if(!scene.rim || session.sleeping || disposed)return;
@@ -51,7 +53,12 @@ function mountConversation() {
     rl => { studio.setRateLimits(rl); }, usage
   );
   const controls = mountComposerControls(
-    open => { activity.pickerOpen = open; hold(180); },
+    open => {
+      activity.pickerOpen = open;
+      hold(180);
+      scene.rimDirty = true;
+      setTimeout(() => { if (!disposed && !session.sleeping) syncRim(); }, open ? 48 : 16);
+    },
     ctx => vial.update({ ...ctx, home: session.home })
   );
   const tasks = mountTaskSignals(scheduleTaskScan);
@@ -111,11 +118,16 @@ function mountConversation() {
     const finished = next && same && session.streaming && !running;
     const turnKey = !session.streaming && running ? taskTurnKey(task.turn) : null;
     const start = next && same && !session.streaming && running;
+    if (start) runStartedAt = performance.now();
+    else if (!running && !finished) runStartedAt = 0;
     if (start || finished) readingClock.touch();
     session.streaming = running;
+    sidebarMotion.setActiveBusy(running);
+    sidebarMotion.sync();
     publishActivity();
     aura.sync(task.phase, performance.now());
     session.focused = !!session.composer?.contains(doc.activeElement);
+    stage.syncRoute({ composer: session.composer, pane: session.pane, home: session.home, prevHome, sameComposer: same });
     feedback.apply(session.composer,session.pane,task);
     controls.apply(session.composer);
     vial.update({ box: session.composer, streaming: running, turnKey, home: session.home });
@@ -146,6 +158,9 @@ function mountConversation() {
       wake(1420);
     } else if (finished && (task.phase==='done' || task.phase==='error')) {
       finishAt = performance.now();
+      const dur = runStartedAt > 0 ? finishAt - runStartedAt : 0;
+      runStartedAt = 0;
+      stage.onTaskFinished({ composer: session.composer, phase: task.phase, durationMs: dur });
       wake(1450);
     }
     if (!moving()) for (const anim of active) anim.cancel();
@@ -178,7 +193,8 @@ function mountConversation() {
   }
   const { observer, observe } = createConversationObserver(session, scene, activity, {
     host, historyWindow, tasks, railSel, observed, animate, paused, endScroll, wake, scheduleScan, scheduleTaskScan,
-    onTurnChange: vial.onTurnChange, checkView: vial.checkView,
+    onTurnChange: vial.onTurnChange, checkView: vial.checkView, onSidebarChange: sidebarMotion.sync,
+    onDomAdded: el => stage.onDomAdded(el, session.pane, session.streaming),
   });
   observe();
   const navigationTarget = 'a,[role="link"],[role="tab"],[data-app-action-sidebar-thread-id],' +
@@ -201,7 +217,11 @@ function mountConversation() {
     }
   }, {passive:true});
   for (const event of ['focusin','focusout']) listen(doc,event,ev => {
-    if (event==='focusin' && ev.target.closest?.(menuSurface)) hold(180);
+    if (ev.target.closest?.(menuSurface)) {
+      if (event==='focusin') hold(180);
+      scene.rimDirty = true;
+      setTimeout(() => { if (!disposed && !session.sleeping) syncRim(); }, 32);
+    }
     if (session.composer?.contains(ev.target)) session.focused=event==='focusin';
     else if (ev.target.closest?.(composerSel)) scheduleScan();
   });
@@ -215,7 +235,7 @@ function mountConversation() {
     syncFooterGutter(null);
     for(const anim of active)anim.cancel();
     if(session.sleeping && !disposed)feedback.suspend();else feedback.clear();
-    controls.destroy();vial.destroy();studio.destroy();tasks.destroy();glass.destroy();
+    controls.destroy();vial.destroy();studio.destroy();tasks.destroy();glass.destroy();sidebarMotion.destroy();stage.destroy();
     historyWindow.clear();releaseRim();releaseSky();aura.reset();
     scene.centeredHome?.removeAttribute('data-cp-home-layout');
     scene.centeredHome=null;
@@ -261,6 +281,7 @@ function mountConversation() {
         studio.applyTheme();
         syncDrift();
       }
+      sidebarMotion.apply();
       scheduleScan();
     }
   }

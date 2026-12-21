@@ -228,7 +228,7 @@ function createUsageStream(getComposer = () => null) {
         stopRate(threads.get(oldest));
         threads.delete(oldest);
       }
-      state = { turn:null, retired:[], provisional:thread.provisional };
+      state = { turn:null, retired:[], provisional:thread.provisional, running:false };
     }
     if (!thread.provisional) state.provisional = false;
     threads.delete(scope);
@@ -236,10 +236,14 @@ function createUsageStream(getComposer = () => null) {
     const startedAt = params.turn?.startedAtMs ?? params.turn?.startedAt;
     if (method === 'turn/started') {
       if (!startTurn(state, key, startedAt)) return;
+      state.running = true;
     } else if (threadStatus) {
       // A keyed status for a previous turn must not retire the active clock.
       if (key && state.turn && key !== state.turn) return;
-      if (terminalThreadStatus(params.status?.type)) state.completed = true;
+      if (terminalThreadStatus(params.status?.type)) {
+        state.completed = true;
+        state.running = false;
+      }
     } else if (state.retired.some(turn => turn.key === key)) return;
     if (compact) {
       if (duplicateCompaction(state, key || state.turn, method, params.item?.id)) return;
@@ -248,6 +252,7 @@ function createUsageStream(getComposer = () => null) {
       entry.waitingSince = Date.now();
     } else if (method === 'turn/completed' && key === state.turn) {
       state.completed = true;
+      state.running = false;
     } else if (method === 'thread/tokenUsage/updated' && state.turn !== key) {
       // A compaction can be the first signal of a new turn after attachment.
       if (state.turn && state.compaction?.key !== key && !state.completed) return;
@@ -322,6 +327,16 @@ function createUsageStream(getComposer = () => null) {
       return { thread: taskIdentity(match.threadId, host), metrics: match };
     },
     selectedOwner,
+    isThreadRunning(thread) {
+      if (!thread) return false;
+      const exact = threads.get(thread.scope);
+      if (exact) return Boolean(exact.running && !exact.completed);
+      if (!thread.provisional) {
+        const local = threads.get('local:' + thread.id);
+        if (local?.provisional && local.running && !local.completed) return true;
+      }
+      return false;
+    },
     subscribeAccount(fn) { accountConsumers.push(fn); },
     onRateChange(fn) { rateConsumers.push(fn); },
     setPaused(metrics, paused) {

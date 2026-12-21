@@ -70,9 +70,11 @@ function segments(label,pairs,current,pick,cls='') {
   const bar = el('div','segments '+cls);
   bar.setAttribute('role','group');
   bar.setAttribute('aria-label',label);
+  bar.dataset.segKey = label + ':' + pairs.map(p => String(p[0])).join('|');
   for (const [value,title] of pairs) {
     const b = pressed(button('segment',title,()=>pick(value)),current === value);
     b.dataset.focus=label+'/'+value;
+    b.dataset.segValue=String(value);
     bar.append(b);
   }
   return bar;

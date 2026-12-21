@@ -29,12 +29,13 @@ const rimCore = (function (root) {
   const rg = (c, a) => `rgba(${c},${a.toFixed(4)})`;
   const boxOf = (cx, cy, r, w, h) => [cx > r ? (cx - r) | 0 : 0, cy > r ? (cy - r) | 0 : 0, mn(w, cl(cx + r)), mn(h, cl(cy + r))];
   const CS = 'data-codex-prism-', PB = CS + 'prism-box', PM = CS + 'prism-mirror', RF = CS + 'prism-reflect', CV_A = CS + 'prism-cv', CV_C = 'cp-prism-rim-cv', CV_S = '.' + CV_C, WA = 'data-codex-prism-wallpaper';
+  const BUB_SEL = '[data-user-message-bubble],.bg-user-message,[class*="compactMessageBubble-"],[class*="accentedBubble-"]';
   const isP = (b) => ga(b, PB) === '1', CAP = { capture: true, passive: true };
   const parseAmbientScale = (r) => rippleCore?.parseAmbientScale ? rippleCore.parseAmbientScale(r) : r == null || r === '' ? 1 : mx(0, mn(1, +r > 1 ? +r / 100 : Number.isFinite(+r) ? +r : 1));
   function createPrismRimCanvasController({
     isDestroyed: dead, isDarkTheme: isDk, motionReduced: mRed, getMinFrameGapMs: gGap, getAmbientIntensity: gAmb, getAccentTone: gAcc,
     canMountRealCanvas: canCv, setAttrIfChanged: sA, runGuardedMut: gM, getActiveCrystalTrack: gTrk, setCrystalPointerClient: sCrys,
-    onPointerActivity: onAct, onComposerRimUpdate: onComp, isSuspended, getBubbles, getActiveBox,
+    onPointerActivity: onAct, onComposerRimUpdate: onComp, isSuspended, getBubbles, getActiveBox, getExtraBoxes,
   }) {
     const ptr = { x: -9999, y: -9999 };
     let raf = 0, idleT = 0, drawAt = 0, pD = true, cacheAt = 0, rectAt = 0, brSig = '', wpPend = 0, dpx = -9999, dpy = -9999;
@@ -332,6 +333,10 @@ const rimCore = (function (root) {
       }
 
       const nmA = dark ? effA : mn(.92, effA * .86);
+      const mkC = (x, y, r) => radG(ctx, x, y, r, dark
+        ? [0, W98, .26, 'rgba(250,253,255,.88)', .58, rW('.30'), 1, W0]
+        : [0, 'rgba(255,255,255,.92)', .34, 'rgba(219,234,254,.55)', .68, 'rgba(59,130,246,.14)', 1, W0]);
+      const st2 = (lw, a) => { ctx.lineWidth = lw * dpr; ctx.globalAlpha = a; ctx.stroke(); };
       if (dark && actWp) {
         const grW = gr * 1.16, crR = gr * .54, bgR = gr * .34;
         if (canTr && canClip && isFn(ctx.fillRect)) {
@@ -342,14 +347,29 @@ const rimCore = (function (root) {
             ctx.fillRect(-bgR, -bgR, bgR * 2, bgR * 2);
           });
         }
-        const mkC = (x, y, r) => radG(ctx, x, y, r, [0, W98, .26, 'rgba(250,253,255,.88)', .58, rW('.30'), 1, W0]);
-        const st2 = (lw, a) => { ctx.lineWidth = lw * dpr; ctx.globalAlpha = a; ctx.stroke(); };
         strokeRad('nm', `${grW}|${tkK}`, gx, gy, grW, 4.2 * dpr, mn(1, nmA * .42), mkPal, () => {
           st2(1.85, mn(1, nmA * 1.05));
           ctx.strokeStyle = canTr ? cGrad(e, 'nmc', `${crR}`, () => mkC(0, 0, crR)) : mkC(gx, gy, crR);
           st2(1.15, nmA);
         });
-      } else strokeRad('nm', `${gr}|${tkK}`, gx, gy, gr, (dark ? 1.45 : 1.55) * dpr, nmA, mkPal);
+      } else {
+        const bgR = gr * .44, crR = gr * .46;
+        if (canTr && canClip && isFn(ctx.fillRect)) {
+          clipBox(inset, inset, rw, rh, rr, () => {
+            ctx.translate(gx, gy);
+            ctx.globalAlpha = nmA;
+            ctx.fillStyle = cGrad(e, 'nmf0', `${bgR}|${dk}`, () => radG(ctx, 0, 0, bgR, dark
+              ? [0, rW('.078'), .46, rg('196,220,255', .028), 1, W0]
+              : [0, rg(LB, .058), .48, rg(LV, .022), 1, rz(LB)]));
+            ctx.fillRect(-bgR, -bgR, bgR * 2, bgR * 2);
+          });
+        }
+        strokeRad('nm', `${gr}|${tkK}`, gx, gy, gr, (dark ? 3.2 : 2.8) * dpr, mn(1, nmA * (dark ? .34 : .24)), mkPal, () => {
+          st2(dark ? 1.6 : 1.55, nmA);
+          ctx.strokeStyle = canTr ? cGrad(e, 'nmc', `${crR}|${dk}`, () => mkC(0, 0, crR)) : mkC(gx, gy, crR);
+          st2(1.05, mn(1, nmA * (dark ? .82 : .48)));
+        });
+      }
       return resA();
     };
 
@@ -385,9 +405,10 @@ const rimCore = (function (root) {
       return spIoI;
     };
     const scanSp = (rd) => {
-      const ps = gh(CS + 'bubble') === 'prism' ? (getBubbles?.() ?? Array.from(qsa('[data-user-message-bubble]'))) : [], des = new Set(), rcs = new Map(), bus = busOf();
+      const bStyle = gh(CS + 'bubble');
+      const ps = bStyle && bStyle !== 'classic' ? (getBubbles?.() ?? Array.from(qsa(BUB_SEL))) : [], des = new Set(), rcs = new Map(), bus = busOf();
       if (isRimOn() && !isWB()) {
-        for (let i = ps.length - 1; i >= 0 && des.size < 2; i--) {
+        for (let i = ps.length - 1; i >= 0 && des.size < 6; i--) {
           const e = ps[i];
           if (!spOk(e) || (spVis.has(e) && !spVis.get(e))) continue;
           if (rd && !isSk(e, bus)) { const r = gbr(e); if (!inVp(r)) continue; rcs.set(e, r); des.add(e); }
@@ -424,6 +445,7 @@ const rimCore = (function (root) {
       for (const e of pB) prevM.set(e.box, e);
       const mainBox=getActiveBox?.();
       for (const b of (mainBox?[mainBox]:qsa(`[${PB}="1"]`))) if ((!spOn.has(b) || sp.des.has(b)) && !bSet.has(b)) { bSet.add(b); bList.push(b); }
+      for (const x of (getExtraBoxes?.() || [])) if (x && !dis(x) && isP(x) && !bSet.has(x)) { bSet.add(x); bList.push(x); }
       for (const s of sp.des) if (!bSet.has(s)) { bSet.add(s); bList.push(s); }
       const trk = getTrk();
       let nextO = null;
@@ -442,8 +464,9 @@ const rimCore = (function (root) {
         for (const [box, prev, br, rect] of pre) {
           const isHp = !!box.classList?.contains?.('cp-home-panel');
           if (isHp && ga(box, PM) !== '1') sA(box, PM, '1');
-          const mM = isHp || ga(box, PM) === '1', rf = mM ? '' : ga(box, RF), isSb = !!box.classList?.contains?.('agy-scroll-bottom');
-          next.push(mkEntry(box, rect, prev, mM || isHp || isSb || box.hasAttribute('data-user-message-bubble') ? 0 : 2, br, mM, rf === 'bottom', rf === 'top'));
+          const mM = isHp || ga(box, PM) === '1', rf = mM ? '' : ga(box, RF), isSb = !!box.classList?.contains?.('agy-scroll-bottom') || rf === 'bottom';
+          const isBub = !!(box.hasAttribute('data-user-message-bubble') || box.matches?.(BUB_SEL));
+          next.push(mkEntry(box, rect, prev, mM || isHp || isSb || isBub ? 0 : 2, br, mM, rf === 'bottom', rf === 'top'));
         }
         if (trk) nextO = mkEntry(trk, oRect, oE?.box === trk ? oE : null, 0, 999);
         pruneObs(szOffs, obsSet, ro, (el) => nextObs.has(el));

@@ -209,9 +209,10 @@ function dispose() {
   styleEl?.remove();
   syncDiffContainers();
   // The host may preserve cloned, inactive pages across route transitions.
-  for (const el of doc.querySelectorAll('[data-codex-prism-prism-box], [data-codex-prism-prism-mirror], [data-cp-stage-parent]')) {
-    for (const attr of ['data-codex-prism-prism-box','data-codex-prism-prism-mirror','data-cp-stage-parent']) el.removeAttribute(attr);
+  for (const el of doc.querySelectorAll('[data-codex-prism-prism-box], [data-codex-prism-prism-mirror], [data-codex-prism-prism-reflect], [data-cp-stage-parent], [data-cp-row-running], [data-cp-offscreen], [data-cp-caustic], [data-cp-fiber-pulse], [data-cp-liftoff-bubble]')) {
+    for (const attr of ['data-codex-prism-prism-box','data-codex-prism-prism-mirror','data-codex-prism-prism-reflect','data-cp-stage-parent','data-cp-row-running','data-cp-offscreen','data-cp-caustic','data-cp-fiber-pulse','data-cp-liftoff-bubble']) el.removeAttribute(attr);
   }
+  for (const el of doc.querySelectorAll('.cp-row-orbit, .cp-sidebar-glide-pill, .cp-liftoff-veil')) el.remove();
   for (const name of de?.getAttributeNames() || []) if (name.startsWith('data-codex-prism-')) de.removeAttribute(name);
   for (const name of [...(de?.style || [])]) if (name.startsWith('--codex-prism-')) de.style.removeProperty(name);
   for (const key of ['Version', 'Instance', 'StateRevision', 'Dispose', 'ApplyHostState', 'IncomingMedia', 'MediaError', 'UpdateState', 'UpdateLogs', 'Activity', 'Telemetry', 'HomeStats']) {

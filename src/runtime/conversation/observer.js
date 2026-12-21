@@ -1,10 +1,11 @@
 /* Codex Prism · GPL-3.0-only */
 function createConversationObserver(session, scene, activity, {
   host, historyWindow, tasks, railSel, observed, animate, paused, endScroll, wake, scheduleScan, scheduleTaskScan,
-  onTurnChange, checkView,
+  onTurnChange, checkView, onSidebarChange, onDomAdded,
 }) {
   const liveBlock = '[data-live-response-surface] :is(p,li,pre,h1,h2,h3), [data-response-update-host]';
-  const baseMarkers = composerSel + ', ' + railSel + ', ' + titlebarSel + ', [data-user-message-bubble], [data-thread-scroll-container], [data-app-shell-main-surface], [data-live-response-surface], ' + taskMarkers + ', ' + TURN_KEY_SEL;
+  const bubbleMarkers = '[data-user-message-bubble],.bg-user-message,[class*="compactMessageBubble-"],[class*="accentedBubble-"]';
+  const baseMarkers = composerSel + ', ' + railSel + ', ' + titlebarSel + ', ' + bubbleMarkers + ', [data-thread-scroll-container], [data-app-shell-main-surface], [data-live-response-surface], ' + taskMarkers + ', ' + TURN_KEY_SEL;
   const detailMarkers = baseMarkers + ',' + taskDetails;
   const containsMarker = (el, selector) => el.matches(selector) ||
     (el.firstElementChild && el.querySelector(selector));
@@ -33,6 +34,7 @@ function createConversationObserver(session, scene, activity, {
           change.addedNodes[0]?.nodeType !== 1 && change.removedNodes[0]?.nodeType !== 1) continue;
       if (change.attributeName === 'data-app-action-sidebar-thread-selected') {
         reconcileTurn();
+        onSidebarChange?.();
         continue;
       }
       // A recycled sidebar list can detach the selected row without mutating its attributes.
@@ -98,7 +100,8 @@ function createConversationObserver(session, scene, activity, {
           [...change.removedNodes].some(node=>node.nodeType===1 && containsMarker(node,taskControls))))) scheduleTaskScan();
       if (session.awaitingComposer && change.addedNodes.length && change.target.closest?.(composerSel)) scheduleScan();
       for (const el of change.addedNodes) {
-        if (el.nodeType !== 1 || el.matches('canvas,.cp-smooth-caret,.cp-atmosphere,#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-mini-vial,.cp-pulse-bar') || el.closest('#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-pulse-bar')) continue;
+        if (el.nodeType !== 1 || el.matches('canvas,.cp-smooth-caret,.cp-atmosphere,.cp-row-orbit,.cp-sidebar-glide-pill,.cp-liftoff-veil,#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-mini-vial,.cp-pulse-bar') || el.closest('#codex-prism-mascot-host,#codex-prism-vial-host,#codex-prism-home-studio-seat,.cp-pulse-bar')) continue;
+        onDomAdded?.(el);
         if (typeof syncDiffContainers === 'function' && containsMarker(el,'diffs-container,[data-search-panel]')) {
           syncDiffContainers(el);
         }
@@ -106,7 +109,7 @@ function createConversationObserver(session, scene, activity, {
           if (!checkedTurn && (el.matches(TURN_KEY_SEL) || (el.firstElementChild && !session.composer?.contains(el) && el.querySelector(TURN_KEY_SEL)))) reconcileTurn();
           if (containsMarker(el,titlebarSel)) dock?.schedulePosition();
           if(config.longChat && containsMarker(el,'[data-turn-transcript]'))historyWindow.dirty();
-          if(containsMarker(el,'[data-user-message-bubble]')) scene.rimDirty=true;
+          if(containsMarker(el,bubbleMarkers) || containsMarker(el,taskApproval)) scene.rimDirty=true;
           if(activity.scrolled && (session.composer?.contains(el) || tasks.affectsTask(change)))scheduleTaskScan();else scheduleScan();
         }
         if (moving() && !config.reduceCodexMotion && !paused() && session.streaming && count < 4 && el.matches(liveBlock) && session.pane?.contains(el) && !el.closest('[data-app-shell-active-page="false"]')) {

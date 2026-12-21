@@ -24,6 +24,9 @@ function mountPrismDock() {
   notice.setAttribute('role','status');
   notice.hidden = true;
   const panel = el('section','prism-dock',handle,head,rail,main,notice);
+  const dockFlip = typeof mountDockFlip === 'function'
+    ? mountDockFlip({ panel, rail, main })
+    : { beforeRender() {}, afterRender() {}, dispose() {} };
   panel.id='prism-panel';
   panel.setAttribute('role','dialog');
   panel.setAttribute('aria-label','Prism Dock');
@@ -395,6 +398,7 @@ function mountPrismDock() {
     lastRender=current;
     const focus=shadow.activeElement?.dataset.focus;
     const scroll=main.scrollTop;
+    dockFlip.beforeRender();
     const tabs=tabInfo();
     panel.dataset.activeTab=activeTab;
     const keep=text('固定面板','Pin dock');
@@ -427,6 +431,7 @@ function mountPrismDock() {
     if (!config.enabled && activeTab!=='system') content.unshift(button('upload',text('已暂停 · 点击恢复','Paused · Enable Prism'),()=>patchConfig({enabled:true})));
     main.replaceChildren(...content);
     main.scrollTop=scroll;
+    dockFlip.afterRender();
     if (focus) {
       const target=[...shadow.querySelectorAll('[data-focus]')].find(x=>x.dataset.focus===focus);
       (target || panel).focus({preventScroll:true});
@@ -531,6 +536,7 @@ function mountPrismDock() {
     },
     destroy() {
       clearTimeout(updateTimer); clearTimeout(busyTimer); clearTimeout(toastTimer); clearTimeout(floatToastTimer); cancelAnimationFrame(positionId);
+      dockFlip.dispose();
       visibility.disconnect(); watchedBars.clear(); slotObserver.disconnect();
       observer.disconnect(); barWatch.disconnect(); titlebar?.removeAttribute('data-codex-prism-titlebar-anchor');
       titlebar?.removeAttribute('data-cp-fixed-title');

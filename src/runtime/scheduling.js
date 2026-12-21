@@ -122,10 +122,11 @@ function mountHistoryWindow(onChange) {
     });
     return true;
   }
+  const bubbleSel='[data-user-message-bubble],.bg-user-message,[class*="compactMessageBubble-"],[class*="accentedBubble-"]';
   function bubbles(){
     if(!active)return null;
     return [...near].sort((a,b)=>ranks.get(a)-ranks.get(b))
-      .flatMap(t=>Array.from(t.querySelectorAll('[data-user-message-bubble]')));
+      .flatMap(t=>Array.from(t.querySelectorAll(bubbleSel)));
   }
   return {sync,bubbles,clear,dirty(){dirty=true;},last:()=>active?tail:null};
 }

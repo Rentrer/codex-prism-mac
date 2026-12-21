@@ -7,11 +7,84 @@ function createConversationVisuals(session, scene, activity, {
   let wakeTimer = 0, driftTimer = 0, driftFrame = 0, lastGlyph = 0;
   let pointer = null, lastPointer = 0, paneRectAt = 0;
   let lastSkimX = null, lastSkimY = null, lastSkimAt = 0, skimCarry = 0;
+  const surfaceRims = new Set();
+  const bubbleSel = '[data-user-message-bubble],.bg-user-message,[class*="compactMessageBubble-"],[class*="accentedBubble-"]';
+  const menuMirrorSel = '[role="menu"],[role="listbox"],[data-model-picker-view]';
+  const reflectCardSel = '[data-approval-pending="true"],[data-approval-request]:not([hidden]),[data-approval-prompt]:not([hidden])';
+  const scrollBottomRe = /(?:scroll\s*to\s*bottom|jump\s*to\s*(?:bottom|latest)|回到底部|滚动到底部|滾動到底部|跳到底部)/i;
+  const canSurfaceHost = el => {
+    if (!el?.isConnected || el.closest?.('#codex-prism-dock-host,#codex-prism-vial-host')) return false;
+    if (el.hasAttribute?.('data-hover-card-popup') || el.hidden || el.getAttribute?.('aria-hidden') === 'true') return false;
+    const pos = getComputedStyle(el).position;
+    if (pos === 'static') return false;
+    const r = el.getBoundingClientRect?.();
+    return Boolean(r && r.width >= 24 && r.height >= 24);
+  };
+  function clearSurfaceRims() {
+    for (const el of surfaceRims) {
+      if (el === session.composer) continue;
+      el.removeAttribute('data-codex-prism-prism-box');
+      el.removeAttribute('data-codex-prism-prism-mirror');
+      el.removeAttribute('data-codex-prism-prism-reflect');
+    }
+    surfaceRims.clear();
+  }
+  function syncSurfaceRims() {
+    const next = new Set();
+    if (config.enabled && moving() && !perfActive() && config.intensity > 0) {
+      for (const el of doc.querySelectorAll(menuMirrorSel)) {
+        if (el === session.composer || !canSurfaceHost(el)) continue;
+        setAttr(el, 'data-codex-prism-prism-box', 1);
+        setAttr(el, 'data-codex-prism-prism-mirror', 1);
+        el.removeAttribute('data-codex-prism-prism-reflect');
+        next.add(el);
+      }
+      if (session.pane?.isConnected) {
+        for (const el of session.pane.querySelectorAll(reflectCardSel)) {
+          if (el === session.composer || next.has(el) || !canSurfaceHost(el)) continue;
+          setAttr(el, 'data-codex-prism-prism-box', 1);
+          el.removeAttribute('data-codex-prism-prism-mirror');
+          setAttr(el, 'data-codex-prism-prism-reflect', 'bottom');
+          next.add(el);
+        }
+        const footerWrap = session.composer?.closest?.('[data-thread-scroll-footer]')?.parentElement;
+        if (footerWrap) {
+          for (const btn of footerWrap.querySelectorAll('button[aria-label],button[title]')) {
+            if (session.composer?.contains(btn) || next.has(btn)) continue;
+            const lbl = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''}`;
+            if (!scrollBottomRe.test(lbl) || !canSurfaceHost(btn)) continue;
+            setAttr(btn, 'data-codex-prism-prism-box', 1);
+            btn.removeAttribute('data-codex-prism-prism-mirror');
+            setAttr(btn, 'data-codex-prism-prism-reflect', 'bottom');
+            next.add(btn);
+          }
+        }
+      }
+    }
+    let changed = next.size !== surfaceRims.size;
+    for (const old of surfaceRims) {
+      if (!next.has(old)) {
+        changed = true;
+        if (old !== session.composer) {
+          old.removeAttribute('data-codex-prism-prism-box');
+          old.removeAttribute('data-codex-prism-prism-mirror');
+          old.removeAttribute('data-codex-prism-prism-reflect');
+        }
+      }
+    }
+    if (!changed) {
+      for (const n of next) if (!surfaceRims.has(n)) { changed = true; break; }
+    }
+    surfaceRims.clear();
+    for (const n of next) surfaceRims.add(n);
+    return changed;
+  }
   const cancelDraw = () => {
     if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = 0; }
     if (scene.frameId) { cancelAnimationFrame(scene.frameId); scene.frameId = 0; }
   };
   function releaseRim() {
+    clearSurfaceRims();
     scene.rim?.teardown();
     scene.rim = null;
     if (session.composer) {
@@ -21,7 +94,8 @@ function createConversationVisuals(session, scene, activity, {
   }
   function syncRim() {
     if (!session.composer || !moving() || perfActive() || !config.intensity) {scene.rimDirty=false;return releaseRim();}
-    if (scene.rim && !scene.rimDirty) return;
+    const surfacesChanged = syncSurfaceRims();
+    if (scene.rim && !scene.rimDirty && !surfacesChanged) return;
     if (paused()) {scene.rimDirty=true;return;}
     scene.rimDirty=false;
     if (!scene.rim) {
@@ -30,8 +104,9 @@ function createConversationVisuals(session, scene, activity, {
         isDestroyed: () => disposed, isDarkTheme: () => mode() === 'dark',
         motionReduced: () => !moving(), isSuspended:paused, getMinFrameGapMs:pacer.gap, getBubbles:historyWindow.bubbles,
         getActiveBox:()=>historyWindow.last()?session.composer:null,
+        getExtraBoxes:()=>surfaceRims.size?[...surfaceRims]:null,
         getAmbientIntensity: () => config.intensity / 100, getAccentTone: spectrum,
-        canMountRealCanvas: el => el === session.composer || el.hasAttribute('data-user-message-bubble') || el.classList.contains('cp-home-panel'),
+        canMountRealCanvas: el => el === session.composer || el.hasAttribute('data-user-message-bubble') || Boolean(el.matches?.(bubbleSel)) || el.classList.contains('cp-home-panel') || el.getAttribute?.('data-codex-prism-prism-mirror') === '1' || el.getAttribute?.('data-codex-prism-prism-reflect') === 'bottom',
         setAttrIfChanged: setAttr, runGuardedMut: fn => fn(), onComposerRimUpdate: mascot.light,
       });
     }
@@ -327,11 +402,14 @@ function createConversationVisuals(session, scene, activity, {
     overNav = false; navAt = 0;
     if (!moving() || paused() || perfActive()) return;
     if (!press && ev.buttons && !ev.target.closest?.('#codex-prism-mascot-host')) return;
-    // A portal can sit directly over the editor. Skip backdrop hit testing
-    // and painting while traversing its trigger, slider or menu items.
+    // A portal can sit directly over the editor. Keep 300Hz rim mirror glare active
+    // on menus and composer triggers while skipping backdrop glass and ripple hit tests.
     if (!press) {
-      if (ev.target.closest?.(menuTarget)) return;
-      scene.rim?.onPointerMove(ev);
+      const onMenuTarget = Boolean(ev.target.closest?.(menuTarget));
+      if (!onMenuTarget || surfaceRims.size > 0 || session.composer?.contains(ev.target)) {
+        scene.rim?.onPointerMove(ev);
+      }
+      if (onMenuTarget) return;
       glass.move(ev);
     }
     if (!session.pane.contains(ev.target)) return;

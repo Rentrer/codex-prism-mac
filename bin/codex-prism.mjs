@@ -52,7 +52,7 @@ async function cmdInstall() {
         { execFileSync },
         osMod,
         { appendLog },
-        { buildFailureInfo, readUpdateState, readVersionPointer, writeUpdateState, writeVersionPointer },
+        { buildFailureInfo, readUpdateState, readVersionPointer, restoreConfigBackupIfNeeded, writeUpdateState, writeVersionPointer },
       ] = await Promise.all([
         import('node:child_process'),
         import('node:os'),
@@ -66,6 +66,13 @@ async function cmdInstall() {
       if (prev?.cliPath && prev?.version && prev.version !== BASE_VERSION && fs.existsSync(prev.cliPath)) {
         appendLog(`Install health check failed for v${BASE_VERSION}; rolling back to v${prev.version}`, homeDir);
         await stopDaemonAndWait(5000, homeDir).catch(() => {});
+        const backupPath = upState.previous?.configBackupPath || prev.configBackupPath || '';
+        if (backupPath) {
+          const restoredCfg = restoreConfigBackupIfNeeded(homeDir, backupPath, { force: false });
+          if (restoredCfg.restored) {
+            appendLog(`Restored pre-upgrade config backup during emergency rollback (${restoredCfg.reason})`, homeDir);
+          }
+        }
         writeVersionPointer({ active: prev, previous: null, history: pointer.history }, homeDir);
         writeUpdateState({
           ...upState,
@@ -81,7 +88,12 @@ async function cmdInstall() {
         });
         rolledBackTo = prev.version;
       }
-    } catch {}
+    } catch (rbErr) {
+      try {
+        const { appendLog } = await import('../src/config/store.mjs');
+        appendLog(`Emergency install rollback failed: ${rbErr?.message || rbErr}`);
+      } catch {}
+    }
   }
   let launch = null;
   if (ok && flags.has('--launch')) {
@@ -170,11 +182,13 @@ async function cmdUpdate() {
     { probeCodexPackageSync },
     { createFullUpdater },
     { runRuntimeHealthCheck },
+    { touchDaemonWake },
   ] = await Promise.all([
     import('node:os'),
     import('../src/platform/codex-env.mjs'),
     import('../src/updates/full-updater.mjs'),
     import('../src/updates/health-check.mjs'),
+    import('../src/updates/state-store.mjs'),
   ]);
   const homeDir = osMod.default.homedir();
   const sub = args[1] && !args[1].startsWith('--') ? args[1] : 'status';
@@ -203,6 +217,7 @@ async function cmdUpdate() {
     version,
     confirmBusy: flags.has('--confirm-busy'),
   });
+  touchDaemonWake(homeDir);
   const state = updater.state();
   console.log(JSON.stringify({ ok: res?.ok !== false && state.lifecycle !== 'failed', result: res, state }, null, 2));
   if (res?.ok === false || state.lifecycle === 'failed') process.exitCode = 1;

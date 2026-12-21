@@ -477,7 +477,7 @@ svg { flex:none; }
   white-space:pre-wrap; overflow-wrap:anywhere; user-select:text;
 }
 .update-floating-toast {
-  position:fixed; top:calc(var(--dock-titlebar-inset, 44px) + 10px); right:16px; z-index:9990;
+  position:fixed; top:calc(var(--dock-titlebar-inset, 44px) + 10px); right:16px; z-index:10000;
   display:flex; align-items:center; gap:10px; max-width:min(380px,calc(100vw - 32px));
   padding:9px 10px 9px 14px; border-radius:12px;
   background:color-mix(in srgb,var(--dock-solid) 95%,transparent);

@@ -114,6 +114,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}, io = connection
     return { busy, typing, windowCount };
   }
   let lastDiskCheckAt = Date.now();
+  let forceDiskSync = false;
   let lastAutoCheckTickAt = 0;
   let pendingHealthTriggered = false;
   const discovery = new AbortController();
@@ -160,7 +161,10 @@ export async function runDaemon({ homeDir = os.homedir() } = {}, io = connection
     watcher = fs.watch(paths.root, (_,name)=>{
       if (stopping) return;
       if (!name || name === path.basename(paths.stopFlagFile)) checkStop();
-      if (!stopping && name === path.basename(paths.wakeFile)) wakePoll(FAST_WINDOW_MS);
+      if (!stopping && name === path.basename(paths.wakeFile)) {
+        forceDiskSync = true;
+        wakePoll(FAST_WINDOW_MS);
+      }
     });
     watcher.on('error',()=>watcher.close());
   } catch {}
@@ -214,29 +218,30 @@ export async function runDaemon({ homeDir = os.homedir() } = {}, io = connection
       // Leave worker startup to the mounted window and Home Studio requests.
       if (endpoint.reachable) fastUntil = Math.max(fastUntil, Date.now() + 10000);
     }
-    if (Date.now() - lastDiskCheckAt >= 20000) {
-      lastDiskCheckAt = Date.now();
-      const nextUpdateMtime = readUpdateStateMtime();
-      if (nextUpdateMtime && nextUpdateMtime !== lastPersistedUpdateMtime) {
-        lastPersistedUpdateMtime = nextUpdateMtime;
-        const synced = updater.reloadPersistedState();
-        for (const entry of sessions.values()) if (entry.ready && !entry.session.closed) {
-          showUpdate(entry, synced, false);
-        }
+    const nextUpdateMtime = readUpdateStateMtime();
+    if (nextUpdateMtime && nextUpdateMtime !== lastPersistedUpdateMtime) {
+      lastPersistedUpdateMtime = nextUpdateMtime;
+      const synced = updater.reloadPersistedState();
+      for (const entry of sessions.values()) if (entry.ready && !entry.session.closed) {
+        showUpdate(entry, synced, false);
       }
-      void updater.checkDiskUpgrade();
+    }
+    if (forceDiskSync || Date.now() - lastDiskCheckAt >= 20000) {
+      forceDiskSync = false;
+      lastDiskCheckAt = Date.now();
+      updater.checkDiskUpgrade().catch(err => appendLog(`Disk upgrade check error: ${err?.message || err}`, homeDir));
     }
     const curUpdateState = updater.state();
     if (curUpdateState.pendingHealthCheck && !pendingHealthTriggered && Date.now() - startedAt >= 1500) {
       pendingHealthTriggered = true;
-      void updater.completePendingHealthCheck();
+      updater.completePendingHealthCheck().catch(err => appendLog(`Post-restart health check error: ${err?.message || err}`, homeDir));
     }
     if (curUpdateState.lifecycle === 'waiting-for-idle' || curUpdateState.taskContext?.deferredAutoCheck) {
       await syncTaskActivity();
     } else if (cfg.autoCheckUpdates && Date.now() - startedAt >= 30000 && Date.now() - lastAutoCheckTickAt >= 60000) {
       lastAutoCheckTickAt = Date.now();
       await syncTaskActivity();
-      void updater.autoCheck();
+      updater.autoCheck().catch(err => appendLog(`Auto-check error: ${err?.message || err}`, homeDir));
     }
     let nextPollMs = POLL_MS;
     if (!endpoint.reachable) {

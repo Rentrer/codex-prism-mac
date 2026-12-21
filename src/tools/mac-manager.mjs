@@ -26,7 +26,7 @@ import { BASE_VERSION } from '../runtime/bundle-compiler.mjs';
 import { createFullUpdater } from '../updates/full-updater.mjs';
 import { runRuntimeHealthCheck } from '../updates/health-check.mjs';
 import { selectReleaseNote } from '../updates/manifest.mjs';
-import { readUpdateState } from '../updates/state-store.mjs';
+import { readUpdateState, touchDaemonWake } from '../updates/state-store.mjs';
 import { probeCodexCompat } from './probe-codex-compat.mjs';
 
 const ISSUE_LABELS = Object.freeze({
@@ -425,10 +425,45 @@ async function doDoctorAndAutoFix(rl) {
   }
 }
 
+function formatTerminalBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
+function formatTerminalEta(sec) {
+  if (!Number.isFinite(sec) || sec <= 0) return '';
+  if (sec < 60) return `剩余约 ${Math.round(sec)}s`;
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  return s > 0 ? `剩余约 ${m}m ${s}s` : `剩余约 ${m}m`;
+}
+
+export function renderDownloadProgressLine(st) {
+  const pct = Math.max(0, Math.min(100, Number(st?.progress) || 0));
+  const width = 20;
+  const filled = Math.round((pct / 100) * width);
+  const bar = '█'.repeat(filled) + '░'.repeat(width - filled);
+  const sizePart = `${formatTerminalBytes(st?.bytes || 0)}${st?.totalBytes ? ` / ${formatTerminalBytes(st.totalBytes)}` : ''}`;
+  const speedPart = st?.speedBps > 0 ? ` · ${formatTerminalBytes(st.speedBps)}/s` : '';
+  const etaPart = st?.etaSeconds > 0 ? ` · ${formatTerminalEta(st.etaSeconds)}` : '';
+  return `  下载 [${bar}] ${String(pct).padStart(3, ' ')}%  ${sizePart}${speedPart}${etaPart}`;
+}
+
 async function doCheckAndUpgrade(rl) {
-  const c = makeAnsi(Boolean(process.stdout.isTTY));
+  const isTty = Boolean(process.stdout.isTTY);
+  const c = makeAnsi(isTty);
   const origin = detectInstallOrigin();
   const homeDir = os.homedir();
+  let showingProgressLine = false;
+  let lastLoggedPhase = '';
+  const flushProgressLine = () => {
+    if (showingProgressLine) {
+      process.stdout.write('\n');
+      showingProgressLine = false;
+    }
+  };
   const updater = createFullUpdater({
     homeDir,
     origin,
@@ -437,6 +472,30 @@ async function doCheckAndUpgrade(rl) {
       try { return probeCodexPackageSync({ homeDir })?.version || ''; } catch { return ''; }
     },
     healthCheckImpl: (opts) => runRuntimeHealthCheck(opts),
+    notify(st) {
+      if (st?.phase === 'downloading') {
+        const line = renderDownloadProgressLine(st);
+        if (isTty) {
+          process.stdout.write(`\r\x1b[2K${c.cyan(line)}`);
+          showingProgressLine = true;
+        } else if (st.progress === 100 || lastLoggedPhase !== 'downloading') {
+          console.log(line);
+        }
+        lastLoggedPhase = 'downloading';
+        return;
+      }
+      flushProgressLine();
+      if (st?.phase && st.phase !== lastLoggedPhase && ['verifying', 'applying', 'restarting', 'health-check'].includes(st.phase)) {
+        const phaseLabels = {
+          verifying: '▶ 正在校验签名、哈希与界面代码...',
+          applying: '▶ 正在切换版本并热重载守护进程...',
+          restarting: '▶ 正在等待新版守护进程接管...',
+          'health-check': '▶ 正在执行更新后运行健康检查...',
+        };
+        if (phaseLabels[st.phase]) console.log(c.dim(phaseLabels[st.phase]));
+      }
+      lastLoggedPhase = st?.phase || '';
+    },
   });
   const before = updater.state();
 
@@ -525,6 +584,8 @@ async function doCheckAndUpgrade(rl) {
   }
   console.log(c.cyan(`▶ 正在下载/校验并应用 v${st.available}...`));
   const applyRes = await updater.command(null, { action: 'apply', version: st.available, confirmBusy: true });
+  flushProgressLine();
+  touchDaemonWake(homeDir);
   const after = updater.state();
   if (applyRes?.ok && after.lifecycle === 'succeeded') {
     console.log(c.green(`✅ 升级完成，后台已接管 v${st.available}。`));
@@ -538,6 +599,8 @@ async function doCheckAndUpgrade(rl) {
   if (code === 'dirty') {
     console.log(c.yellow('⚠️ 检测到 Git 工作区有未提交修改。Prism 没有改动你的文件。'));
     console.log(c.dim('   可在仓库目录执行: git status --short'));
+  } else if (code === 'disk-space') {
+    console.log(c.red(`❌ 磁盘可用空间不足：${after.error?.detail || ''}`));
   } else if (['signature', 'checksum', 'manifest'].includes(code)) {
     console.log(c.red('❌ 更新包校验失败。文件已删除，当前版本没有变化。'));
     console.log(c.dim(`   发布页: ${after.releaseUrl}`));

@@ -276,7 +276,8 @@ function mountPrismDock() {
     if (ui.update?.phase !== state?.phase) ui.modalRollbackConfirm = false;
     ui.update=state;
     const isSkipped = Boolean(state?.skippedVersion && state.available && state.skippedVersion === state.available);
-    const readyUpdate = ['available','ready','waiting-for-idle'].includes(state?.phase) && state.available && !isSkipped;
+    const isSnoozed = Boolean(state?.snoozed || (state?.snoozeUntil && Date.now() < state.snoozeUntil));
+    const readyUpdate = ['available','ready','waiting-for-idle'].includes(state?.phase) && state.available && !isSkipped && !isSnoozed;
     setAttr(opener, 'data-update-ready', readyUpdate ? '1' : null);
     const shortcutHint = isMac ? '⌥ + ⇧ + P' : 'Alt + Shift + P';
     opener.title = readyUpdate
@@ -347,6 +348,10 @@ function mountPrismDock() {
     if(!sendHost(payload)) updateState({...ui.update,phase:'offline'});
   }
   function toast(message,actionLabel,run) {
+    if (modalOpen || !open) {
+      showFloatingUpdateToast(message, actionLabel, run);
+      return;
+    }
     clearTimeout(toastTimer);
     notice.hidden=false;
     notice.replaceChildren(el('span','',message));

@@ -32,6 +32,7 @@ import {
   buildProxyChildEnv,
   clearSystemProxyCache,
   createProxyAwareFetch,
+  parseProxyUrl,
   parseScutilProxyOutput,
   resolveProxyForUrl,
 } from '../src/updates/proxy-fetch.mjs';
@@ -1069,3 +1070,119 @@ test('modal disk-space phase renders Retry/Dismiss buttons, floating toast z-ind
   assert.match(cliSrc, /restoreConfigBackupIfNeeded/);
   assert.match(cliSrc, /Emergency install rollback failed/);
 });
+
+test('parseProxyUrl normalizes socks schemes and preserves credentials in url', () => {
+  const socks = parseProxyUrl('socks://127.0.0.1:1080');
+  assert.equal(socks.protocol, 'socks5:');
+  assert.equal(socks.url, 'socks5://127.0.0.1:1080');
+
+  const socks5h = parseProxyUrl('socks5h://user%40org:p%40ss@127.0.0.1:1081');
+  assert.equal(socks5h.protocol, 'socks5:');
+  assert.equal(socks5h.username, 'user@org');
+  assert.equal(socks5h.password, 'p@ss');
+  assert.equal(socks5h.url, 'socks5://user%40org:p%40ss@127.0.0.1:1081');
+
+  const authHttp = parseProxyUrl('https://alice:s%3Aecret@proxy.example.com:8443');
+  assert.equal(authHttp.protocol, 'https:');
+  assert.equal(authHttp.url, 'https://alice:s%3Aecret@proxy.example.com:8443');
+
+  const ipv6 = parseProxyUrl('http://[::1]:8080');
+  assert.equal(ipv6.host, '::1');
+  assert.equal(ipv6.url, 'http://[::1]:8080');
+});
+
+test('proxy-fetch forwards plain http:// target through an https:// proxy with TLS verification', async (t) => {
+  const certDir = makeTempDir(t, 'prism-https-proxy-');
+  const keyFile = path.join(certDir, 'proxy.tmp');
+  const certFile = path.join(certDir, 'proxy-cert.tmp');
+  execFileSync('/usr/bin/openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+    '-keyout', keyFile, '-out', certFile,
+    '-days', '1', '-subj', '/CN=127.0.0.1',
+    '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost',
+  ], { stdio: 'ignore' });
+  const proxyKey = fs.readFileSync(keyFile);
+  const proxyCert = fs.readFileSync(certFile);
+
+  let seenUrl = '';
+  let seenAuth = '';
+  const httpsProxy = https.createServer({ key: proxyKey, cert: proxyCert }, (req, res) => {
+    seenUrl = req.url;
+    seenAuth = req.headers['proxy-authorization'] || '';
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ proxied: true, target: req.url }));
+  });
+  await new Promise(r => httpsProxy.listen(0, '127.0.0.1', r));
+  t.after(() => { httpsProxy.closeAllConnections?.(); httpsProxy.close(); });
+  const proxyPort = httpsProxy.address().port;
+
+  const pFetch = createProxyAwareFetch({
+    env: { HTTP_PROXY: `https://alice:secret@127.0.0.1:${proxyPort}` },
+    bypassLoopback: false,
+    proxyTlsOptions: { ca: proxyCert },
+  });
+  const res = await pFetch('http://example.test/release.zip');
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.proxied, true);
+  assert.equal(seenUrl, 'http://example.test/release.zip');
+  assert.equal(seenAuth, `Basic ${Buffer.from('alice:secret').toString('base64')}`);
+
+  // Untrusted self-signed HTTPS proxy cert must fail without being marked transient
+  const strictFetch = createProxyAwareFetch({
+    env: { HTTP_PROXY: `https://127.0.0.1:${proxyPort}` },
+    bypassLoopback: false,
+  });
+  await assert.rejects(
+    strictFetch('http://example.test/release.zip'),
+    (err) => err.transient === false
+  );
+});
+
+test('downloader retries transient failures with exponential backoff and jitter', async (t) => {
+  const payload = crypto.randomBytes(1024);
+  const sha256 = crypto.createHash('sha256').update(payload).digest('hex');
+  const asset = {
+    kind: 'zip',
+    platform: 'darwin',
+    name: 'Codex-Prism-macOS-v0.4.0.zip',
+    url: `https://github.com/${PROJECT}/releases/download/v0.4.0/Codex-Prism-macOS-v0.4.0.zip`,
+    size: payload.byteLength,
+    sha256,
+  };
+
+  const homeDir = makeTempDir(t, 'prism-backoff-');
+  const recordedDelays = [];
+  let attempts = 0;
+  const randomSeq = [0.2, 0.8];
+  let randIdx = 0;
+
+  const res = await downloadAndVerifyAsset({
+    homeDir,
+    asset,
+    version: '0.4.0',
+    retryDelayMs: 100,
+    maxAttemptsPerSource: 3,
+    sleepImpl: async (ms) => { recordedDelays.push(ms); },
+    randomImpl: () => randomSeq[randIdx++] ?? 0.5,
+    request: async () => {
+      attempts++;
+      if (attempts < 3) {
+        const err = new TypeError('fetch failed');
+        err.cause = { code: 'ECONNRESET' };
+        throw err;
+      }
+      return new Response(payload, { status: 200, headers: { 'content-length': String(payload.byteLength) } });
+    },
+  });
+
+  assert.equal(res.sha256, sha256);
+  assert.equal(attempts, 3);
+  assert.equal(recordedDelays.length, 2);
+  // Attempt 0: base = 100 * 2^0 = 100, with jitter factor in [0.5, 1.5] -> 100 * (0.5 + 0.2) = 70
+  // Attempt 1: base = 100 * 2^1 = 200, with jitter factor -> 200 * (0.5 + 0.8) = 260
+  assert.ok(recordedDelays[1] > recordedDelays[0], `Expected exponential growth: ${JSON.stringify(recordedDelays)}`);
+  assert.equal(recordedDelays[0], 70);
+  assert.equal(recordedDelays[1], 260);
+});
+

@@ -186,13 +186,20 @@ export function parseProxyUrl(rawProxy) {
   const defaultPort = protocol === 'https:' ? 443 : (protocol.startsWith('socks') ? 1080 : 8080);
   const port = Number(parsed.port || defaultPort);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+  const normalizedProtocol = protocol === 'socks:' || protocol === 'socks5h:' ? 'socks5:' : protocol;
+  const username = parsed.username ? decodeURIComponent(parsed.username) : '';
+  const password = parsed.password ? decodeURIComponent(parsed.password) : '';
+  const authPrefix = (username || password)
+    ? `${encodeURIComponent(username)}${password ? ':' + encodeURIComponent(password) : ''}@`
+    : '';
+  const urlHost = host.includes(':') ? `[${host}]` : host;
   return {
-    protocol: protocol === 'socks:' || protocol === 'socks5h:' ? 'socks5:' : protocol,
+    protocol: normalizedProtocol,
     host,
     port,
-    username: parsed.username ? decodeURIComponent(parsed.username) : '',
-    password: parsed.password ? decodeURIComponent(parsed.password) : '',
-    url: `${protocol}//${host}:${port}`,
+    username,
+    password,
+    url: `${normalizedProtocol}//${authPrefix}${urlHost}:${port}`,
   };
 }
 
@@ -584,15 +591,21 @@ async function fetchViaProxy(targetUrl, init, proxy, { tlsOptions = {}, proxyTls
   const targetPort = Number(u.port || (isHttps ? 443 : 80));
 
   let tunnelSocket = null;
+  let isTunneled = false;
   try {
     if (proxy.protocol === 'socks5:') {
       const rawSock = await openSocks5Tunnel(proxy, targetHost, targetPort, { signal });
       tunnelSocket = isHttps
         ? await upgradeTunnelToTls(rawSock, targetHost, { signal, tlsOptions })
         : rawSock;
+      isTunneled = true;
     } else if (isHttps) {
       const rawSock = await openHttpConnectTunnel(proxy, targetHost, targetPort, { signal, proxyTlsOptions });
       tunnelSocket = await upgradeTunnelToTls(rawSock, targetHost, { signal, tlsOptions });
+      isTunneled = true;
+    } else if (proxy.protocol === 'https:') {
+      // Connect TLS directly to proxy.host so certificate identity verifies the proxy, not the target Host header.
+      tunnelSocket = await connectSocket(proxy, { signal, tlsOptions: proxyTlsOptions });
     }
 
     return await new Promise((resolve, reject) => {
@@ -608,12 +621,12 @@ async function fetchViaProxy(targetUrl, init, proxy, { tlsOptions = {}, proxyTls
         Connection: 'close',
         ...reqHeaders,
       };
-      if (!tunnelSocket && (proxy.username || proxy.password)) {
+      if (!isTunneled && (proxy.username || proxy.password)) {
         const token = Buffer.from(`${proxy.username}:${proxy.password}`, 'utf8').toString('base64');
         headers['Proxy-Authorization'] = `Basic ${token}`;
       }
 
-      const reqOpts = tunnelSocket
+      const reqOpts = isTunneled
         ? {
             protocol: 'http:',
             host: u.hostname,
@@ -624,13 +637,13 @@ async function fetchViaProxy(targetUrl, init, proxy, { tlsOptions = {}, proxyTls
             createConnection: () => tunnelSocket,
           }
         : {
-            protocol: proxy.protocol,
+            protocol: 'http:',
             host: proxy.host,
             port: proxy.port,
             method,
             path: u.toString(),
             headers,
-            agent: false,
+            ...(tunnelSocket ? { createConnection: () => tunnelSocket } : { agent: false }),
           };
 
       const req = http.request(reqOpts);

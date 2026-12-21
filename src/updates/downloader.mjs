@@ -443,6 +443,10 @@ export async function downloadAndVerifyAsset({
   minFreeBytes,
   statfsSyncImpl = fs.statfsSync,
   retryDelayMs = 300,
+  maxRetryDelayMs = 10000,
+  maxAttemptsPerSource = 2,
+  sleepImpl = (ms, opts) => wait(ms, undefined, opts),
+  randomImpl = Math.random,
   onProgress,
 } = {}) {
   if (!asset || !validSafeAssetName(asset.name) || !validSha256(asset.sha256) || !Number.isInteger(asset.size) || asset.size <= 0) {
@@ -495,8 +499,9 @@ export async function downloadAndVerifyAsset({
   let lastTransientErr = null;
   const attempts = [];
 
+  const attemptsLimit = Math.max(1, Number(maxAttemptsPerSource) || 2);
   for (const source of ordered) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < attemptsLimit; attempt++) {
       try {
         downloadInfo = await downloadFromSingleSource({
           source,
@@ -530,8 +535,11 @@ export async function downloadAndVerifyAsset({
           throw Object.assign(err, { attempts });
         }
         lastTransientErr = err;
-        if (attempt === 0) {
-          try { await wait(retryDelayMs, undefined, { signal }); } catch {
+        if (attempt + 1 < attemptsLimit) {
+          const base = Math.min(maxRetryDelayMs, Math.max(0, retryDelayMs) * (2 ** attempt));
+          const rand = Math.min(1, Math.max(0, Number(randomImpl()) || 0));
+          const delayMs = Math.round(base * (0.5 + rand));
+          try { await sleepImpl(delayMs, { signal }); } catch {
             throw makeUpdateError('paused', 'Download paused', { paused: true, partPath });
           }
           continue;

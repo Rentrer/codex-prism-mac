@@ -4,7 +4,7 @@
 
 Track daily token usage, remaining context and task progress inside Codex Desktop. Add a video wallpaper or let pixel companions wander along the composer.
 
-**[Download Codex Prism v0.3.0 for macOS (ZIP, 26.6 MiB)](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/Codex-Prism-macOS-v0.3.0.zip)**
+**[Download Codex Prism v0.3.1 for macOS (ZIP, 26.5 MiB)](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.1/Codex-Prism-macOS-v0.3.1.zip)**
 
 [Install](#install) · [Upgrade](#upgrade) · [New features](#new-features) · [Troubleshooting](#troubleshooting) · [Uninstall](#uninstall)
 
@@ -13,38 +13,38 @@ This unofficial extension loads its interface through a local debugging connecti
 ## Install
 
 1. **Check for Codex and Node.js 22 or newer.** Make sure the [Codex desktop app for Mac](https://developers.openai.com/codex/app/) opens. If you need Node.js, choose **LTS** and **macOS Installer (.pkg)** on the [Node.js download page](https://nodejs.org/en/download) and run the installer. Unsure what you have? Continue to the next step. The manager checks your Node.js version.
-2. **Unzip and keep the entire folder.** Double-click the downloaded `Codex-Prism-macOS-v0.3.0.zip`. If your browser unzipped it, look for `codex-prism-mac`. Copy that folder in Finder, press **⇧⌘H** to open your home folder and paste it there. Keep this copy in place after setup. The launcher still uses it.
-3. **Open the copy you just made and double-click `Codex-Prism-Manager.command`.** Terminal opens with a Chinese menu. Type **1** and press Return to install and launch. If asked to restart Codex, save your work first. Type **n** to postpone the restart.
-4. **Check the result.** In Codex, press **⌥ ⇧ P** (Option + Shift + P) or click the prism in the title bar. In Prism Dock, open **System → Software updates** and check for **v0.3.0**.
+2. **Unzip the downloaded package.** Double-click `Codex-Prism-macOS-v0.3.1.zip` (or open the auto-extracted `codex-prism-mac` folder). During setup, Prism copies its managed runtime into `~/.codex-prism/update/versions/`, so you can safely delete the ZIP and unzipped folder afterward. Your settings and wallpapers always stay in `~/.codex-prism/`.
+3. **Open the extracted folder and double-click `Codex-Prism-Manager.command`.** Terminal opens with a Chinese menu. Type **1** and press Return to install and launch. If asked to restart Codex, save your work first. Type **n** to postpone the restart.
+4. **Check the result.** In Codex, press **⌥ ⇧ P** (Option + Shift + P) or click the prism in the title bar. In Prism Dock, open **System → Software updates** and check for **v0.3.1**.
 
 For everyday use, press **⌘ Space** and open **Codex (Prism)**. Type **0** to exit the manager once setup is complete.
 
 ## Upgrade
 
-**Coming from v0.2.1 or v0.2.2?** Get the [full ZIP](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/Codex-Prism-macOS-v0.3.0.zip). The old UI updater cannot upgrade the background service. **You can upgrade without uninstalling.** Your settings and wallpapers live in `~/.codex-prism/`.
+**Coming from v0.3.0 or earlier?** Download the [v0.3.1 full ZIP](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.1/Codex-Prism-macOS-v0.3.1.zip) once to migrate to the managed runtime under `~/.codex-prism/update/versions/`. **You can upgrade without uninstalling.** Your settings and wallpapers live in `~/.codex-prism/`.
 
-**If you used a ZIP or are unsure**, create a separate folder such as `Prism-0.3.0` in your home folder and extract the download there. Double-click `Codex-Prism-Manager.command` **in the new folder**, type **1** and press Return. Check the version as in step 4 above. Leave the old files where they are. For an existing Git checkout, follow the [upgrade guide](./UPDATES.md).
+**If you used a ZIP or are unsure**, extract the download, double-click `Codex-Prism-Manager.command` **in the new folder**, type **1** and press Return, then check **v0.3.1** in Prism Dock. After setup completes, you can delete the downloaded ZIP and extracted folder. For an existing Git checkout, follow the [upgrade guide](./UPDATES.md).
 
-**For future updates**, press **⌥ ⇧ P** and choose **System → Software updates → Check for updates** or choose **4** in the manager.
+**For future updates from v0.3.1 onward**, press **⌥ ⇧ P** and choose **System → Software updates → Check for updates**, choose **4** in the manager, or run `node bin/codex-prism.mjs update apply`.
 
 | How you installed Prism | When Prism Dock finds an update |
 | --- | --- |
-| ZIP download | Click **Release notes**, download the full ZIP and choose **1** in the new folder’s manager. Checking for updates leaves your files in place. |
-| Git checkout | Click **Upgrade to** and confirm. Updates require a clean checkout and a fast-forward merge. |
-| Existing Homebrew installation | Confirm the upgrade when your formula provides the new version. If you used Homebrew only for Node.js and downloaded Prism as a ZIP, follow the ZIP steps. |
+| Managed ZIP download (v0.3.1+) | Click **Install update** in the standalone update modal (or choose **Skip this version** / **Remind me later**). Downloads with pause/resume and macOS system proxy support, verifies the Ed25519 signature and SHA-256 checksum, runs 8-point health checks, and hot-reloads without quitting Codex — rolling back automatically if anything fails. |
+| Git checkout | Click **Upgrade to** and confirm. Updates require a clean checkout and a fast-forward merge, protecting uncommitted local edits. |
+| Existing Homebrew installation | Confirm the upgrade when your formula provides the new version. If you used Homebrew only for Node.js and downloaded Prism as a ZIP, follow the managed ZIP steps. |
 
 ## New features
 
-| v0.3.0 | Try it |
+| v0.3.1 | Try it |
 | --- | --- |
-| Home Studio | Choose **Look → Home layout → Studio**. Click a day on the heatmap for an hourly breakdown and the split between main sessions and subagents. Filter by project. |
-| Context vial | Click the percentage beside the composer for usable capacity, compaction threshold, time to first token, output speed, request and session cache rates, and available five-hour and weekly quotas. |
-| Task Island | Hover during a task and click to pin. Follow plan progress, tool calls, changed files and the speed graph. Readings stay separate by host and chat when switching threads or waking your Mac. |
-| Companions and weather | Under **Pets → Atmosphere weather**, pick blossoms, leaves, light rain, fireflies or snow, or follow Little World automatically. Previous snow preferences carry over. Outfits stay independent. |
-| Appearance and performance | Try the live theme preview, layered bubbles and glass menus. The single-line caret stays centered on Home and in chats. Long threads need fewer repaints, and MacBooks can reduce effects on battery. |
-| macOS manager | Type **2** to launch or restart, **3** for diagnostics or **4** to check for updates. The interface and background service now upgrade together. |
+| Signed in-app updates & managed install | Open **System → Software updates** for aggregated multi-version notes, **Skip this version**, one-click Ed25519 + SHA-256 verified downloads (with pause/resume and macOS system proxy support), hot-reload without quitting Codex, 8-point post-update health checks, and automatic rollback. |
+| Post-Codex-update recovery | If Codex self-updates and restarts without Prism attached, the background service detects the bare relaunch and offers a one-click macOS prompt (defaulting to **No**, never force-killing Codex) to relaunch with Prism automatically once you quit Codex cleanly. |
+| Faster startup & rendering polish | Cross-pane reuse for glow, ripples, companions, weather and glass; compacted CSS and deferred first-paint optics; CSS-zoom-safe Context Vial popovers; transparent comment-overlay isolation; and adaptive typing/IME deferral without interrupting video when input priority is off. |
+| Home Studio & Context vial | Choose **Look → Home layout → Studio** for 182/365-day heatmaps and hourly main/subagent breakdowns. Click the composer context readout (Physical Vial, Minimal Bar, or Quota Strip) for usable window, auto-compact threshold, TTFT, TPS, cache hit rates, and 5h/weekly quotas. |
+| Task Island, companions & weather | Hover during a task and click to pin plan progress, tool calls, changed files and speed curve. Under **Pets → Atmosphere weather**, pick blossoms, leaves, rain, fireflies or snow, or follow Little World automatically. |
+| macOS manager & CLI | Type **2** to launch or restart, **3** for diagnostics or **4** to update. Manage updates from Terminal with `node bin/codex-prism.mjs update status\|check\|apply\|skip\|rollback`. |
 
-[Full release notes](https://github.com/Rentrer/codex-prism-mac/releases/tag/v0.3.0) · [Compare with v0.2.2](https://github.com/Rentrer/codex-prism-mac/compare/v0.2.2...v0.3.0)
+[Full release notes](https://github.com/Rentrer/codex-prism-mac/releases/tag/v0.3.1) · [Compare with v0.3.0](https://github.com/Rentrer/codex-prism-mac/compare/v0.3.0...v0.3.1)
 
 ## Live macOS Screenshots
 
@@ -65,11 +65,11 @@ For everyday use, press **⌘ Space** and open **Codex (Prism)**. Type **0** to 
 
 | What you see | What to do |
 | --- | --- |
-| Several downloads on the release page | Choose `Codex-Prism-macOS-v0.3.0.zip`. You can skip GitHub’s `Source code` archives. Use [SHA256SUMS.txt](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/SHA256SUMS.txt) to [verify the download](./UPDATES.md). |
+| Several downloads on the release page | Choose `Codex-Prism-macOS-v0.3.1.zip`. You can skip GitHub’s `Source code` archives. Use [SHA256SUMS.txt](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.1/SHA256SUMS.txt) to [verify the download](./UPDATES.md). |
 | Node.js is missing or outdated | Install [Node.js LTS](https://nodejs.org/en/download), then reopen the manager. ZIP users can skip Git, Homebrew and `npm install`. |
 | macOS blocks the manager | Check that you downloaded it from this repository’s release page. If the only warning concerns an unidentified developer and you trust the file, follow [Apple’s instructions](https://support.apple.com/en-us/102445). Stop if macOS reports damage or malware. |
-| Codex opens without the prism | Save your work, fully quit Codex with **⌘Q**, then open **Codex (Prism)**. If needed, type **3** in the manager for diagnostics or **8** for recent logs. |
-| You moved the folder or still see an older version | Put the full new folder in a permanent location. Run the manager from there and choose **1** to register its new path. |
+| Codex opens without the prism (or after a Codex self-update) | If Prism shows the post-update recovery dialog, choose **Yes** and quit Codex cleanly with **⌘Q** so Prism relaunches it automatically; or quit with **⌘Q** and open **Codex (Prism)** manually. If needed, type **3** in the manager for diagnostics or **8** for recent logs. |
+| You moved the folder or still see an older version | Managed ZIP installs (v0.3.1+) run from `~/.codex-prism/update/versions/`, so deleting or moving the original download folder is safe. If you installed from a Git checkout and moved it, run the manager from the new folder and choose **1** to re-register its path. |
 | The original context ring disappeared | Turn off **Look → Hide native context ring**. This setting is independent of **Context vial**. |
 
 ## Uninstall
@@ -198,11 +198,11 @@ Full Prism runs scripts through a local debugging interface. It is unofficial an
 
 ## Prism Spectrum, the video wallpaper from the demo
 
-[![Blue and violet light trails in Prism Spectrum](./assets/spectrum/preview.jpg)](https://raw.githubusercontent.com/Rentrer/codex-prism-mac/v0.3.0/assets/spectrum/Prism-Spectrum.mp4)
+[![Blue and violet light trails in Prism Spectrum](./assets/spectrum/preview.jpg)](https://raw.githubusercontent.com/Rentrer/codex-prism-mac/v0.3.1/assets/spectrum/Prism-Spectrum.mp4)
 
 Press **`⌥ + ⇧ + P`** (`Option + Shift + P`), open **Gallery → Scenes**, and select **Prism Spectrum** at the top (click a selected wallpaper again to turn it off). It plays silently offline and leaves all 16 local import slots available. Prism buffers the start of the next loop in advance for continuous motion.
 
-[Download the seamless loop (MP4, 1920 × 1080, 60 fps, 12 seconds, about 18 MB)](https://raw.githubusercontent.com/Rentrer/codex-prism-mac/v0.3.0/assets/spectrum/Prism-Spectrum.mp4). On older versions, use the import button in **Gallery** to open the file.
+[Download the seamless loop (MP4, 1920 × 1080, 60 fps, 12 seconds, about 18 MB)](https://raw.githubusercontent.com/Rentrer/codex-prism-mac/v0.3.1/assets/spectrum/Prism-Spectrum.mp4). On older versions, use the import button in **Gallery** to open the file.
 
 To match the demo, choose **Obsidian**, enable **Wallpaper colors**, and set Refraction to 94% and Intensity to 81%. In **Gallery**, set Tint to 9%, Blur to 0 px, Panels to 39%, Bubbles to 54%, and Chat mask to 3%.
 
@@ -235,10 +235,10 @@ Alternatively, run `npm run install:codex` followed by `npm run launch`. Check t
 <summary>Ask a local AI assistant to help install Prism (copy this prompt)</summary>
 
 ```text
-Help me install the v0.3.0 release of https://github.com/Rentrer/codex-prism-mac on macOS.
+Help me install the v0.3.1 release of https://github.com/Rentrer/codex-prism-mac on macOS.
 Check for Codex Desktop and Node.js 22+. Explain missing dependencies before changing system settings.
-Verify the full ZIP with SHA-256 and extract it to a new permanent directory. Preserve existing checkouts and official app files.
-Run npm run install:codex in the extracted folder, then check npm run doctor and npm run status.
+Verify the full ZIP with SHA-256 and extract it to a temporary directory. Preserve existing checkouts and official app files.
+Run npm run install:codex in the extracted folder (it installs a managed runtime under ~/.codex-prism/update/versions/), then check npm run doctor and npm run status.
 Do not quit or restart a running Codex session. Explain how I can open Codex (Prism) and check the version.
 ```
 
@@ -250,18 +250,17 @@ Do not quit or restart a running Codex session. Explain how I can open Codex (Pr
 ## Development & Verification
 
 ```bash
-npm test            # Unit tests (schema, CDP target filter, runtime bundle syntax, privacy gate)
+npm test            # Unit tests (schema, CDP target filter, updater, recovery, runtime bundle syntax, privacy gate)
 npm run test:gates  # Privacy, security, and GPL-3.0 / NOTICE compliance check
 npm run probe       # Read-only Codex Desktop DOM & CSS token probe
 ```
 
 ### Optional browser regression tests
 
-The renderer suite uses `playwright-core` and a Chromium browser. Set `PRISM_BROWSER_PATH` (for example `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`) if Microsoft Edge is not installed. Tests use an isolated sample page and have no access to Codex conversations.
+The renderer and CSS suites use `playwright-core` and auto-detect Playwright's bundled Chromium or an installed macOS Chromium browser (Google Chrome, Microsoft Edge, Brave, or Chromium). Set `PRISM_BROWSER_PATH` to override the executable path. Tests use an isolated sample page and have no access to Codex conversations.
 
 ```bash
 npm install --no-save --package-lock=false playwright-core@1.66.0
-export PRISM_BROWSER_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 npm run test:renderer
 npm run test:css     # Run only the CSS performance regression
 ```

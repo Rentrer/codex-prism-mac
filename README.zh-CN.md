@@ -4,7 +4,7 @@
 
 在 Codex 桌面端查看每天的用量、当前对话的上下文占比和任务进度。还可以换上动态壁纸，让像素伙伴在输入框边散步。
 
-**[下载 macOS 完整包 v0.3.0（ZIP，26.6 MiB）](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/Codex-Prism-macOS-v0.3.0.zip)**
+**[下载 macOS 完整包 v0.3.1（ZIP，26.5 MiB）](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.1/Codex-Prism-macOS-v0.3.1.zip)**
 
 [首次安装](#首次安装) · [更新旧版](#更新旧版) · [新版功能](#新版功能) · [遇到问题](#遇到问题) · [卸载](#卸载)
 
@@ -13,38 +13,38 @@
 ## 首次安装
 
 1. **准备好 Codex 和 Node.js 22 或更高版本。** 确认能打开 [macOS 版 Codex 桌面应用](https://developers.openai.com/codex/app/)。缺少 Node.js 时，到 [Node.js 官网](https://nodejs.org/zh-cn/download) 选 **LTS** 和 **macOS 安装程序（.pkg）**，双击安装。不确定是否装过？可以直接继续，管理工具会检查版本。
-2. **解压并放好整个文件夹。** 双击下载好的 `Codex-Prism-macOS-v0.3.0.zip`。若浏览器已自动解压，直接找 `codex-prism-mac`。在访达中复制这个文件夹，按 **⇧⌘H** 打开个人文件夹，再粘贴。启动器会一直用到这份文件，请保留在原位。
-3. **打开刚粘贴的文件夹，双击 `Codex-Prism-Manager.command`。** “终端”会显示中文菜单。输入数字 **1**，按回车即可安装并启动。若提示重启 Codex，先保存工作。暂时不能重启就输入 **n**。
-4. **确认安装成功。** 在 Codex 里按 **⌥ ⇧ P**（Option + Shift + P），或点击标题栏的棱镜图标。看到 Prism Dock 后，打开「系统 → 软件更新」，确认显示 **v0.3.0**。
+2. **解压下载的完整包。** 双击 `Codex-Prism-macOS-v0.3.1.zip`（若浏览器已自动解压，直接打开 `codex-prism-mac` 文件夹）。安装时 Prism 会自动把运行程序托管到 `~/.codex-prism/update/versions/`，**安装完成后可以直接删除原下载的压缩包和解压目录**，个人设置与壁纸始终保存在 `~/.codex-prism/`。
+3. **打开解压后的文件夹，双击 `Codex-Prism-Manager.command`。** “终端”会显示中文菜单。输入数字 **1**，按回车即可安装并启动。若提示重启 Codex，先保存工作。暂时不能重启就输入 **n**。
+4. **确认安装成功。** 在 Codex 里按 **⌥ ⇧ P**（Option + Shift + P），或点击标题栏的棱镜图标。看到 Prism Dock 后，打开「系统 → 软件更新」，确认显示 **v0.3.1**。
 
 以后按 **⌘ 空格** 搜索并打开 **Codex (Prism)**。管理工具可输入 **0** 退出，平时无需再运行安装步骤。
 
 ## 更新旧版
 
-**从 v0.2.1 或 v0.2.2 升级**，请用[新版完整包](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/Codex-Prism-macOS-v0.3.0.zip)。本次后台也有变化，旧版「界面热更新」无法完成升级。**不用卸载**，设置和壁纸保存在 `~/.codex-prism/`。
+**从 v0.3.0 或更早版本升级**，仅本次需要下载 [v0.3.1 完整包](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.1/Codex-Prism-macOS-v0.3.1.zip) 完成托管运行目录迁移（`~/.codex-prism/update/versions/`）。**不用卸载**，原有设置和壁纸保留在 `~/.codex-prism/`。
 
-**如果以前下载的是 ZIP，或不确定安装方式**，在个人文件夹中新建 `Prism-0.3.0`，把新版解压到里面。双击**新版文件夹内**的 `Codex-Prism-Manager.command`，输入 **1** 并回车。按上面第 4 步核对版本。无需把旧文件复制进去。已有 Git 克隆请看[升级指南](./UPDATES.md)。
+**如果以前下载的是 ZIP，或不确定安装方式**，解压新版后双击**新版文件夹内**的 `Codex-Prism-Manager.command`，输入 **1** 并回车，再按上面第 4 步核对 **v0.3.1**。安装完成后可安全删除原压缩包和解压目录。已有 Git 克隆请看[升级指南](./UPDATES.md)。
 
-**以后检查更新**，按 **⌥ ⇧ P**，选择「系统 → 软件更新 → 检查更新」，也可在管理工具中选 **4**。
+**从 v0.3.1 起检查与安装后续更新**，按 **⌥ ⇧ P**，选择「系统 → 软件更新 → 检查更新」，或在管理工具中选 **4**，也可在终端运行 `node bin/codex-prism.mjs update apply`。
 
 | 安装方式 | Prism Dock 提示有新版时 |
 | --- | --- |
-| ZIP 下载 | 点「打开发布页」，下载新版完整包，再从新文件夹运行管理工具选 **1**。检查更新不会自动替换文件。 |
-| Git 克隆 | 点「一键升级」并确认。只允许快进更新，工作区有未提交改动时会暂停。 |
-| 已通过 Homebrew 安装 | 所用配方提供新版后，可在面板确认升级。仅用 Homebrew 安装了 Node.js、用 ZIP 安装了 Prism 的用户，仍按 ZIP 方式更新。 |
+| 托管 ZIP 安装（v0.3.1+） | 在独立更新浮窗中点「立即更新」（或选「跳过此版本」/「稍后提醒」）。支持断点续传与 macOS 系统代理，严格校验 Ed25519 签名与 SHA-256，执行 8 项健康检查并在不退出 Codex 的情况下热重载，异常时自动回滚。 |
+| Git 克隆 | 点「一键升级」并确认。只允许快进更新，工作区有未提交改动时会暂停以保护本地修改。 |
+| 已通过 Homebrew 安装 | 所用配方提供新版后，可在面板确认升级。仅用 Homebrew 安装了 Node.js、用 ZIP 安装了 Prism 的用户，仍按托管 ZIP 方式更新。 |
 
 ## 新版功能
 
-| v0.3.0 | 可以试试 |
+| v0.3.1 | 可以试试 |
 | --- | --- |
-| Home Studio 首页看板 | 打开「外观 → 首页布局 → 看板」，点热力图中的一天，查看 24 小时用量，以及主会话和子代理各用了多少。还可以按项目筛选。 |
-| 上下文玻璃瓶 | 点输入框旁的百分比，查看可用窗口、压缩阈值、首字耗时、输出速度、请求和会话缓存命中率，以及可用的 5 小时和每周配额。 |
-| 任务灵动岛 | 任务运行时悬停展开，点击固定。查看计划进度、工具调用、文件变更和速度曲线。切换会话或唤醒 Mac 后，读数按会话和主机分别恢复。 |
-| 伙伴与天气 | 到「伙伴 → 氛围天气」选樱花、落叶、细雨、萤火或飘雪。也可跟随小世界自动换景。旧版飘雪偏好会沿用，冬装可单独设置。 |
-| 外观与性能 | 试试实时主题预览、双层气泡和玻璃菜单。修复首页及对话底部单行光标偏长、偏下的问题，减少长对话中的重复绘制。MacBook 可开启离电省电守护。 |
-| macOS 管理工具 | 输入 **2** 启动或重启，**3** 检查安装，**4** 检查新版。界面与后台现在按同一版本升级。 |
+| 应用内签名一键更新与托管安装 | 打开「系统 → 软件更新」查看跨版本更新说明、支持「跳过此版本」、Ed25519 + SHA-256 签名校验在线下载（含断点续传与 macOS 系统代理）、不退出 Codex 的后台与界面热重载、8 项健康检查及自动回滚。 |
+| Codex 更新后自动恢复提示 | 若 Codex 自动更新后以未附着 Prism 的方式重启，后台服务检测到裸启动后会弹出原生 macOS 确认框（默认选「否」，绝不强杀 Codex），同意后只需按 **⌘Q** 正常退出，Prism 即自动重新拉起。 |
+| 启动提速与渲染细节优化 | 跨会话复用光晕、波纹、桌宠、天气与液态玻璃；压缩 CSS 并延迟首帧光效；修复页面缩放下的上下文瓶弹层偏移；隔离内置浏览器批注浮层透明底；在关闭输入优先时由自适应帧率平滑避让打字与中文选词而不中断壁纸视频。 |
+| Home Studio 与上下文玻璃瓶 | 打开「外观 → 首页布局 → 看板」查看 182/365 天热力图与 24 小时主/子代理拆分；点击输入框旁上下文读数（实体试管 / 极简长条 / 配额条）查看可用窗口、压缩阈值、首字耗时、速率、缓存命中率与 5 小时/周配额。 |
+| 任务灵动岛、伙伴与天气 | 任务运行时悬停展开并点击固定，查看计划进度、工具调用、文件变更与速度曲线；在「伙伴 → 氛围天气」选择樱花、落叶、细雨、萤火或飘雪，或跟随小世界自动切换。 |
+| macOS 管理工具与命令行 | 输入 **2** 启动或重启，**3** 检查安装，**4** 检查更新；也可在终端使用 `node bin/codex-prism.mjs update status\|check\|apply\|skip\|rollback` 管理更新。 |
 
-[查看完整发布说明](https://github.com/Rentrer/codex-prism-mac/releases/tag/v0.3.0) · [对比 v0.2.2](https://github.com/Rentrer/codex-prism-mac/compare/v0.2.2...v0.3.0)
+[查看完整发布说明](https://github.com/Rentrer/codex-prism-mac/releases/tag/v0.3.1) · [对比 v0.3.0](https://github.com/Rentrer/codex-prism-mac/compare/v0.3.0...v0.3.1)
 
 ## 实机截图预览（macOS）
 
@@ -65,11 +65,11 @@
 
 | 你看到的情况 | 下一步 |
 | --- | --- |
-| 发布页里有好几个下载项 | 选 `Codex-Prism-macOS-v0.3.0.zip`。GitHub 自动生成的 `Source code` 可跳过。[SHA256SUMS.txt](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.0/SHA256SUMS.txt) 用于[核对下载文件](./UPDATES.md)。 |
+| 发布页里有好几个下载项 | 选 `Codex-Prism-macOS-v0.3.1.zip`。GitHub 自动生成的 `Source code` 可跳过。[SHA256SUMS.txt](https://github.com/Rentrer/codex-prism-mac/releases/download/v0.3.1/SHA256SUMS.txt) 用于[核对下载文件](./UPDATES.md)。 |
 | 找不到 Node.js，或版本过旧 | 安装 [Node.js LTS](https://nodejs.org/zh-cn/download) 后重新打开管理工具。无需安装 Git、Homebrew 或运行 `npm install`。 |
 | macOS 拦截了管理工具 | 先确认文件来自本仓库的正式发布页。若仅提示无法验证开发者，并且你信任该文件，请参照 [Apple 的打开说明](https://support.apple.com/zh-cn/102445)。若提示文件已损坏或会损害电脑，请停止运行。 |
-| 只打开了普通 Codex，找不到棱镜 | 保存工作，按 **⌘Q** 完全退出 Codex，再打开 **Codex (Prism)**。仍有问题时，在管理工具输入 **3** 查看诊断，输入 **8** 查看最近日志。 |
-| 移动过文件夹，或仍显示旧版本 | 把新版完整文件夹放到固定位置，再从里面打开管理工具，选 **1** 重新登记路径。 |
+| 只打开了普通 Codex，找不到棱镜（或 Codex 自动更新后未附着） | 若弹出 Prism 更新恢复对话框，选「是」并按 **⌘Q** 正常退出 Codex，Prism 会自动用调试模式重新拉起；也可直接保存工作后按 **⌘Q** 退出，再打开 **Codex (Prism)**。仍有问题时，在管理工具输入 **3** 查看诊断，输入 **8** 查看最近日志。 |
+| 移动过文件夹，或仍显示旧版本 | v0.3.1+ 托管 ZIP 安装运行在 `~/.codex-prism/update/versions/`，可安全删除或移动原下载文件夹。若是 Git 源码克隆并移动了目录，请在新目录运行管理工具选 **1** 重新登记路径。 |
 | 原来的上下文圆环不见了 | 在「外观」关闭「隐藏原生上下文圆环」。这个开关和「上下文玻璃瓶」相互独立。 |
 
 ## 卸载
@@ -198,11 +198,11 @@ Prism 在后台只读检查系统、用户、受信任项目的 TOML 配置及�
 
 ## 演示同款视频壁纸「极光流光」
 
-[![蓝紫色光带交错的极光流光壁纸](./assets/spectrum/preview.jpg)](https://raw.githubusercontent.com/Rentrer/codex-prism-mac/v0.3.0/assets/spectrum/Prism-Spectrum.mp4)
+[![蓝紫色光带交错的极光流光壁纸](./assets/spectrum/preview.jpg)](https://raw.githubusercontent.com/Rentrer/codex-prism-mac/v0.3.1/assets/spectrum/Prism-Spectrum.mp4)
 
 按 **`⌥ + ⇧ + P`**（`Option + Shift + P`），打开 **壁纸 → 精选**，点第一张 **极光流光**（再次点击已选中的壁纸即可取消）。视频随插件安装，离线静音播放，保留全部 16 个本地导入名额。新版会提前缓冲下一轮画面，让光带在循环时自然衔接。
 
-[下载无缝循环版（MP4，1920 × 1080，60 帧/秒，12 秒，约 18 MB）](https://raw.githubusercontent.com/Rentrer/codex-prism-mac/v0.3.0/assets/spectrum/Prism-Spectrum.mp4)。旧版用户也可以在 **壁纸 → 导入图片或视频** 里选择这个文件。
+[下载无缝循环版（MP4，1920 × 1080，60 帧/秒，12 秒，约 18 MB）](https://raw.githubusercontent.com/Rentrer/codex-prism-mac/v0.3.1/assets/spectrum/Prism-Spectrum.mp4)。旧版用户也可以在 **壁纸 → 导入图片或视频** 里选择这个文件。
 
 想调出演示里的通透感，可以用 **黑曜**，开启 **壁纸智能取色**，把折射强度调到 94%、光效强度调到 81%。在 **壁纸 → 光学调节** 里设置底色遮罩 9%、景深模糊 0 px、面板浓度 39%、气泡浓度 54%、对话蒙版 3%。
 
@@ -235,10 +235,10 @@ npm run manage
 <summary>让本机 AI 助手协助安装（可复制）</summary>
 
 ```text
-请帮我在 macOS 上安装 https://github.com/Rentrer/codex-prism-mac 的正式版 v0.3.0。
+请帮我在 macOS 上安装 https://github.com/Rentrer/codex-prism-mac 的正式版 v0.3.1。
 先检查 Codex 桌面应用和 Node.js 22+。缺少依赖时先说明，未经同意不要更改系统配置。
-将完整 ZIP 核对 SHA-256 后解压到长期保留的新目录。不要覆盖已有项目或改动官方应用。
-在解压目录运行 npm run install:codex，然后用 npm run doctor 和 npm run status 检查。
+将完整 ZIP 核对 SHA-256 后解压到临时目录。不要覆盖已有项目或改动官方应用。
+在解压目录运行 npm run install:codex（会自动把运行程序托管到 ~/.codex-prism/update/versions/），然后用 npm run doctor 和 npm run status 检查。
 不要自动关闭或重启正在运行的 Codex。告诉我如何打开 Codex (Prism) 并核对版本。
 ```
 
@@ -250,18 +250,17 @@ npm run manage
 ## 工程验证命令
 
 ```bash
-npm test            # 运行单元测试（配置规范、目标过滤、前端打包语法校验、隐私合规门禁）
+npm test            # 运行单元测试（配置规范、目标过滤、更新器、自动恢复、前端打包语法校验、隐私合规门禁）
 npm run test:gates  # 运行开源隐私泄露、危险操作与 GPL-3.0 署名门禁自检
 npm run probe       # 运行只读 Codex 窗口 DOM 锚点探针
 ```
 
 ### 可选的浏览器回归测试
 
-以下命令只为测试安装 `playwright-core`。在 macOS 上可通过环境变量 `PRISM_BROWSER_PATH` 指向本机 Chromium 浏览器（如 Google Chrome）。测试使用独立的示例页面，不读取 Codex 对话。
+渲染与 CSS 性能回归测试使用 `playwright-core`，会自动检测 Playwright 内置 Chromium 或本机已安装的 macOS 浏览器（Google Chrome、Microsoft Edge、Brave 或 Chromium），也可用环境变量 `PRISM_BROWSER_PATH` 手动指定路径。测试使用独立的示例页面，不读取 Codex 对话。
 
 ```bash
 npm install --no-save --package-lock=false playwright-core@1.66.0
-export PRISM_BROWSER_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 npm run test:renderer
 npm run test:css     # 单独运行 CSS 性能回归测试
 ```

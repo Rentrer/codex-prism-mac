@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
+import {resolveChromiumLaunchOptions} from './browser-launch.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright-core');
 const css = readFileSync(new URL('../src/runtime/theme-styles.css',import.meta.url), 'utf8');
@@ -55,7 +56,7 @@ async function measure(page, client, sheet, count) {
 }
 
 test('local text replacements should not restyle the whole timeline',{timeout:30000},async t=>{
-  const launch=process.env.PRISM_BROWSER_PATH ? {executablePath:process.env.PRISM_BROWSER_PATH} : {channel:'msedge'};
+  const launch=resolveChromiumLaunchOptions(chromium);
   const browser=await chromium.launch({...launch,headless:true});
   t.after(()=>browser.close());
   const page=await browser.newPage();

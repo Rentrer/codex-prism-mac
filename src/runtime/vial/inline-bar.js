@@ -1,9 +1,10 @@
-/* Codex Prism · GPL-3.0-only */
+/* Codex Prism · GPL-3.0-only
+ * 2026-12-25: adapt XiGuaOhh/codex-prism #12 to the Mac grid and overlay toolbars. */
 function createVialInlineBar(ui, panel, anchor, {
-  computeResolvedState, closePopover, positionCard, onTriggerEnter, onTriggerLeave, onTriggerClick,
+  computeResolvedState, refresh, closePopover, positionCard, onTriggerEnter, onTriggerLeave, onTriggerClick,
   ensureQueryCacheBridge, syncFromQueryCache,
 }) {
-  const WEEKLY_PRIORITY_THRESHOLD = 20;
+  const watchQuotaReset = createQuotaExpiry(refresh);
   let barHostEl = null;
   let chipQuota = null, chipQuotaDim = null, chipQuotaVal = null;
   let chipQuotaWeek = null, chipQuotaWeekDim = null, chipQuotaWeekVal = null;
@@ -11,11 +12,15 @@ function createVialInlineBar(ui, panel, anchor, {
   let chipCache = null, chipCacheVal = null;
   let chipCtx = null, chipCtxRing = null, chipCtxBar = null, chipCtxVal = null;
   let barResizeObserver = null, barWidthTier = 3, barDualQuotaFits = true, barInlineCompact = false;
-  let fitFrame = 0, barRow = null, editorSlot = null;
+  let fitFrame = 0, barRow = null, editorSlot = null, layoutObserver = null;
   function unmountInlineBar() {
+    watchQuotaReset();
     if (fitFrame) cancelAnimationFrame(fitFrame);
     fitFrame = 0;
+    barRow?.removeAttribute('data-cp-vial-overlap');
     barRow = editorSlot = null;
+    layoutObserver?.disconnect();
+    layoutObserver = null;
     barResizeObserver?.disconnect();
     barResizeObserver = null;
     if (barHostEl) {
@@ -28,17 +33,19 @@ function createVialInlineBar(ui, panel, anchor, {
   }
 
   function availableWidth(bar) {
-    if (!barRow?.clientWidth || !bar?.offsetWidth) return null;
-    if (barInlineCompact) {
-      if (!editorSlot) return null;
-      // Recover the shared space before the strip was inserted. Keep 96px for
-      // text plus the editor's padding, even when the model label grows.
+    if (!barRow?.clientWidth || (!bar.offsetWidth && !bar.hidden)) return null;
+    if (barInlineCompact && !editorSlot) return null;
+    const px = value => parseFloat(value) || 0;
+    // Recover the strip's current width. While collapsed, budget for the
+    // missing margins and flex gap to avoid oscillating at the breakpoint.
+    const reclaim = bar.offsetWidth || -(8 + px(win.getComputedStyle(bar.parentElement).columnGap));
+    if (barInlineCompact && barRow.contains(editorSlot)) {
+      // Reserve 96px of editable text, 24px of padding and 8px of margins.
       const overflow = Math.max(0, barRow.scrollWidth - barRow.clientWidth);
-      return editorSlot.offsetWidth + bar.offsetWidth - overflow - 128;
+      return editorSlot.offsetWidth + reclaim - overflow - 128;
     }
     const style = win.getComputedStyle(barRow);
     if (!style.display.includes('flex') || !style.flexDirection.startsWith('row')) return null;
-    const px = value => parseFloat(value) || 0;
     const gap = px(style.columnGap);
     let space = barRow.clientWidth - px(style.paddingLeft) - px(style.paddingRight) - 8;
     for (const el of barRow.children) {
@@ -47,13 +54,16 @@ function createVialInlineBar(ui, panel, anchor, {
       if (css.display === 'none' || css.position === 'absolute' || css.position === 'fixed') continue;
       // An elastic spacer gives its spare width back to the strip when it expands.
       const spacer = +css.flexGrow > 0 && !el.childElementCount && !el.textContent.trim();
-      space -= (spacer ? px(css.minWidth) : el.offsetWidth) + gap + px(css.marginLeft) + px(css.marginRight);
+      // In a single-line overlay the strip lives inside the trailing group.
+      // Its own width must not reduce the next frame's available space.
+      const nested = el.contains(bar) ? reclaim : 0;
+      space -= (spacer ? px(css.minWidth) : el.offsetWidth - nested) + gap + px(css.marginLeft) + px(css.marginRight);
     }
     return space;
   }
 
   function updateBarTier() {
-    if (!anchor.composerEl) return;
+    if (!anchor.composerEl || !ui.barEl?.isConnected) return;
     const w = anchor.composerEl.clientWidth || anchor.composerEl.getBoundingClientRect().width || 0;
     if (w <= 0) return;
     let next = barInlineCompact
@@ -76,6 +86,21 @@ function createVialInlineBar(ui, panel, anchor, {
       barWidthTier = next;
       barDualQuotaFits = nextDual;
       renderInlineBar();
+    }
+    // An absolute toolbar can be a sibling of the input. Compare both in
+    // viewport coordinates so this works at non-integer CSS zoom too.
+    let overlap = false;
+    if (editorSlot && !barRow.contains(editorSlot)) {
+      const a = bar.getBoundingClientRect(), b = editorSlot.getBoundingClientRect();
+      overlap = a.width > 0 && b.width > 0 && b.height > 0 &&
+        a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    }
+    setAttr(barRow, 'data-cp-vial-overlap', overlap ? '1' : null);
+    // Even the compact meter can be 38px wide in progress-bar mode.
+    const hide = overlap || (barInlineCompact && budget != null && budget < 38);
+    if (bar.hidden !== hide) {
+      bar.hidden = hide;
+      if (hide) closePopover();
     }
   }
 
@@ -142,7 +167,7 @@ function createVialInlineBar(ui, panel, anchor, {
     }
     barInlineCompact = Boolean(target.inlineCompact);
     const { row } = target;
-    const slot = barInlineCompact ? row.querySelector?.('[data-composer-input-layout]') : null;
+    const slot = anchor.composerEl.querySelector('[data-composer-input-layout],.ProseMirror');
     // ResizeObserver handles live layout changes. Avoid measuring every telemetry packet.
     if (ui.barEl?.isConnected && ui.barEl.parentElement === target.parent &&
         barHostEl === anchor.composerEl && row === barRow && slot === editorSlot) return;
@@ -168,14 +193,12 @@ function createVialInlineBar(ui, panel, anchor, {
 
     chipQuotaDim = doc.createElement('span');
     chipQuotaDim.className = 'cp-pb-dim';
-    chipQuotaDim.textContent = '5h';
     chipQuotaVal = doc.createElement('span');
     chipQuotaVal.className = 'cp-pb-val';
     chipQuota = makeChip('quota', [chipQuotaDim, chipQuotaVal]);
 
     chipQuotaWeekDim = doc.createElement('span');
     chipQuotaWeekDim.className = 'cp-pb-dim';
-    chipQuotaWeekDim.textContent = text('周', 'Wk');
     chipQuotaWeekVal = doc.createElement('span');
     chipQuotaWeekVal.className = 'cp-pb-val';
     chipQuotaWeek = makeChip('quota-week', [chipQuotaWeekDim, chipQuotaWeekVal]);
@@ -213,12 +236,20 @@ function createVialInlineBar(ui, panel, anchor, {
     setAttr(barHostEl, 'data-cp-vial-bar-host', '1');
     barRow = row;
     editorSlot = slot;
-    barResizeObserver = new ResizeObserver(() => {
+    const scheduleFit = () => {
       if (!fitFrame) fitFrame = requestAnimationFrame(() => { fitFrame = 0; updateBarTier(); if (panel.open) positionCard?.(); });
-    });
-    for (const el of new Set([barHostEl, barRow, editorSlot, target.parent, ...barRow.children])) {
+    };
+    barResizeObserver = new ResizeObserver(scheduleFit);
+    for (const el of new Set([barHostEl, barRow, editorSlot, target.parent, ui.barEl, ...barRow.children])) {
       if (el) barResizeObserver.observe(el);
     }
+    // A layout switch can move an absolute toolbar without resizing it.
+    layoutObserver = new MutationObserver(scheduleFit);
+    // The optical rim writes pointer coordinates to the composer's style.
+    // Don't force a new fit on every pointer move.
+    layoutObserver.observe(barHostEl, { attributes:true, attributeFilter:['data-composer-layout','data-composer-rows'] });
+    if (barRow !== barHostEl) layoutObserver.observe(barRow, { attributes:true, attributeFilter:['style','data-composer-layout'] });
+    if (editorSlot) layoutObserver.observe(editorSlot, { attributes:true, attributeFilter:['data-composer-input-layout','data-rich-text-layout'] });
     updateBarTier();
     if (ensureQueryCacheBridge(true)) syncFromQueryCache();
   }
@@ -239,9 +270,26 @@ function createVialInlineBar(ui, panel, anchor, {
     if (style.getPropertyValue?.(key) !== value) style.setProperty(key, value);
   }
 
+  function quotaTip(w) {
+    return (w.minutes === 10080 ? w.fullLbl : w.lbl) + ': ' + w.detail;
+  }
+
+  function writeQuota(chip, dim, val, w, title) {
+    writeField(chip, 'hidden', !w || barWidthTier < 1);
+    if (chip.hidden) return;
+    writeField(dim, 'textContent', w.lbl);
+    writeField(val, 'textContent', w.value);
+    writeField(chip.dataset, 'warn', String(w.warn));
+    writeField(chip, 'title', panel.open ? '' : title ?? quotaTip(w));
+  }
+
   function renderInlineBar(resolved) {
-    if (!ui.barEl?.isConnected) return;
+    // The native meter can keep the card open even without a toolbar.
+    if (!ui.barEl?.isConnected && !panel.open) return watchQuotaReset();
     const s = resolved ?? computeResolvedState();
+    const q = s.quota;
+    watchQuotaReset(q?.nextReset);
+    if (!ui.barEl?.isConnected) return;
     writeField(ui.barEl.dataset, 'mode', panel.viewMode);
     writeField(ui.barEl.dataset, 'open', panel.open ? '1' : '0');
     writeField(ui.barEl.dataset, 'tier', String(barWidthTier));
@@ -251,46 +299,10 @@ function createVialInlineBar(ui, panel, anchor, {
       if (el) writeField(el.dataset, 'active', panel.open && panel.activeChipRole === role ? '1' : '0');
     }
 
-    // Scheme A (smart single-slot default): stay on 5h while weekly is healthy (> 20%);
-    // switch to weekly only when weekly is exhausted (0% blocks all turns) or enters the
-    // low-quota threshold (<= 20%) while tighter than 5h.
-    // Scheme D (optional dual-slot): show both 5h and Weekly when width allows, falling
-    // back cleanly to smart single-slot on narrow composers.
-    const wantDual = config.quotaDisplay === 'both' && Boolean(s.primary && s.secondary) && barWidthTier >= 1 && barDualQuotaFits;
-    if (wantDual) {
-      writeField(chipQuota, 'hidden', false);
-      writeField(chipQuotaDim, 'textContent', '5h');
-      writeField(chipQuotaVal, 'textContent', `${Math.round(s.primary.rem)}%`);
-      writeField(chipQuota.dataset, 'warn', String(s.primary.warn));
-      writeField(chipQuota, 'title', panel.open ? '' : `5h: ${Math.round(s.primary.rem)}%${s.primary.eta ? ' · ' + s.primary.eta : ''}`);
-
-      writeField(chipQuotaWeek, 'hidden', false);
-      writeField(chipQuotaWeekDim, 'textContent', text('周', 'Wk'));
-      writeField(chipQuotaWeekVal, 'textContent', `${Math.round(s.secondary.rem)}%`);
-      writeField(chipQuotaWeek.dataset, 'warn', String(s.secondary.warn));
-      writeField(chipQuotaWeek, 'title', panel.open ? '' : `${text('周额度', 'Weekly')}: ${Math.round(s.secondary.rem)}%${s.secondary.eta ? ' · ' + s.secondary.eta : ''}`);
-    } else {
-      writeField(chipQuotaWeek, 'hidden', true);
-      const useWeekly = Boolean(
-        s.secondary && (
-          !s.primary ||
-          Math.round(s.secondary.rem) <= 0 ||
-          (s.secondary.rem <= WEEKLY_PRIORITY_THRESHOLD && s.secondary.rem < s.primary.rem)
-        )
-      );
-      const leadQuota = useWeekly ? s.secondary : s.primary;
-      const showQuota = Boolean(leadQuota) && barWidthTier >= 1;
-      writeField(chipQuota, 'hidden', !showQuota);
-      if (showQuota) {
-        writeField(chipQuotaDim, 'textContent', useWeekly ? text('周', 'Wk') : '5h');
-        writeField(chipQuotaVal, 'textContent', `${Math.round(leadQuota.rem)}%`);
-        writeField(chipQuota.dataset, 'warn', String(leadQuota.warn));
-        const qTips = [];
-        if (s.primary) qTips.push(`5h: ${Math.round(s.primary.rem)}%${s.primary.eta ? ' · ' + s.primary.eta : ''}`);
-        if (s.secondary) qTips.push(`${text('周额度', 'Weekly')}: ${Math.round(s.secondary.rem)}%${s.secondary.eta ? ' · ' + s.secondary.eta : ''}`);
-        writeField(chipQuota, 'title', panel.open ? '' : qTips.join(' | '));
-      }
-    }
+    const dual = config.quotaDisplay === 'both' && q?.windows.length === 2 && barWidthTier >= 1 && barDualQuotaFits;
+    const tip = !dual && q && !panel.open ? q.windows.map(quotaTip).join(' | ') : null;
+    writeQuota(chipQuota, chipQuotaDim, chipQuotaVal, dual ? q.windows[0] : q?.lead, tip);
+    writeQuota(chipQuotaWeek, chipQuotaWeekDim, chipQuotaWeekVal, dual ? q.windows[1] : null);
 
     // CSS reserves the number's width even before the first reading.
     writeField(chipTps, 'hidden', barWidthTier < 2);

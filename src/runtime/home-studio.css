@@ -1149,6 +1149,7 @@ html[data-codex-prism-theme="light"] #codex-prism-home-studio-seat .cp-hs-stat:h
   flex: none;
 }
 
+.cp-hs-dot[data-pace="pending"] { background: var(--hs-muted); }
 .cp-hs-dot[data-pace="tight"] { background: #F59E0B; }
 .cp-hs-dot[data-pace="low"] { background: #EF4444; }
 

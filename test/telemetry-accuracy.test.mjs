@@ -235,6 +235,48 @@ test('the streaming scanner handles every split position and does not accept nes
   }
 });
 
+test('quota deadlines invalidate only expired windows and preserve confirmed 100% readings',()=>{
+  const resolve=runtime('telemetry/quota-windows','resolveQuotaWindows',{text:(_,en)=>en});
+  const now=Date.now();
+  const weekly={windowMinutes:10080,remainingPercent:0,resetsAt:now};
+  const short={windowMinutes:300,remainingPercent:87,resetsAt:now+600000};
+  const q=resolve({primary:weekly,secondary:short},true,now);
+  assert.equal(q.windows[0].lbl,'5h');
+  assert.equal(q.windows[1].value,'Pending');
+  assert.equal(q.lead.detail,'87% · 10m');
+  assert.equal(q.warn,0);
+  assert.equal(q.pace,'pending');
+  assert.equal(q.nextReset,short.resetsAt);
+  assert.equal(resolve({primary:weekly,secondary:short},true,now-1).paceLabel,'Weekly Depleted');
+  assert.equal(resolve({primary:weekly,secondary:short},true,short.resetsAt).nextReset,0);
+  const fresh=resolve({secondary:{...weekly,remainingPercent:100,resetsAt:now+604800000}},true,now);
+  assert.equal(fresh.lead.detail,'100% · 7d');
+  assert.equal(fresh.pace,'ok');
+  assert.equal(resolve({primary:{remainingPercent:null}},true,now),null);
+  assert.equal(resolve({primary:{remainingPercent:0,windowMinutes:1440}},true,now).lead.lbl,'24h');
+});
+
+test('quota deadline timer replaces superseded deadlines and disarms on unmount',()=>{
+  const timers=new Map();
+  let ticks=0, counter=0;
+  const watch=runtime('telemetry/quota-windows','createQuotaExpiry(refresh)',{
+    Date:{now:()=>1000},refresh:()=>ticks++,
+    setTimeout(fn,ms){timers.set(++counter,{fn,ms});return counter;},
+    clearTimeout(id){timers.delete(id);},
+  });
+  watch(2000);
+  watch(2000);
+  assert.equal(counter,1);
+  watch(2400);
+  assert.equal(timers.size,1);
+  assert.equal(timers.get(2).ms,1400);
+  watch();
+  assert.equal(timers.size,0);
+  watch(3000);
+  timers.get(3).fn();
+  assert.equal(ticks,1);
+});
+
 test('query bridge tries anchor selectors in priority order and supports both limit ID maps',()=>{
   const seen=[],received=[];
   let listener;

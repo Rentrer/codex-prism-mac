@@ -778,6 +778,11 @@
   background: var(--ok-bg);
   color: var(--ok);
 }
+.pv-pace[data-pace="pending"] {
+  border-color: var(--track);
+  background: transparent;
+  color: var(--muted);
+}
 .pv-pace[data-pace="tight"] {
   border-color: var(--wn-bd);
   background: var(--wn-bg);

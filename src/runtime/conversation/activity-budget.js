@@ -77,6 +77,8 @@ function createConversationBudget(session, scene, activity, {
     }
     if(chat && !inChat){
       inChat=true;
+      // The latest prompt may move away from the pets without resizing.
+      if (session.streaming && config.mascot.enabled) session.pendingScan = true;
       session.composer.setAttribute('data-cp-scrolling','');
     }
     settle.extend();

@@ -1,4 +1,5 @@
-/* Codex Prism · GPL-3.0-only */
+/* Codex Prism · GPL-3.0-only
+ * 2026-12-25: split workspace sizing adapted from XiGuaOhh/codex-prism v0.4.4. */
 function createConversationVisuals(session, scene, activity, {
   pacer, aura, glass, historyWindow, scheduleScan, paused, beginScroll,
 }) {
@@ -170,6 +171,10 @@ function createConversationVisuals(session, scene, activity, {
     glowCanvas?.remove();
     scene.sky = glowCanvas = null;
   }
+  function detachLayer() {
+    layer?.parentElement?.removeAttribute('data-cp-field-parent');
+    layer?.remove();
+  }
   function releaseSky() {
     clearTimeout(releaseTimer);
     releaseTimer = 0;
@@ -177,7 +182,7 @@ function createConversationVisuals(session, scene, activity, {
     dropParkedField();
     detachField(false);
     dropGlow();
-    layer?.remove();
+    detachLayer();
     layer = null;
   }
   function fitField(w, h) {
@@ -224,17 +229,18 @@ function createConversationVisuals(session, scene, activity, {
       detachField(!limited && homeOnly && !session.home);
       scene.skyKey = '';
     }
-    if (!session.pane) {
+    const host = scene.fieldHost;
+    if (!host) {
       // A replacement pane can arrive a few frames after removal. Never
       // extend this grace period on unrelated mutations or draw while detached.
-      layer?.remove();
+      detachLayer();
       if ((layer || parkedField) && !releaseTimer) releaseTimer = setTimeout(releaseSky, 500);
       return;
     }
     clearTimeout(releaseTimer);
     releaseTimer = 0;
     if (!config.ambientGlow && !field) {
-      layer?.remove();
+      detachLayer();
       layer = null;
       scene.skyKey = '';
       cancelDraw();
@@ -245,16 +251,18 @@ function createConversationVisuals(session, scene, activity, {
       layer.className = 'cp-atmosphere';
       layer.setAttribute('aria-hidden','true');
     }
-    if (layer.parentElement !== session.pane) {
+    if (layer.parentElement !== host) {
       scene.skyKey = '';
-      session.pane.prepend(layer);
+      detachLayer();
+      if (host !== session.pane && getComputedStyle(host).position === 'static') host.setAttribute('data-cp-field-parent','');
+      host.prepend(layer);
     }
     setAttr(layer,'data-home',+session.home);
-    const w = session.pane.clientWidth, h = session.pane.clientHeight;
+    const w = host.clientWidth, h = host.clientHeight;
     let horizonH = 116;
     if (session.composer?.isConnected) {
       const cr = session.composer.getBoundingClientRect();
-      const pr = session.pane.getBoundingClientRect();
+      const pr = host.getBoundingClientRect();
       const ch = Math.round(cr.height);
       const gap = Math.max(0, Math.round(pr.bottom - cr.bottom));
       if (ch > 0) horizonH = Math.min(h || 280, 280, Math.max(76, gap <= 96 ? ch + gap : ch));
@@ -263,6 +271,8 @@ function createConversationVisuals(session, scene, activity, {
     if (limited) return;
     const key=[w,h,horizonH,devicePixelRatio,session.home,field,config.ambientGlow].join('/');
     if (!w || !h || scene.skyKey===key) return;
+    scene.paneRect = pointer = lastSkimX = lastSkimY = null;
+    skimCarry = 0;
     scene.skyKey=key;
     if (config.ambientGlow) {
       if (!scene.sky) {
@@ -412,7 +422,7 @@ function createConversationVisuals(session, scene, activity, {
       if (onMenuTarget) return;
       glass.move(ev);
     }
-    if (!session.pane.contains(ev.target)) return;
+    if (!scene.fieldHost?.contains(ev.target)) return;
     const onInteractive = Boolean(ev.target.closest('button,input,textarea,[role="button"],[contenteditable="true"],a'));
     const onFgCard = Boolean(ev.target.closest?.('#codex-prism-home-studio-seat,' + composerSel));
     if (press && onInteractive) return;
@@ -420,9 +430,10 @@ function createConversationVisuals(session, scene, activity, {
     if (!scene.glyphs) return;
     const now = performance.now();
     if (!press && now - lastPointer < 28) return;
-    if (!scene.paneRect || now - paneRectAt > 350) { scene.paneRect = session.pane.getBoundingClientRect(); paneRectAt = now; }
+    if (!scene.paneRect || now - paneRectAt > 350) { scene.paneRect = layer.getBoundingClientRect(); paneRectAt = now; }
     const r = scene.paneRect;
-    const px = ev.clientX - r.left, py = ev.clientY - r.top;
+    const zoom = layer.currentCSSZoom || 1;
+    const px = (ev.clientX - r.left) / zoom, py = (ev.clientY - r.top) / zoom;
     pointer = { x: px, y: py };
     lastPointer = now;
     if (press) {

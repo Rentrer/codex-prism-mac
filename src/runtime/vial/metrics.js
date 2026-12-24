@@ -1,6 +1,6 @@
 /* Codex Prism · GPL-3.0-only */
 function createVialMetrics(ui, panel, { computeResolvedState, applyBlockOrder, format }) {
-  const { formatTok, formatTokPrecise, formatTps, formatEffortLabel, formatSec, formatWindowLabel } = format;
+  const { formatTok, formatTokPrecise, formatTps, formatEffortLabel, formatSec } = format;
   let copyTimer;
   function syncShadowTheme(critical = false, band = 'normal', quotaWarn = 0) {
     if (!ui.host) return;
@@ -94,8 +94,7 @@ function createVialMetrics(ui, panel, { computeResolvedState, applyBlockOrder, f
   function renderContent(resolved) {
     if (!ui.card || !panel.open) return;
     const s = resolved ?? computeResolvedState();
-    const quotaWarn = Math.max(s.primary?.warn || 0, s.secondary?.warn || 0);
-    syncShadowTheme(s.critical, s.band, quotaWarn);
+    syncShadowTheme(s.critical, s.band, s.quota?.warn || 0);
 
     ui.card.dataset.mode = panel.viewMode;
     ui.card.dataset.pending = s.pending ? '1' : '0';
@@ -218,47 +217,32 @@ function createVialMetrics(ui, panel, { computeResolvedState, applyBlockOrder, f
     ui.kpiCacheBtn.title = cacheTips.join('\n');
 
     // Tier 3: Codex Quota Block
-    const windows = [];
-    if (s.primary) windows.push(['primary', s.primary]);
-    if (s.secondary) windows.push(['secondary', s.secondary]);
+    const windows = s.quota?.windows || [];
     const hideQuota = !windows.length && !s.totalSessionTokens && !s.turns && !s.totalSteps;
     if (ui.blkMap.quota) ui.blkMap.quota.hidden = hideQuota;
     if (!hideQuota) {
-      const weeklyWin = windows.find(([k, w]) => w.windowMinutes >= 9000 || (k === 'secondary' && !(w.windowMinutes > 0 && w.windowMinutes < 9000)))?.[1] || null;
-      const shortWin = windows.find(([, w]) => w !== weeklyWin)?.[1] || null;
-      const weeklyDepleted = Boolean(weeklyWin && Math.round(weeklyWin.rem) <= 0);
-      const shortDepleted = Boolean(!weeklyDepleted && shortWin && Math.round(shortWin.rem) <= 0);
-      const minRem = windows.length ? Math.min(...windows.map(([, w]) => w.rem)) : 100;
-      const pace = weeklyDepleted || shortDepleted || minRem <= 15 ? 'low' : minRem <= 35 ? 'tight' : 'ok';
-      ui.paceEl.dataset.pace = pace;
-      ui.paceEl.textContent = weeklyDepleted
-        ? text('周额已耗尽', 'Weekly Depleted')
-        : shortDepleted
-          ? text('5h 冷却中', '5h Cooldown')
-          : pace === 'low'
-            ? text('额度偏低', 'Low Quota')
-            : pace === 'tight'
-              ? text('余量偏紧', 'Running Low')
-              : text('充裕', 'Healthy');
+      ui.paceEl.hidden = !s.quota;
+      ui.paceEl.dataset.pace = s.quota?.pace || '';
+      ui.paceEl.textContent = s.quota?.paceLabel || '';
       ui.planTag.textContent = s.planType || '';
 
       ui.quotaRows.replaceChildren();
-      windows.forEach(([, w], i) => {
+      windows.forEach(w => {
         const row = doc.createElement('div');
         row.className = 'pv-qrow';
         row.dataset.warn = String(w.warn);
         const lbl = doc.createElement('span');
         lbl.className = 'pv-qlbl';
-        lbl.textContent = formatWindowLabel(w.windowMinutes, i);
+        lbl.textContent = w.fullLbl;
         const bar = doc.createElement('div');
         bar.className = 'pv-qbar';
         const fill = doc.createElement('i');
         fill.className = 'pv-qs';
-        fill.style.width = `${Math.max(0, Math.min(100, w.rem))}%`;
+        fill.style.width = (w.rem ?? 0) + '%';
         bar.append(fill);
         const val = doc.createElement('span');
         val.className = 'pv-qval';
-        val.textContent = `${Math.round(w.rem)}%${w.eta ? ' · ' + w.eta : ''}`;
+        val.textContent = w.detail;
         row.append(lbl, bar, val);
         ui.quotaRows.append(row);
       });

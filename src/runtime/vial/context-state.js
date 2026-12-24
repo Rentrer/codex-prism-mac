@@ -2,7 +2,7 @@
 function createVialContext(model, anchor, {
   usageStream, refresh, refreshUsage, ingestLiveRateLimits, pickFresherRateLimits, format,
 }) {
-  const { normKey, formatResetCompact } = format;
+  const { normKey } = format;
   let heldWarningKey = '';
   const recentSessions = new Map();
   const inlineRates = new Map();
@@ -105,7 +105,8 @@ function createVialContext(model, anchor, {
       }
       return;
     }
-    if (typeof msg.bodyJsonString === 'string' && msg.bodyJsonString.includes('primary_window')) {
+    if (typeof msg.bodyJsonString === 'string' &&
+        (msg.bodyJsonString.includes('primary_window') || msg.bodyJsonString.includes('secondary_window'))) {
       try {
         ingestLiveRateLimits(JSON.parse(msg.bodyJsonString));
       } catch {}
@@ -360,18 +361,8 @@ function createVialContext(model, anchor, {
           : null,
     };
 
-    const nowMs = Date.now();
-    const resolveWin = (w) => {
-      if (!w) return null;
-      const expired = Number.isFinite(w.resetsAt) && w.resetsAt < nowMs - 60_000;
-      const rem = expired ? 100 : w.remainingPercent;
-      const warn = rem <= 15 ? 2 : rem <= 35 ? 1 : 0;
-      const eta = expired ? text('已重置', 'reset') : formatResetCompact(w.resetsAt);
-      return { ...w, rem, expired, warn, eta };
-    };
     const rl = pickFresherRateLimits(model.liveRateLimits, model.telemetry.rateLimits);
-    const primary = resolveWin(rl?.primary);
-    const secondary = resolveWin(rl?.secondary);
+    const quota = resolveQuotaWindows(rl, true);
 
     const warning = (config.contextWarning ?? 80) / 100;
     const basis = Math.min(maxTokens, autoCompactLimit || maxTokens);
@@ -448,8 +439,7 @@ function createVialContext(model, anchor, {
       totalSteps: sessionAligned ? (Number(sess?.totalSteps) || 0) : 0,
       planType: rl?.planType || '',
       credits: rl?.credits || null,
-      primary,
-      secondary,
+      quota,
       band,
       warnHold,
       critical,
@@ -549,7 +539,7 @@ function createVialContext(model, anchor, {
       session: stale || next.session === undefined ? model.telemetry.session :
         next.session?.matchedExact === false || (model.lastThreadId && next.session?.threadId !== model.lastThreadId)
           ? null : next.session,
-      rateLimits: next.rateLimits !== undefined ? next.rateLimits : model.telemetry.rateLimits,
+      rateLimits: next.rateLimits === null ? null : pickFresherRateLimits(next.rateLimits, model.telemetry.rateLimits),
     };
     refresh(true);
   }

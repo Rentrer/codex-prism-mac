@@ -14,6 +14,26 @@ a derivative port of Obsidian Prism (`https://github.com/RMvdesi/obsidian-prism`
 It is NOT affiliated with, sponsored by, or endorsed by OpenAI LLC, XiGuaOhh, or
 RMvdesi.
 
+Notice of Modification (2026-12-25):
+  - Adapted the composer overlap handling from XiGuaOhh/codex-prism
+    (e37f9245) for Mac grid and floating toolbars, including dual quotas.
+  - Adapted split-column effect sizing and prompt contrast from the same
+    project (956e5cea). Kept Mac renderer reuse and limited the contrast
+    change to dimmed text over wallpaper. Added local regression tests.
+    https://github.com/XiGuaOhh/codex-prism (GPL-3.0-only)
+
+Notice of Modification (2026-12-24):
+  - Adapted the smooth caret zoom calculations from XiGuaOhh/codex-prism
+    (98d1c953), its backing-layer fix (956e5cea), and the image preview
+    trigger handling by jjj-n (#18, e39592b3) and XiGuaOhh (e37f9245).
+    Preserved macOS layout and added local renderer checks.
+    https://github.com/XiGuaOhh/codex-prism (GPL-3.0-only)
+  - Adapted jjj-n's queued instruction and active prompt avoidance (#20,
+    e5409f1) to the macOS conversation observer and weather layers.
+    https://github.com/jjj-n/codex-prism (GPL-3.0-only)
+  - Unified duration labels, reset deadlines and quota status across the
+    composer, usage card and Home Studio. Added regression tests.
+
 Notice of Modification (2026-12-20):
   - Adapted observer filtering and rim measurement reuse from
     wmy5555/codex-prism (710dd7198d), navigation paint deferral from

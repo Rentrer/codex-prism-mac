@@ -67,7 +67,8 @@ function createConversationObserver(session, scene, activity, {
         if (['data-content-search-turn-key', 'data-turn-id', 'data-app-shell-active-page'].includes(change.attributeName)) {
           reconcileTurn();
         }
-        if (change.attributeName === 'data-composer-surface-variant' || change.attributeName === 'data-composer-layout' || change.attributeName === 'data-composer-rows') {
+        if (change.attributeName === 'data-app-shell-workspace-layout' || change.attributeName === 'data-composer-surface-variant' ||
+            change.attributeName === 'data-composer-layout' || change.attributeName === 'data-composer-rows') {
           scheduleScan();
           continue;
         }
@@ -83,7 +84,7 @@ function createConversationObserver(session, scene, activity, {
             (change.target.matches(taskControls) || (tasks.active && change.target.matches('button'))))) scheduleTaskScan();
         continue;
       }
-      if (session.home && [...change.removedNodes].some(node=>observed.has(node) && node.matches(railSel))) scheduleScan();
+      if ([...change.removedNodes].some(node => observed.has(node) && node.matches(railSel + ',[data-user-message-bubble]'))) scheduleScan();
       if (change.removedNodes.length && change.target.hasAttribute?.('data-app-action-timeline-scroll') &&
           [...change.removedNodes].some(node=>node.matches?.('[data-thread-scroll-container]'))) scheduleScan();
       if(config.longChat && session.pane && change.removedNodes.length && !change.target.closest?.('[data-turn-transcript],'+composerSel)) {
@@ -124,7 +125,7 @@ function createConversationObserver(session, scene, activity, {
   });
   const observe=()=>observer.observe(host, {childList:true,subtree:true,attributes:true,
     attributeFilter:['data-app-action-sidebar-thread-selected','data-app-shell-active-page','data-rail-home-surface','aria-label','data-composer-surface-variant','data-composer-placement','data-composer-layout','data-composer-rows','data-composer-rail-placement','data-stop-response','data-turn-status',
-      'data-final-response','data-turn-error','data-response-error',...taskDetailAttrs,
+      'data-app-shell-workspace-layout','data-final-response','data-turn-error','data-response-error',...taskDetailAttrs,
       'data-approval-pending','data-approval-request','data-approval-prompt','data-content-search-turn-key','data-turn-id']});
   return { observer, observe };
 }

@@ -1,4 +1,5 @@
 /* Codex Prism · GPL-3.0-only · 2026-12-14
+ * 2026-12-24: adapt jjj-n's rail and active prompt avoidance (#20) for macOS.
  * The stage is a sibling of the clipped editor, never part of its editable DOM. */
 const petKinds = Object.freeze(['cat','clawd','dragon','whale']);
 function petLineup(pet) {
@@ -211,38 +212,62 @@ function mountMascotCompanion() {
       }
     }
   }
-  function alignRail(rail) {
+  function alignRail(rails, prompt) {
     const parent = anchor || snowAnchor;
     if (!parent) return false;
-    // The lower part of the rail is tucked behind the editor on desktop.
-    const rect = rail?.getBoundingClientRect();
-    const upper = rect?.width && rect.height && rail.dataset.composerRailPlacement !== 'below';
-    const bounds = upper || snowBox ? parent.getBoundingClientRect() : null;
-    const rise = upper ? Math.max(0, Math.ceil(bounds.top + parent.clientTop - rect.top)) : 0;
-    const left = rise ? rect.left - bounds.left - parent.clientLeft : 0;
+    if (!rails.length && !prompt && !snowBox && !stage?.hasAttribute('data-cp-above-rail') && !stage?.style.top) return false;
+    const bounds = parent.getBoundingClientRect();
+    const zoom = parent.currentCSSZoom || 1;
+    const base = bounds.top + parent.clientTop * zoom;
+    const localX = x => (x - bounds.left) / zoom - parent.clientLeft;
+    const localY = y => (y - base) / zoom;
+    const visibleRect = node => {
+      if (!node?.isConnected || inactiveSurface(node) || node.closest('[inert]')) return null;
+      const r = node.getBoundingClientRect();
+      return r.width && r.height && r.left < bounds.right && r.right > bounds.left ? r : null;
+    };
+    // Walk the stack from the editor upwards. Its rails can be partially
+    // tucked behind the composer. Keep all hit testing in viewport pixels.
+    let rect = null, bottom = base + 9 * zoom;
+    const above = rails.filter(el => el.dataset.composerRailPlacement !== 'below')
+      .map(visibleRect).filter(Boolean).sort((a, b) => b.top - a.top);
+    for (const r of above) {
+      if (r.top >= bottom || r.bottom <= bottom - 84 * zoom) continue;
+      rect = r;
+      bottom = r.top - zoom;
+    }
+    // Only the pets move for an accepted instruction. Leave the weather on
+    // the rail and never change the transcript's padding or scroll offset.
+    if (stage) {
+      const bubble = visibleRect(prompt);
+      const overlap = bubble && bubble.top < bottom && bubble.bottom > bottom - 84 * zoom &&
+        (!rect || (bubble.left < rect.right && bubble.right > rect.left));
+      const top = overlap ? Math.floor(localY(bubble.top) - 88) + 'px' : '';
+      if (stage.style.top !== top) stage.style.top = top;
+    }
     // The editor may be centered inside a much wider walking area.
-    if (!rise && snowBox && snowScene) {
+    if (!rect && snowBox && snowScene) {
       const box = snowBox.getBoundingClientRect();
       const style = snowScene.canvas.style;
-      style.setProperty('--cp-weather-left', (box.left - bounds.left - parent.clientLeft) + 'px');
-      style.setProperty('--cp-weather-top', (box.top - bounds.top - parent.clientTop) + 'px');
-      style.setProperty('--cp-weather-width', box.width + 'px');
+      style.setProperty('--cp-weather-left', localX(box.left) + 'px');
+      style.setProperty('--cp-weather-top', localY(box.top) + 'px');
+      style.setProperty('--cp-weather-width', box.width / zoom + 'px');
     }
     for (const layer of [stage, snowScene?.canvas]) {
       if (!layer) continue;
-      if (!rise && !layer.hasAttribute('data-cp-above-rail')) continue;
-      setAttr(layer, 'data-cp-above-rail', rise ? '1' : null);
-      if (rise) {
-        layer.style.setProperty('--cp-rail-rise', rise + 'px');
-        layer.style.setProperty('--cp-rail-left', left + 'px');
-        layer.style.setProperty('--cp-rail-width', rect.width + 'px');
+      if (!rect && !layer.hasAttribute('data-cp-above-rail')) continue;
+      setAttr(layer, 'data-cp-above-rail', rect ? '1' : null);
+      if (rect) {
+        layer.style.setProperty('--cp-rail-rise', Math.ceil(-localY(rect.top)) + 'px');
+        layer.style.setProperty('--cp-rail-left', localX(rect.left) + 'px');
+        layer.style.setProperty('--cp-rail-width', rect.width / zoom + 'px');
       } else {
         layer.style.removeProperty('--cp-rail-rise');
         layer.style.removeProperty('--cp-rail-left');
         layer.style.removeProperty('--cp-rail-width');
       }
     }
-    return rise > 0;
+    return Boolean(rect);
   }
   function avoidDock() {
     if (!stage || !stage.isConnected) return 0;

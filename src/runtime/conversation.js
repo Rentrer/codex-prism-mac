@@ -1,11 +1,13 @@
 /* Codex Prism · GPL-3.0-only · 2026-12-14
+ * 2026-12-25: adapt split-column optics from XiGuaOhh/codex-prism v0.4.4.
+ * 2026-12-24: adapt jjj-n's active turn and rail tracking (#20) for macOS.
  * Bind the upstream horizon, ripple field and pointer optics to visible Codex
  * surfaces. Never replace transcript nodes or animate historical turns. */
 function mountConversation() {
   const session = { pane: null, composer: null, streaming: false, home: false, focused: false, sleeping: false,
     pendingScan: false, taskTimer: 0, resting: false, awaitingComposer: true, shellDirty: false };
   const scene = { skyKey: '', tideAt: 0, sky: null, rim: null, glyphs: null, frameId: 0, last: 0, wakeUntil: 0, rimDirty: true,
-    paneRect: null, needsPaint: false, centeredHome: null };
+    fieldHost: null, paneRect: null, needsPaint: false, centeredHome: null };
   const activity = { scrolled: false, pickerOpen: false, away: false, typing: false, updateTyping: false, composing: false, scrollingList: false };
   const publishActivity = () => {
     if (disposed) return;
@@ -64,7 +66,15 @@ function mountConversation() {
   const tasks = mountTaskSignals(scheduleTaskScan);
   const railSel = '[data-composer-rail],[data-composer-utility-rail]';
   const active = new Set();
-  const resize = new ResizeObserver(scheduleScan);
+  let rails = [], activeTurn = null, prompt = null;
+  const resize = new ResizeObserver(entries => {
+    // A streaming turn can grow on every line. Reposition just the pets
+    // unless a composer, rail or other layout surface also changed.
+    if (prompt?.isConnected && entries.every(e => e.target === activeTurn || e.target === prompt)) {
+      if (activity.scrolled) session.pendingScan = true;
+      else mascot.alignRail(rails, prompt);
+    } else scheduleScan();
+  });
   const observed = new Set();
   function animate(el, frames, opts) {
     if (!moving() || config.reduceCodexMotion || paused() || !el?.animate) return;
@@ -103,17 +113,30 @@ function mountConversation() {
     syncHomeLayout();
     syncFooterGutter(session.composer);
     const hasWeather = (config.mascot.weather && config.mascot.weather !== 'off') || config.mascot.snow;
-    const rail = session.home && (config.mascot.enabled || hasWeather)
-      ? session.composer.closest('[data-composer-placement="home"],[data-codex-composer-root],[class*="group/home-composer-layout"]')?.querySelector(railSel)
-      : null;
+    const scope = next && (config.mascot.enabled || hasWeather) && (session.home
+      ? next.closest('[data-composer-placement="home"],[data-codex-composer-root],[class*="group/home-composer-layout"]')
+      : next.closest('[data-codex-composer-root],[data-thread-composer-backdrop],[data-thread-find-composer]') ||
+        next.closest('[data-thread-scroll-footer]') || next.parentElement);
+    rails = scope ? [...scope.querySelectorAll(railSel)] : [];
+    const waiting = session.awaitingComposer && config.enabled && (!next || !main);
+    if (!waiting && historyWindow.sync(session.pane)) scene.rimDirty = true;
+    const task = waiting ? null : tasks.read(next, main, historyWindow.last());
+    activeTurn = !session.home && config.mascot.enabled && task?.busy ? task.turn : null;
+    const prompts = activeTurn?.querySelectorAll('[data-user-message-bubble]');
+    prompt = prompts?.[prompts.length - 1] || null;
     const targets = new Set([...candidates, ...(session.pane ? [session.pane] : [])]);
-    if (hasWeather && session.composer?.parentElement) targets.add(session.composer.parentElement);
-    if (rail) targets.add(rail);
+    // Only the effects follow the split column. Thread ownership, task
+    // signals, history and navigation still use the full conversation pane.
+    const split = !session.home && next?.closest('[data-app-shell-main-pane][data-app-shell-workspace-layout="split"]');
+    const column = split && main?.contains(split) ? split : null;
+    if (column) targets.add(column);
+    scene.fieldHost = column?.clientWidth && column.clientHeight ? column : main;
+    if ((hasWeather || rails.length || prompt) && next?.parentElement) targets.add(next.parentElement);
+    for (const rail of rails) targets.add(rail);
+    if (prompt) { targets.add(activeTurn); targets.add(prompt); }
     for (const el of observed) if (!targets.has(el)) { resize.unobserve(el); observed.delete(el); }
     for (const el of targets) if (!observed.has(el)) { observed.add(el); resize.observe(el); }
-    if (session.awaitingComposer && config.enabled && (!next || !main)) return;
-    if(historyWindow.sync(session.pane)) scene.rimDirty=true;
-    const task=tasks.read(session.composer,session.pane,historyWindow.last());
+    if (!task) return;
     const running=task.busy;
     const finished = next && same && session.streaming && !running;
     const turnKey = !session.streaming && running ? taskTurnKey(task.turn) : null;
@@ -131,7 +154,7 @@ function mountConversation() {
     feedback.apply(session.composer,session.pane,task);
     controls.apply(session.composer);
     vial.update({ box: session.composer, streaming: running, turnKey, home: session.home });
-    studio.update({ box: session.composer, home: session.home, aboveRail: mascot.alignRail(rail) });
+    studio.update({ box: session.composer, home: session.home, aboveRail: mascot.alignRail(rails, prompt) });
     // Let the first editor paint with frosted glass before encoding a lens
     // and compiling the glow shaders. Later pane switches reuse the renderers.
     if (session.awaitingComposer && next && main && !perfActive() && (config.liquidGlass || config.intensity)) {
@@ -147,8 +170,8 @@ function mountConversation() {
     if (!opticsFrame) syncOptics(session.home && !prevHome);
     if (start) {
       let nx = 0.5, ny = 0.68;
-      if (session.composer?.isConnected && session.pane?.isConnected) {
-        const cr = session.composer.getBoundingClientRect(), pr = session.pane.getBoundingClientRect();
+      if (session.composer?.isConnected && scene.fieldHost?.isConnected) {
+        const cr = session.composer.getBoundingClientRect(), pr = scene.fieldHost.getBoundingClientRect();
         if (pr.width > 0 && pr.height > 0) {
           nx = Math.min(0.95, Math.max(0.05, (cr.left + cr.width * 0.5 - pr.left) / pr.width));
           ny = Math.min(0.95, Math.max(0.05, (cr.top + cr.height * 0.5 - pr.top) / pr.height));
@@ -232,13 +255,14 @@ function mountConversation() {
     clearTimeout(session.taskTimer);session.taskTimer=0;
     releaseBudget();
     resize.disconnect();observed.clear();observer.disconnect();
+    rails = []; activeTurn = prompt = null;
     syncFooterGutter(null);
     for(const anim of active)anim.cancel();
     if(session.sleeping && !disposed)feedback.suspend();else feedback.clear();
     controls.destroy();vial.destroy();studio.destroy();tasks.destroy();glass.destroy();sidebarMotion.destroy();stage.destroy();
     historyWindow.clear();releaseRim();releaseSky();aura.reset();
     scene.centeredHome?.removeAttribute('data-cp-home-layout');
-    scene.centeredHome=null;
+    scene.centeredHome=scene.fieldHost=null;
     session.composer=session.pane=null;session.streaming=activity.pickerOpen=session.pendingScan=false;finishAt=0;
     publishActivity();
   }

@@ -15,7 +15,8 @@ button:not(:disabled):active { scale:.975; }
 button, .switch span { transition:color 150ms,background-color 150ms,box-shadow 150ms,scale 180ms var(--ease-dock); }
 svg { flex:none; }
 .trigger {
-  position:relative; display:grid; width:30px; height:30px; place-items:center; pointer-events:auto;
+  /* 2026-12-24 · Image previews take precedence over the launch button (#18). */
+  position:relative; display:var(--cp-preview-trigger-display,grid); width:30px; height:30px; place-items:center; pointer-events:auto;
   color:var(--ink-primary); border-radius:8px;
 }
 .trigger[data-update-ready="1"]::after {

@@ -3473,6 +3473,93 @@ test('wallpaper clips only the active transcript, leaving the right workspace an
   assert.equal(await clip('#transcript'),'none');
 });
 
+test('thread pets clear queued instructions at CSS zoom, then return on placement change and removal',async t=>{
+  const page=await fixture(t,{motionLevel:'off',mascot:{enabled:true,group:'quad',weather:'snow'}},0.5);
+  page.setDefaultTimeout(3500);
+  const stage=page.locator('#codex-prism-mascot-host');
+  await stage.waitFor();
+  await stage.evaluate(el=>{
+    const anchor=el.parentElement, root=anchor.parentElement;
+    root.dataset.codexComposerRoot='';
+    root.style.zoom='1.25';
+    anchor.insertAdjacentHTML('beforebegin','<button data-composer-rail data-composer-rail-placement="above" style="display:block;width:96%;margin:0 auto -6px;height:42px;position:relative;pointer-events:auto">Queue</button>');
+  });
+  const queue=page.locator('[data-composer-rail]');
+  const check=async()=>{
+    await afterLayout(page);
+    const geometry=await queue.evaluate(el=>{
+      const q=el.getBoundingClientRect(), stage=document.querySelector('.cp-dual-stage');
+      const r=stage.getBoundingClientRect(), snow=document.querySelector('.cp-snow-scene').getBoundingClientRect();
+      const a=stage.querySelector('.cp-rig-mascot-actor').getBoundingClientRect();
+      return {gap:q.top-r.bottom, snow:q.top-snow.top-132*el.currentCSSZoom, width:q.width-r.width,
+        hit:document.elementFromPoint(a.left+a.width/2,q.bottom-18)===el};
+    });
+    assert.ok(geometry.gap>=0 && geometry.gap<5 && geometry.snow>=0 && geometry.snow<6 &&
+      Math.abs(geometry.width)<1 && geometry.hit,JSON.stringify(geometry));
+  };
+  for (const height of [42,112,32]) {
+    await queue.evaluate((el,h)=>el.style.height=h+'px',height);
+    await check();
+  }
+  await queue.evaluate(el=>{
+    const second=el.cloneNode(true);
+    second.id='upper';
+    second.setAttribute('data-composer-utility-rail','');
+    second.removeAttribute('data-composer-rail');
+    el.before(second);
+  });
+  await afterLayout(page);
+  const gap=await page.locator('#upper').evaluate(el=>el.getBoundingClientRect().top-
+    document.querySelector('.cp-dual-stage').getBoundingClientRect().bottom);
+  assert.ok(gap>=0 && gap<5,String(gap));
+  await page.locator('#upper').evaluate(el=>el.remove());
+  await check();
+  await queue.evaluate(el=>el.dataset.composerRailPlacement='below');
+  await page.locator('.cp-dual-stage[data-cp-above-rail]').waitFor({state:'detached'});
+  await queue.evaluate(el=>el.dataset.composerRailPlacement='above');
+  await check();
+  await queue.evaluate(el=>el.remove());
+  await page.waitForFunction(()=>!document.querySelector('[data-cp-above-rail]'));
+  assert.equal(await stage.evaluate(el=>getComputedStyle(el).top),'-75px');
+});
+
+test('thread pets avoid only the latest active prompt and release it when the turn ends',async t=>{
+  const page=await fixture(t,{motionLevel:'off',mascot:{enabled:true}},0.5);
+  page.setDefaultTimeout(3500);
+  const stage=page.locator('#codex-prism-mascot-host');
+  await stage.waitFor();
+  await taskStart(page);
+  await afterLayout(page);
+  const resting=await stage.evaluate(el=>el.getBoundingClientRect().bottom);
+  await page.locator('[data-turn-transcript]').evaluate((turn,bottom)=>{
+    turn.insertAdjacentHTML('afterbegin','<div><div data-user-message-bubble></div></div><div><button data-user-message-bubble id="latest">Steer</button></div>');
+    for (const el of turn.querySelectorAll('[data-user-message-bubble]')) {
+      Object.assign(el.parentElement.style,{position:'fixed',bottom:(innerHeight-bottom+14)+'px',left:'400px'});
+      Object.assign(el.style,{display:'block',width:'580px',height:el.id?'32px':'144px'});
+    }
+  },resting);
+  const bubble=page.locator('#latest');
+  for (const height of [32,66]){
+    await bubble.evaluate((el,h)=>el.style.height=h+'px',height);
+    await afterLayout(page);
+    const gap=await bubble.evaluate(el=>el.getBoundingClientRect().top-document.querySelector('.cp-dual-stage').getBoundingClientRect().bottom);
+    assert.ok(gap>=0 && gap<=6,String(gap));
+  }
+  // Scrolling changes position without notifying ResizeObserver.
+  const movePrompt=dy=>bubble.evaluate((el,dy)=>{
+    el.parentElement.style.transform='translateY('+dy+'px)';
+    document.querySelector('[data-app-action-timeline-scroll]').dispatchEvent(new Event('scroll'));
+  },dy);
+  await movePrompt(-300);
+  await page.waitForFunction(y=>document.querySelector('.cp-dual-stage').getBoundingClientRect().bottom===y,resting);
+  await movePrompt(0);
+  await page.waitForFunction(()=>document.querySelector('.cp-dual-stage').getBoundingClientRect().bottom <=
+    document.querySelector('#latest').getBoundingClientRect().top);
+  await page.locator('[data-turn-transcript]').evaluate(el=>el.dataset.turnStatus='completed');
+  await afterLayout(page);
+  assert.equal(await stage.evaluate(el=>el.getBoundingClientRect().bottom),resting);
+});
+
 test('home pets and snow follow the upper project rail and leave its controls clear',async t=>{
   const page=await homeAndDot(t);
   page.setDefaultTimeout(3500);
@@ -3864,6 +3951,103 @@ test('Home keeps live quotas without any history and ignores older samples',asyn
   assert.match(await label.innerText(),/83%/);
   await page.evaluate(()=>quota(101,79));
   assert.match(await label.innerText(),/79%/);
+});
+
+test('quota windows on Home distinguish a weekly primary, a stale 5h window and a new reading', async t=>{
+  const page=await homeAndDot(t);
+  page.setDefaultTimeout(3500);
+  await hostPatch(page,{homeStudio:true,taskIsland:false,contextVial:false,mascot:{enabled:false}});
+  await page.locator('.cp-hs-tab[data-tab=quotas]').click();
+  await page.evaluate(()=>{
+    const now=Date.now();
+    window.showQuota=ms=>window.__codexPrismTelemetry({rateLimits:{
+      sampledAt:ms<0 ? now-300000 : now,
+      primary:{windowMinutes:10080,remainingPercent:62},
+      secondary:{windowMinutes:300,remainingPercent:7,resetsAt:now+ms},
+    }});
+    showQuota(-120000);
+  });
+  assert.deepEqual(await page.locator('.cp-hs-q-win-lbl').allTextContents(),['5h窗口','周额度']);
+  assert.deepEqual(await page.locator('.cp-hs-q-win-val').allTextContents(),['待刷新','62%']);
+  assert.equal(await page.locator('.cp-hs-q-pace').textContent(),'待刷新');
+  assert.equal(await page.locator('.cp-hs-qbar-solid').first().evaluate(el=>el.style.width),'0%');
+  await page.locator('.cp-hs-tab[data-tab=overview]').click();
+  await page.locator('[data-cp-hs-expand]').click();
+  await page.locator('.cp-hs-track-pct').first().waitFor({state:'attached'});
+  assert.deepEqual(await page.locator('.cp-hs-track-pct').allTextContents(),['待刷新','62%']);
+  await page.evaluate(()=>showQuota(3600000));
+  assert.deepEqual(await page.locator('.cp-hs-track-pct').allTextContents(),['7%','62%']);
+  await page.locator('.cp-hs-tab[data-tab=quotas]').click();
+  assert.match(await page.locator('.cp-hs-q-win-val').first().innerText(),/^7%/);
+  assert.equal(await page.locator('.cp-hs-q-pace').textContent(),'额度偏低');
+});
+
+async function quotaPage(t, quotaDisplay='smart') {
+  const markup=html.replace('<div data-composer-input-layout', '<div><div data-composer-trailing-controls></div></div><div data-composer-input-layout');
+  const page=await fixture(t,{language:'zh-CN',quotaDisplay,contextVial:true},undefined,markup);
+  page.setDefaultTimeout(3500);
+  await page.locator('.cp-pb-chip[data-role=ctx]').waitFor();
+  return page;
+}
+
+test('quota windows use durations for inline and popover labels, order and warnings', async t=>{
+  const page=await quotaPage(t,'both');
+  const update=rateLimits=>page.evaluate(rl=>window.__codexPrismTelemetry({rateLimits:rl}),rateLimits);
+  const chips=page.locator('.cp-pb-chip[data-role^=quota]:visible');
+  const weekly={windowMinutes:10080,remainingPercent:32};
+  const short={windowMinutes:300,remainingPercent:80};
+  await update({primary:weekly});
+  assert.deepEqual(await chips.allTextContents(),['周32%']);
+  await chips.first().click();
+  await page.locator('.pv-card.open').waitFor();
+  assert.deepEqual(await page.locator('.pv-qrow').allTextContents(),['周额度32%']);
+  await update({primary:weekly,secondary:short});
+  assert.deepEqual(await chips.allTextContents(),['5h80%','周32%']);
+  assert.deepEqual(await page.locator('.pv-qrow').allTextContents(),['5h窗口80%','周额度32%']);
+  await update({secondary:{...short,remainingPercent:0}});
+  assert.deepEqual(await chips.allTextContents(),['5h0%']);
+  assert.equal(await page.locator('.pv-pace').textContent(),'5h 冷却中');
+  await update({primary:{remainingPercent:0}});
+  assert.deepEqual(await chips.allTextContents(),['额度0%']);
+  assert.doesNotMatch(await page.locator('.pv-qt').textContent(),/周|5h/);
+  await update({secondary:{windowMinutes:90,remainingPercent:42}});
+  assert.deepEqual(await chips.allTextContents(),['90m42%']);
+});
+
+test('quota windows expire in place without inventing a refill or losing a fresh sample', async t=>{
+  const page=await quotaPage(t);
+  const chip=page.locator('.cp-pb-chip[data-role=quota]');
+  await page.locator('.cp-pb-chip[data-role=ctx]').click();
+  await page.locator('.pv-card.open').waitFor();
+  const update=(sampledAt,delay)=>page.evaluate(([ts,ms])=>window.__codexPrismTelemetry({
+    rateLimits:{sampledAt:ts,primary:{windowMinutes:300,remainingPercent:7,resetsAt:Date.now()+ms}}
+  }),[sampledAt,delay]);
+  await update(100,600);
+  assert.equal(await chip.textContent(),'5h7%');
+  await page.waitForFunction(()=>document.querySelector('[data-role=quota] .cp-pb-val')?.textContent==='待刷新');
+  assert.equal(await page.locator('.pv-qval').textContent(),'待刷新');
+  assert.equal(await page.locator('.pv-pace').textContent(),'待刷新');
+  assert.equal(await chip.getAttribute('data-warn'),'0');
+  assert.equal(await page.locator('.pv-qs').evaluate(el=>el.style.width),'0%');
+  await update(102,3600000);
+  await update(101,-120000);
+  assert.equal(await chip.textContent(),'5h7%');
+  assert.match(await page.locator('.pv-qval').textContent(),/^7%/);
+  assert.equal(await chip.getAttribute('data-warn'),'2');
+});
+
+test('quota windows also expire on a native meter popover without an inline toolbar', async t=>{
+  const markup=html.replace('<div data-composer-input-layout','<button data-context-usage aria-label="Context usage 50%">50%</button><div data-composer-input-layout');
+  const page=await fixture(t,{language:'en',contextVial:true,hideNativeRing:false},undefined,markup);
+  page.setDefaultTimeout(3500);
+  await page.locator('[data-cp-vial-trigger]').click();
+  await page.locator('.pv-card.open').waitFor();
+  assert.equal(await page.locator('.cp-pulse-bar').count(),0);
+  await page.evaluate(()=>window.__codexPrismTelemetry({rateLimits:{
+    primary:{remainingPercent:42,windowMinutes:300,resetsAt:Date.now()+600}
+  }}));
+  assert.match(await page.locator('.pv-qval').textContent(),/^42%/);
+  await page.locator('.pv-qval').filter({hasText:'Pending'}).waitFor();
 });
 
 test('active vial reads the current turn once per frame and responds to compaction',async t=>{
@@ -4616,6 +4800,16 @@ test('Mac regression: inline metrics leave room for editing and native controls 
     assert.ok(result.width>=96 && result.overflow===0 && result.clickable && result.roles.includes('ctx'),
       JSON.stringify({w,m,...result}));
   }
+  // Once even the icon would starve the grid's middle column, give all
+  // available space back to the editor. Keep the native controls intact.
+  for(const [w,m,min] of [[400,176,96],[360,220,44]]){
+    const result=await measure(w,m);
+    assert.ok(result.width>=min && result.clickable && !result.overflow,JSON.stringify(result));
+    assert.deepEqual(result.roles,[]);
+    assert.equal(await page.locator('#model').evaluate(el=>el.offsetWidth),m);
+    assert.deepEqual(await measure(736),wide);
+  }
+  await measure(360);
   await page.locator('.ProseMirror').fill('中文草稿');
   await page.locator('.cp-pb-chip[data-role=ctx]').click({timeout:2000});
   await page.locator('.pv-card.open').waitFor({timeout:2000});
@@ -4639,6 +4833,78 @@ test('Mac regression: inline metrics leave room for editing and native controls 
   const narrow=await measure(360,220);
   assert.ok(narrow.clickable && narrow.overflow===0 && narrow.roles.join()==='ctx',JSON.stringify(narrow));
   assert.deepEqual((await measure(736)).roles,wide.roles);
+});
+
+// Adapted from XiGuaOhh/codex-prism #12 for the Mac two-window strip.
+test('Mac priority: overlay toolbar yields to typing and restores both quotas on reflow',async t=>{
+  const markup=html.replace('</p></div></div>',`</p></div></div>
+    <div data-composer-body style="display:flex;align-items:center;justify-content:space-between;position:absolute;inset:92px 0 auto;height:36px;z-index:10">
+      <button style="width:98px">Attach</button>
+      <div data-composer-trailing-controls style="display:flex;gap:6px;align-items:center">
+        <span data-context-usage aria-label="上下文用量 63%" style="width:16px;height:16px"></span>
+        <button data-selected-reasoning-effort style="width:110px">Model</button><button id="send">Send</button>
+      </div>
+    </div>`);
+  const page=await fixture(t,{language:'zh-CN',intensity:0,quotaDisplay:'both'},undefined,markup);
+  page.setDefaultTimeout(3000);
+  const box=page.locator('[data-composer-surface-variant]');
+  const bar=box.locator('.cp-pulse-bar');
+  await bar.waitFor();
+  await box.evaluate(el=>{
+    el.style.height='143px';
+    el.querySelector('.ProseMirror p').textContent='测试草稿'.repeat(12);
+    window.__codexPrismTelemetry({rateLimits:{
+      primary:{windowMinutes:300,remainingPercent:81},secondary:{windowMinutes:10080,remainingPercent:32},
+    }});
+  });
+  const change=async(single,zoom)=>{
+    await box.evaluate((el,[one,z])=>{
+      el.style.zoom=z;
+      el.dataset.composerLayout=one?'single-line':'multi-line';
+      const input=el.querySelector('[data-composer-input-layout]');
+      input.style.height=one?'40px':'72px';
+      input.style.width=one?'71%':'100%';
+      el.querySelector('[data-composer-body]').style.top=one?'12px':'92px';
+    },[single,zoom]);
+    await afterLayout(page);
+  };
+  const checkVisible=async()=>{
+    await bar.waitFor();
+    assert.deepEqual(await bar.locator('[data-role^=quota]:visible').allTextContents(),['5h81%','周32%']);
+  };
+  await checkVisible();
+  await bar.locator('[data-role=ctx]').click();
+  await page.locator('.pv-card.open').waitFor();
+  for(const zoom of [1,1.25]){
+    await change(true,zoom);
+    assert.ok(!await bar.isVisible(),'strip obscures the single-line input');
+    assert.equal(await page.locator('.pv-card.open').count(),0);
+    const hits=await box.evaluate(el=>{
+      const at=(e,x)=>{const r=e.getBoundingClientRect();return document.elementFromPoint(r.left+x*r.width,r.top+r.height/2)};
+      const editor=el.querySelector('.ProseMirror');
+      const send=el.querySelector('#send');
+      return [editor.contains(at(editor,.88)),at(send,.5)===send];
+    });
+    assert.deepEqual(hits,[true,true]);
+    // A position-only change produces no resize notification.
+    const toolbar=box.locator('[data-composer-body]');
+    await toolbar.evaluate(el=>el.style.top='92px');
+    await checkVisible();
+    await toolbar.evaluate(el=>el.style.top='12px');
+    await bar.waitFor({state:'hidden'});
+    // Only the input changes width, without changing the outer composer.
+    const input=box.locator('[data-composer-input-layout]');
+    await input.evaluate(el=>el.style.width='18%');
+    await checkVisible();
+    await input.evaluate(el=>el.style.width='71%');
+    await bar.waitFor({state:'hidden'});
+    await change(false,zoom);
+    await checkVisible();
+    assert.equal(await box.locator('.ProseMirror').textContent(),'测试草稿'.repeat(12));
+  }
+  await change(true,1);
+  await hostPatch(page,{contextVial:false,mascot:{enabled:false}});
+  assert.equal(await page.locator('[data-cp-vial-overlap],.cp-pulse-bar').count(),0);
 });
 
 test('Mac regression: transient toolbar, queue and sidebar blur reuse one caret',async t=>{
@@ -5065,6 +5331,80 @@ test('conversation sky clears pointer light when a single editor changes from ho
   assert.deepEqual(result,{lit:true,cleared:true,same:true,thread:true});
 });
 
+// Split view and wallpaper checks adapted from XiGuaOhh/codex-prism v0.4.4.
+test('Mac priority: split chat resizes both effects without losing the canvas or pointer origin',async t=>{
+  const markup=html.replace('<div data-app-shell-fade=',`<div data-app-shell-main-pane data-app-shell-workspace-layout="split"
+      style="position:relative;isolation:isolate;margin-left:86px;width:72%;height:100%"><div data-app-shell-fade=`)
+    .replace('</main>','</div><section id="summary" style="position:absolute;inset:0 0 0 85%"></section></main>');
+  const cfg={ambientGlow:true,liquidGlass:false,mascot:{enabled:false},motionLevel:'ultra',ripple:'all'};
+  const page=await fixture(t,cfg,undefined,markup);
+  page.setDefaultTimeout(3000);
+  const chat=page.locator('[data-app-shell-main-pane]');
+  await page.locator('.cp-runes').waitFor();
+  await page.evaluate(()=>{window.field=document.querySelector('.cp-runes');window.glow=document.querySelector('.cp-horizon')});
+  const aligned=async split=>{
+    await afterLayout(page);
+    const r=await page.evaluate(split=>{
+      const target=document.querySelector(split?'[data-app-shell-main-pane]':'main').getBoundingClientRect();
+      const fits=el=>{const r=el.getBoundingClientRect();return Math.abs(r.width-target.width)<2 && Math.abs(r.left-target.left)<2};
+      return {single:document.querySelectorAll('.cp-atmosphere').length===1,field:field.isConnected&&fits(field),
+        glow:glow.isConnected&&fits(glow),buffer:Math.abs(field.width-target.width)<2};
+    },split);
+    assert.deepEqual(r,{single:true,field:true,glow:true,buffer:true});
+  };
+  await aligned(true);
+  await chat.evaluate(el=>el.style.width='60%');
+  await aligned(true);
+  const pointer=await chat.evaluate(async el=>{
+    const gl=window.field.getContext('webgl2');
+    if(!gl)return null;
+    const rect=el.getBoundingClientRect();
+    const move=async (target,x)=>{
+      target.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:rect.x+x,clientY:rect.y+130}));
+      await new Promise(resolve=>setTimeout(resolve,120));
+      const prog=gl.getParameter(gl.CURRENT_PROGRAM);
+      return gl.getUniform(prog,gl.getUniformLocation(prog,'aura'))[0];
+    };
+    return [await move(el,170),await move(document.querySelector('#summary'),rect.width+200)];
+  });
+  if(pointer)for(const x of pointer)assert.ok(Math.abs(x-170)<2,String(x));
+  // The workspace can change layout without resizing or replacing the editor.
+  await chat.evaluate(el=>el.removeAttribute('data-app-shell-workspace-layout'));
+  await aligned(false);
+  await chat.evaluate(el=>{el.style.position='';el.dataset.appShellWorkspaceLayout='split'});
+  await aligned(true);
+  await hostPatch(page,{...cfg,ripple:'home'});
+  await page.locator('.cp-runes').waitFor({state:'detached'});
+  assert.ok(await chat.locator('.cp-horizon').isVisible());
+  await hostPatch(page,{...cfg,enabled:false});
+  assert.equal(await page.locator('[data-cp-field-parent],.cp-atmosphere').count(),0);
+});
+
+test('Mac priority: wallpaper improves dimmed prompt text only in Prism and Mist',async t=>{
+  const markup=html.replace('<div class="host-footer">',`
+    <div data-user-message-bubble>
+      <div id="prompt" class="break-words whitespace-pre-wrap opacity-70" style="opacity:.7">问题</div>
+      <div id="answer" class="break-words whitespace-pre-wrap">回答</div>
+      <button class="break-words whitespace-pre-wrap opacity-70" style="opacity:.7">Copy</button>
+      <a href="#" class="break-words whitespace-pre-wrap opacity-70" style="opacity:.7;color:#378ade">Link</a>
+      <span role="button" class="break-words whitespace-pre-wrap opacity-70" style="opacity:.7">Edit</span>
+    </div><div class="host-footer">`);
+  const page=await fixture(t,{intensity:0},undefined,markup);
+  const read=()=>page.locator('[data-user-message-bubble] > *').evaluateAll(nodes=>nodes.map(el=>{
+    const s=getComputedStyle(el);return [Number(s.opacity),s.textShadow!=='none'];
+  }));
+  const native=[[.7,false],[1,false],[.7,false],[.7,false],[.7,false]];
+  assert.deepEqual(await read(),native);
+  for(const [themeMode,bubbleStyle,enabled] of [['dark','prism',true],['light','aura',true],['light','classic',true],['dark','prism',false]]){
+    await hostPatch(page,{intensity:0,themeMode,bubbleStyle,mascot:{enabled:false},wallpaper:{enabled,scene:'aurora'}});
+    const states=await read();
+    if(enabled && bubbleStyle!=='classic'){
+      assert.ok(states[0][0]>.7 && states[0][0]<1 && states[0][1],JSON.stringify(states));
+      assert.deepEqual(states.slice(1),native.slice(1));
+    }else assert.deepEqual(states,native);
+  }
+});
+
 test('switching built-in scenes holds the current crisp wallpaper until the full-resolution replacement is ready',async t=>{
   const page=await fixture(t,{mascot:{enabled:false},wallpaper:{enabled:true,scene:'moon'}});
   await page.waitForFunction(()=>{
@@ -5210,3 +5550,84 @@ test('adaptiveFps defers typing/IME decorative budget without pausing video when
   await editor.dispatchEvent('compositionend');
 });
 
+// Codex 26.1218 · 2026-12-24. Regression scenarios from XiGuaOhh/codex-prism
+// v0.4.2 – v0.4.4, including jjj-n's image preview report (#18).
+test('Mac 26.1218: wallpaper clears the new backing fill but retains its outline', async t => {
+  const sample = html.replace('</style>', `
+    [data-app-shell-surface-backing]::before, [data-app-shell-surface-backing]::after {
+      position:absolute; inset:0; content:""
+    }
+    [data-app-shell-surface-backing]::before { background:#162536; z-index:-1 }
+    [data-app-shell-surface-backing]::after { outline:1px solid #789 }
+  </style>`);
+  const page = await fixture(t, {wallpaper:{enabled:true,scene:'aurora',convOverlay:45}}, undefined, sample);
+  await page.locator('.cp-wp-media').waitFor({timeout:4000});
+  const layers = () => page.locator('[data-app-shell-surface-backing]').evaluate(el => [
+    getComputedStyle(el,'::before').backgroundColor, getComputedStyle(el,'::after').outlineWidth,
+    getComputedStyle(el).getPropertyValue('--codex-prism-conv-overlay').trim(),
+  ]);
+  const [fill,line,amount] = await layers();
+  assert.equal(fill, transparent);
+  assert.equal(line, '1px');
+  assert.equal(Number(amount), .45);
+  await hostPatch(page, {wallpaper:{enabled:false}});
+  assert.deepEqual((await layers()).slice(0,2), ['rgb(22, 37, 54)','1px']);
+});
+
+test('Mac 26.1218: zoomed caret follows the range including scrolled Chinese composition', async t => {
+  const page = await editor(t);
+  const ed = page.locator('.ProseMirror');
+  for (const scale of [0.9, 1.1, 1.25]) {
+    await ed.evaluate((el,z) => { el.closest('[data-composer-surface-variant]').style.zoom=z; },scale);
+    await ed.fill('Mac editor zoom test');
+    await page.keyboard.press('End');
+    await page.keyboard.insertText(' abc');
+    await page.waitForTimeout(300);
+    const pos = await caret(page);
+    assert.ok(pos.visible && Math.abs(pos.x - pos.target)<1.5, JSON.stringify({scale,pos}));
+  }
+  await page.keyboard.insertText('\n换行'.repeat(10));
+  const input = await page.context().newCDPSession(page);
+  await input.send('Input.imeSetComposition',{text:'zhong',selectionStart:5,selectionEnd:5});
+  await input.send('Input.insertText',{text:'中'});
+  await page.waitForTimeout(300);
+  const result = await page.evaluate(() => {
+    const c = document.querySelector('[data-codex-prism-caret-visible]').getBoundingClientRect();
+    const r = getSelection().getRangeAt(0).getBoundingClientRect();
+    return { dx:Math.abs(c.x-r.x), dy:Math.abs((c.top+c.bottom-r.top-r.bottom)/2),
+      scroll:document.querySelector('[data-composer-input-layout]').scrollTop };
+  });
+  assert.ok(result.dx < 1.5 && result.dy < 1.5 && result.scroll > 0, JSON.stringify(result));
+});
+
+test('Mac 26.1218: active preview keeps its close target and hidden previews release the trigger', async t => {
+  const page = await fixture(t);
+  await afterLayout(page);
+  const checks = await page.evaluate(() => {
+    const host = document.getElementById('codex-prism-dock-host');
+    const r = host.shadowRoot.querySelector('.trigger').getBoundingClientRect();
+    const target = () => document.elementFromPoint(r.x+r.width/2, r.y+r.height/2);
+    const results = [];
+    for (const flag of ['data-image-preview-navigation','data-image-preview-toolbar']) {
+      const wrap = document.createElement('div');
+      const close = document.createElement('button');
+      close.setAttribute(flag, '');
+      Object.assign(close.style,{position:'fixed',top:r.y+'px',left:r.x+'px',width:r.width+'px',height:r.height+'px',zIndex:'10000'});
+      wrap.append(close);
+      document.body.append(wrap);
+      results.push(target()===close);
+      wrap.dataset.appShellActivePage='false';
+      results.push(target()===host);
+      delete wrap.dataset.appShellActivePage;
+      wrap.setAttribute('aria-hidden','true');
+      results.push(target()===host);
+      wrap.removeAttribute('aria-hidden');
+      close.hidden=true;
+      results.push(target()===host);
+      wrap.remove();
+      results.push(target()===host);
+    }
+    return results;
+  });
+  assert.deepEqual(checks,Array(10).fill(true));
+});

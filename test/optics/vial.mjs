@@ -41,7 +41,7 @@ test('shallow-water vial physics responds to slosh, droplets and fill changes th
   assert.equal(normalizeConfig({}).contextVial,true);
 });
 
-test('context vial fuses live mcp-notification usage with local telemetry and guards thread ownership',()=>{
+test('context vial fuses live mcp-notification usage with local telemetry and guards thread ownership',t=>{
   const src=runtimeParts(vialParts);
   const listeners=new Map();
   let fakeNow=1000;
@@ -131,6 +131,7 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
   });
   vm.runInContext(src,ctx);
   const vial=vm.runInContext('mountContextVial()',ctx);
+  t.after(()=>vial.destroy());
   vial.update({box:composer,usage:20,streaming:true});
   const bar=toolbarRow.children[0];
   assert.equal(bar.className,'cp-pulse-bar');
@@ -292,6 +293,14 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
   emit({source:win,origin:'app://-',data:{type:'mcp-notification',method:'account/rateLimits/updated',params:{rateLimits:{primary:{usedPercent:null},secondary:{usedPercent:null}}}}});
   assert.equal(chipQuota.children[1].textContent,'85%');
 
+  // A secondary-only usage response is a complete single-window snapshot.
+  emit({source:win,origin:'app://-',data:{type:'fetch-response',bodyJsonString:JSON.stringify({
+    rate_limit:{secondary_window:{used_percent:68,limit_window_seconds:604800,reset_at:futureSec}}
+  })}});
+  assert.equal(chipQuota.children[0].textContent,'Wk');
+  assert.equal(chipQuota.children[1].textContent,'32%');
+  assert.equal(chipQuotaWeek.hidden,true);
+
   // Critical threshold & hysteresis: 86% triggers critical + near band, 79% holds warn, 77% clears
   vial.update({box:composer,usage:86,streaming:false});
   assert.equal(bar.dataset.critical,'1');
@@ -345,8 +354,6 @@ test('context vial fuses live mcp-notification usage with local telemetry and gu
   vial.update({box:composer,home:false,streaming:false});
   assert.equal(toolbarRow.children.some(n=>n.className==='cp-pulse-bar'),true);
   assert.equal(de.getAttribute('data-codex-prism-vial'),'1');
-
-  vial.destroy();
 });
 
 test('context-vial bridges Codex React QueryCache rate-limit-status snapshots and live updates cleanly', () => {

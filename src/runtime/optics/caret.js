@@ -1,3 +1,5 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.4.2.
+ * Adapted 2026-12-24 to preserve the macOS caret and layout observers. */
 /* Obsidian Prism © 2026 RMvdesi · GPL-3.0-only · RMvdesi/obsidian-prism @ 7a8f205
  * Adapted for Codex Prism, 2026-12-14. Private renderer scope and Codex DOM bindings.
  * 2026-12-19: override the single-line frame's height:100%!important on direct children. */
@@ -233,12 +235,16 @@ const caretCore = (function (G) {
       return rec;
     }
 
-    function mBox(doc, ed, ref, hasSel, range, isCol, hR, hCW, hCL, eG) {
-      const edR = eG ? eG.r : rectOf(ed), [padL, gh, emptyTop, , padR, lineHeight] = getMetrics(ed, ref), NO_BOX = { collapsed: false };
+    function mBox(doc, ed, ref, hasSel, range, isCol, hR, hCW, hCL, eG, hostZoom) {
+      // DOM rectangles are viewport pixels. Convert editor metrics before clamping.
+      const zoom = ed.currentCSSZoom || 1;
+      const [pl, glyph, hint, , pr, line] = getMetrics(ed, ref);
+      const padL = pl * zoom, gh = glyph * zoom, emptyTop = hint * zoom, padR = pr * zoom, lineHeight = line * zoom;
+      const edR = eG ? eG.r : rectOf(ed), NO_BOX = { collapsed: false };
       const edCW = eG ? eG.cw : (ed.clientWidth || 0), edCH = eG ? eG.ch : (ed.clientHeight || 0), edSH = eG ? eG.sh : (ed.scrollHeight || 0);
-      const l0 = edR?.left ?? 0, rEd = edR ? l0 + (edCW || edR.width || edR.right - l0 || 0) : 0;
-      const h0 = hR?.left ?? l0, hL = h0 + (hCL || 0), hW = hCW || hR?.width || (hR ? hR.right - h0 : 0);
-      const rH = (hR || hCW > 0) && hW > 4 ? (hCW ? hL + hCW : h0 + hW) : 0;
+      const l0 = edR?.left ?? 0, rEd = edR ? l0 + (edCW * zoom || edR.width || edR.right - l0 || 0) : 0;
+      const h0 = hR?.left ?? l0, hL = h0 + (hCL || 0) * hostZoom, hW = hCW * hostZoom || hR?.width || (hR ? hR.right - h0 : 0);
+      const rH = (hR || hCW > 0) && hW > 4 ? (hCW ? hL + hW : h0 + hW) : 0;
       const r0 = rEd > 0 && rH > 0 ? M.min(rEd, rH) : rEd || rH, lB = hR && hW > 4 ? M.max(l0, hL) : l0;
       const mkB = (left, top, height) => {
         // A DOM range or <br> can span the 40px placeholder or inline media.
@@ -246,7 +252,7 @@ const caretCore = (function (G) {
         top += M.max(0, (M.min(height || gh, lineHeight) - gh) / 2);
         height = gh;
         if (edSH > edCH + 2 && edR.height > 0 && (top < edR.top - 4 || top + height > edR.bottom + 6)) return NO_BOX;
-        if (r0 > lB + 4) left = M.max(lB, M.min(left, r0 - padR - 2));
+        if (r0 > lB + 4) left = M.max(lB, M.min(left, r0 - padR - 2 * zoom));
         return { collapsed: true, left, top, height };
       };
       const mkR = (r, l) => mkB(l ?? r.left, r.top, r.height);
@@ -431,8 +437,9 @@ const caretCore = (function (G) {
         const cK = `${cc}:${fpL}:${gpL}`, now = pNow();
         let hG = rc > 0 && !col ? null : readGeo(host, doc, ref, scK, cK, 0, now);
         let eG = rc > 0 && !col ? null : readGeo(ed, doc, ref, scK, cK, 1, now);
+        const hostZoom = host.currentCSSZoom || 1;
         let hR = hG ? hG.r : null, hCL = hG ? hG.cl : 0;
-        let ms = mBox(doc, ed, ref, rc > 0, r0, col, hR, hG ? hG.cw : 0, hCL, eG);
+        let ms = mBox(doc, ed, ref, rc > 0, r0, col, hR, hG ? hG.cw : 0, hCL, eG, hostZoom);
         if (!ref && (hG?.hit || eG?.hit)) {
           const er = eG?.r, mc = ms?.collapsed;
           const oob = mc && er && (ms.left < er.left - 4 || ms.left > er.right + 4 || ms.top < er.top - 4 || ms.top > er.bottom + 6);
@@ -442,7 +449,7 @@ const caretCore = (function (G) {
             hG = readGeo(host, doc, true, scK, cK, 0, now);
             eG = readGeo(ed, doc, true, scK, cK, 1, now);
             hR = hG ? hG.r : null; hCL = hG ? hG.cl : 0;
-            ms = mBox(doc, ed, ref, rc > 0, r0, col, hR, hG ? hG.cw : 0, hCL, eG);
+            ms = mBox(doc, ed, ref, rc > 0, r0, col, hR, hG ? hG.cw : 0, hCL, eG, hostZoom);
           }
         }
         const eHR = ms?.collapsed ? hR : null;
@@ -452,11 +459,11 @@ const caretCore = (function (G) {
         let reveal = null;
         if (eHR && host.hasAttribute('data-composer-input-layout') && host.scrollHeight > host.clientHeight) {
           const line = getMetrics(ed, false)[5];
-          const center = ms.top - eHR.top - hG.ct + hst + ms.height / 2;
+          const center = (ms.top - eHR.top + ms.height / 2) / hostZoom - hG.ct + hst;
           if (center + line / 2 > hst + host.clientHeight + .5) reveal = center + line / 2 - host.clientHeight;
           else if (center - line / 2 < hst - .5) reveal = center - line / 2;
         }
-        list.push([ed, host, foc, ms, eHR, hCL, hG ? hG.ct : 0, hsl, hst, ms?.emptyHint || qEmp(ed, fn), scO, reveal]);
+        list.push([ed, host, foc, ms, eHR, hCL, hG ? hG.ct : 0, hsl, hst, ms?.emptyHint || qEmp(ed, fn), scO, reveal, hostZoom]);
       }
       return list;
     }
@@ -467,7 +474,7 @@ const caretCore = (function (G) {
       if (!sn?.length || !doc) return;
       gM(() => {
         const dpr = (typeof window < 'u' && +window.devicePixelRatio) || 1;
-        for (const [ed, host, foc, ms, hR, cl, ct, sl, st, emp, scO, reveal] of sn) {
+        for (const [ed, host, foc, ms, hR, cl, ct, sl, st, emp, scO, reveal, zoom = 1] of sn) {
           sA(host, A_HOST, '1');
           let ctN = cN.get(host);
           if (!ctN || ctN.parentElement !== host) ctN = host.querySelector(S_CARET);
@@ -481,9 +488,9 @@ const caretCore = (function (G) {
           cN.set(host, ctN);
           if (!foc || !ms?.collapsed || !hR) { rmAttr(ctN, A_VIS); rmAttr(ed, A_CARET); continue; }
           if (isT && reveal != null) host.scrollTop = Math.max(0, Math.round(reveal));
-          const x = snapDevicePx(ms.left - hR.left - cl + sl, dpr);
-          const y = snapDevicePx(ms.top - hR.top - ct + st, dpr);
-          const h = snapDevicePx(ms.height, dpr);
+          const x = snapDevicePx((ms.left - hR.left) / zoom - cl + sl, dpr * zoom);
+          const y = snapDevicePx((ms.top - hR.top) / zoom - ct + st, dpr * zoom);
+          const h = snapDevicePx(ms.height / zoom, dpr * zoom);
           const pv = pS.get(ctN), cs = ctN.style, tr = `translate3d(${x}px, ${y}px, 0)`, hs = `${h}px`;
           const mv = !pv || pv[0] !== x || pv[1] !== y;
           // Snap across lines, mouse jumps and large deletions. Animating this

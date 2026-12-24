@@ -764,6 +764,7 @@ html[data-codex-prism-enabled="1"][data-codex-prism-wallpaper="1"][data-codex-pr
 html[data-codex-prism-enabled="1"][data-codex-prism-wallpaper="1"][data-codex-prism-bubble="aura"] #root :is([data-user-message-bubble],.bg-user-message,[class*="compactMessageBubble-"],[class*="accentedBubble-"]) {
   background-image:radial-gradient(88% 140% at 10% 6%,color-mix(in srgb,var(--cp-tint) 15%,transparent) 0%,transparent 64%),linear-gradient(var(--cp-bubble),var(--cp-bubble))!important;
 }
+[data-cp-field-parent] { position:relative; }
 .cp-atmosphere {
   position:absolute; inset:0; z-index:-1; overflow:hidden; border-radius:inherit;
   pointer-events:none; user-select:none; contain:strict;
@@ -812,6 +813,15 @@ html[data-codex-prism-enabled="1"][data-codex-prism-glow="1"]:not([data-codex-pr
   backdrop-filter:none;
   background:linear-gradient(transparent,color-mix(in srgb,var(--cp-bg) 52%,transparent) 62%,color-mix(in srgb,var(--cp-bg) 74%,transparent))!important;
 }
+/* Let the image viewer receive clicks. Leave the panel and update UI available.
+   Adapted 2026-12-24 from jjj-n and XiGuaOhh, codex-prism #18. */
+body:has(:is([data-image-preview-toolbar], [data-image-preview-navigation]):not(
+  [hidden], [aria-hidden="true"], [data-state="closed"], [data-app-shell-active-page="false"],
+  :is([hidden], [aria-hidden="true"], [data-state="closed"], [data-app-shell-active-page="false"]) *
+)) #codex-prism-dock-host {
+  --cp-preview-trigger-display:none;
+}
+
 #codex-prism-wallpaper-layer {
   position:fixed; inset:0; z-index:0; isolation:isolate; pointer-events:none; overflow:hidden;
   background-color:var(--cp-bg); background-repeat:no-repeat;
@@ -868,6 +878,9 @@ html[data-codex-prism-enabled="1"][data-codex-prism-wallpaper="1"] {
   & #root .app-shell-left-panel::after {
     background:transparent!important;
   }
+  /* 26.1218 paints the fill separately. Keep the ::after outline and convOverlay.
+     Adapted 2026-12-24 from XiGuaOhh/codex-prism 956e5ce. */
+  & #root [data-app-shell-surface-backing]::before { background-color:transparent!important; }
   /* Unify the main pane scrim on surface-backing (spanning y=0..100%) when present,
      controlled solely by convOverlay so 0% is truly crystal-clear with zero hidden dark fog. */
   & #root [data-app-shell-frame]:has([data-app-shell-surface-backing]) {
@@ -922,6 +935,13 @@ html[data-codex-prism-enabled="1"][data-codex-prism-wallpaper="1"] {
   }
   & #root [data-app-shell-main-surface] [data-markdown-text-style] {
     text-shadow:0 1px 4px color-mix(in srgb,var(--cp-bg) 65%,transparent);
+  }
+  /* 2026-12-25 · XiGuaOhh/codex-prism v0.4.4. Keep secondary prompts
+     distinct from answers and leave native action states alone. */
+  &:is([data-codex-prism-bubble="prism"],[data-codex-prism-bubble="aura"])
+    #root [data-user-message-bubble] .break-words.whitespace-pre-wrap.opacity-70:not([role],button,a) {
+    opacity:.94!important;
+    text-shadow:0 1px 3px var(--cp-bg),0 0 1px var(--cp-bg);
   }
   & #root :is([data-user-message-bubble],.bg-user-message,[class*="compactMessageBubble-"],[class*="accentedBubble-"],[data-composer-surface-variant]) { backdrop-filter:blur(14px) saturate(1.18); }
   /* Codex 26.1212 wraps the editor inside an opaque [data-composer-body]. Keep it clear for wallpaper glass. */

@@ -31,28 +31,6 @@ function createVialFormatters() {
     return r.toFixed(1) + ' tok/s';
   }
 
-  function formatResetCompact(ms) {
-    if (!Number.isFinite(ms)) return '';
-    const diff = ms - Date.now();
-    if (diff <= -60_000) return text('已重置', 'reset');
-    if (diff <= 60_000) return text('即将刷新', 'soon');
-    const mins = Math.round(diff / 60_000);
-    if (mins < 60) return `${mins}m`;
-    const hrs = Math.floor(mins / 60);
-    const remM = mins % 60;
-    if (hrs < 24) return remM ? `${hrs}h${remM}m` : `${hrs}h`;
-    const days = Math.floor(hrs / 24);
-    const remH = hrs % 24;
-    return remH ? `${days}d${remH}h` : `${days}d`;
-  }
-
-  function formatWindowLabel(minutes, fallbackIdx) {
-    if (minutes >= 9000) return text('周额度', 'Weekly');
-    if (minutes >= 240 && minutes <= 360) return text('5h窗口', '5h Win');
-    if (minutes >= 60) return `${Math.round(minutes / 60)}h`;
-    return fallbackIdx === 1 ? text('周额度', 'Weekly') : text('5h窗口', '5h Win');
-  }
-
   function formatEffortLabel(raw) {
     const k = String(raw || '').trim().toLowerCase();
     const map = {
@@ -96,6 +74,5 @@ function createVialFormatters() {
     return null;
   }
 
-  return { normKey, formatTok, formatTokPrecise, formatSec, formatTps, formatResetCompact,
-    formatWindowLabel, formatEffortLabel, parseTooltipTokens };
+  return { normKey, formatTok, formatTokPrecise, formatSec, formatTps, formatEffortLabel, parseTooltipTokens };
 }

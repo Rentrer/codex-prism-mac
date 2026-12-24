@@ -46,21 +46,6 @@ function mountHomeStudio(onLayoutChange) {
     return String(Math.round(v));
   }
 
-  function fmtReset(ms) {
-    if (!Number.isFinite(ms)) return '';
-    const diff = ms - Date.now();
-    if (diff <= -60_000) return text('已重置', 'reset');
-    if (diff <= 60_000) return text('即将刷新', 'soon');
-    const mins = Math.max(1, Math.round(diff / 60_000));
-    if (mins < 60) return text(`${mins}分钟`, `${mins}m`);
-    const hrs = Math.floor(mins / 60);
-    const remM = mins % 60;
-    if (hrs < 24) return remM ? text(`${hrs}小时${remM}分`, `${hrs}h ${remM}m`) : text(`${hrs}小时`, `${hrs}h`);
-    const days = Math.floor(hrs / 24);
-    const remH = hrs % 24;
-    return remH ? text(`${days}天${remH}小时`, `${days}d ${remH}h`) : text(`${days}天`, `${days}d`);
-  }
-
   function dayKeyFromDate(d) {
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -120,7 +105,8 @@ function mountHomeStudio(onLayoutChange) {
   }
 
   const { aggregate, invalidate } = createHomeAggregate({ fmtInt, dayKeyFromDate });
-  const { mergeRateLimits, resolveQuotaData, renderQuotasTab } = createHomeQuotas(source, { fmtReset, mk, requestStats });
+  const { mergeRateLimits, resolveQuotaData, renderQuotasTab } = createHomeQuotas(source, { mk, requestStats });
+  const watchQuotaReset = createQuotaExpiry(() => render());
   const { displayModelName, renderModelsTab } = createHomeCharts(ui, filters, source, {
     isFn, fmtCompact, fmtShortDay, mk, mkSv, localNote, render,
   });
@@ -131,6 +117,7 @@ function mountHomeStudio(onLayoutChange) {
     createHomeLayout(ui, { onLayoutChange, isFn, mk, hideHeatTip, cancelRequests });
 
   function cancelRequests() {
+    watchQuotaReset();
     clearTimeout(refreshTimeout);
     source.refreshing = false;
     clearTimeout(retryTimer);
@@ -202,12 +189,12 @@ function mountHomeStudio(onLayoutChange) {
         const row = mk('div', 'cp-hs-track-row');
         row.append(mk('span', 'cp-hs-track-lbl', w.lbl));
         const valWrap = mk('span', 'cp-hs-track-val');
-        valWrap.append(mk('span', 'cp-hs-track-pct', `${Math.round(w.rem)}%`));
+        valWrap.append(mk('span', 'cp-hs-track-pct', w.value));
         if (w.eta) valWrap.append(mk('span', 'cp-hs-track-eta', w.eta));
         row.append(valWrap);
         const bar = mk('div', 'cp-hs-bar');
         const fill = mk('i', 'cp-hs-fill');
-        fill.style.width = `${w.rem.toFixed(1)}%`;
+        fill.style.width = (w.rem ?? 0) + '%';
         bar.append(fill);
         trackEl.append(row, bar);
         tracksEl.append(trackEl);
@@ -246,11 +233,12 @@ function mountHomeStudio(onLayoutChange) {
     filters.activeProject = activeProject;
     filters.selectedDay = selectedDay;
     const q = resolveQuotaData();
+    watchQuotaReset(activeTab === 'quotas' || ui.isExpanded ? q?.nextReset : 0);
     const key = [
       config.language, de.lang, mode(), palette(), config.accent,
       activeTab, filters.activeRange, filters.activeProject, filters.agentScope, filters.heatDays, filters.selectedDay, +filters.includeArchived, filters.metricMode, +ui.isExpanded,
       aggregateKey, +ui.modelsExpanded, +source.refreshing, source.statsSnap?.sig || '',
-      q ? `${q.pace}:${q.windows.map((w) => Math.round(w.rem)).join(',')}` : '',
+      q ? [q.paceLabel, ...q.windows.map(w => w.lbl + w.detail)].join('|') : '',
     ].join('|');
     if (!force && key === ui.lastRenderKey && ui.bodyEl.childElementCount > 0) return;
     ui.lastRenderKey = key;

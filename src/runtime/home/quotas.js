@@ -1,5 +1,5 @@
 /* Codex Prism · GPL-3.0-only */
-function createHomeQuotas(source, { fmtReset, mk, requestStats }) {
+function createHomeQuotas(source, { mk, requestStats }) {
   function mergeRateLimits(rl) {
     if (!rl || (!rl.primary && !rl.secondary)) return false;
     const curTs = Number.isFinite(source.liveRateLimits?.sampledAt) ? source.liveRateLimits.sampledAt : 0;
@@ -11,43 +11,8 @@ function createHomeQuotas(source, { fmtReset, mk, requestStats }) {
 
   function resolveQuotaData() {
     const rl = source.liveRateLimits || source.statsSnap?.rateLimits;
-    if (!rl || (!rl.primary && !rl.secondary)) return null;
-    const nowMs = Date.now();
-    const parseWin = (w, fallback) => {
-      if (!w) return null;
-      const expired = Number.isFinite(w.resetsAt) && w.resetsAt < nowMs - 60_000;
-      const rem = expired ? 100 : Math.max(0, Math.min(100, Number(w.remainingPercent) || 0));
-      const warn = rem <= 15 ? 2 : rem <= 35 ? 1 : 0;
-      const eta = expired ? text('已重置', 'reset') : fmtReset(w.resetsAt);
-      const isWeekly = w.windowMinutes >= 9000;
-      const lbl = isWeekly ? text('周', 'Wk') : w.windowMinutes >= 240 ? '5h' : fallback;
-      const fullLbl = isWeekly ? text('周额度', 'Weekly') : w.windowMinutes >= 240 ? '5h' : fallback;
-      return { rem, warn, eta, lbl, fullLbl, isWeekly };
-    };
-    const windows = [parseWin(rl.primary, '5h'), parseWin(rl.secondary, text('周', 'Wk'))].filter(Boolean);
-    if (!windows.length) return null;
-    const weeklyWin = windows.find((w) => w.isWeekly) || null;
-    const shortWin = windows.find((w) => !w.isWeekly) || null;
-    const weeklyDepleted = Boolean(weeklyWin && Math.round(weeklyWin.rem) <= 0);
-    const shortDepleted = Boolean(!weeklyDepleted && shortWin && Math.round(shortWin.rem) <= 0);
-    const minRem = Math.min(...windows.map((w) => w.rem));
-    const pace = weeklyDepleted || shortDepleted || minRem <= 15 ? 'low' : minRem <= 35 ? 'tight' : 'ok';
-    const paceLabel = weeklyDepleted
-      ? text('周额已耗尽', 'Weekly Depleted')
-      : shortDepleted
-        ? text('5h 冷却中', '5h Cooldown')
-        : pace === 'low'
-          ? text('额度偏低', 'Low Quota')
-          : pace === 'tight'
-            ? text('余量偏紧', 'Running Low')
-            : text('充裕', 'Healthy');
-    return {
-      planType: rl.planType || '',
-      credits: rl.credits || null,
-      windows,
-      pace,
-      paceLabel,
-    };
+    const quota = resolveQuotaWindows(rl);
+    return quota && { ...quota, planType: rl.planType || '', credits: rl.credits || null };
   }
 
   function renderQuotasTab(q) {
@@ -81,11 +46,11 @@ function createHomeQuotas(source, { fmtReset, mk, requestStats }) {
       const row = mk('div', 'cp-hs-q-win-row');
       row.append(
         mk('span', 'cp-hs-q-win-lbl', w.fullLbl),
-        mk('span', 'cp-hs-q-win-val', `${Math.round(w.rem)}%${w.eta ? ' · ' + w.eta : ''}`)
+        mk('span', 'cp-hs-q-win-val', w.detail)
       );
       const bar = mk('div', 'cp-hs-q-bar');
       const fill = mk('i', 'cp-hs-qbar-solid');
-      fill.style.width = `${w.rem.toFixed(1)}%`;
+      fill.style.width = (w.rem ?? 0) + '%';
       bar.append(fill);
       winEl.append(row, bar);
       card.append(winEl);

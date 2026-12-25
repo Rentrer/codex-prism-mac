@@ -17,8 +17,8 @@ function createMascotPoses({ min, round, floor, sin, PI, hasOwn, recolorFrame, C
 
   const POSE_DSL_RAW =
     'flat:sh=w14,b=flat,e=flatEyes,l=~,C:L=flatLeft,C:R=flatRight,K:a=flat,K:w=~,K:t=curl|' +
-    'dangle:sh=~,e=wide,l=dangle/flailA/dangle2/flailB~4,C:b=turnL/turnR~f,C:L=up,C:R=up,K:a=airplane,K:t=puff|' +
-    'taskThink:1=bulbOff/bulbOff/bulbOn/bulbOn~4,e=half/half/open/happy~4,C:R=front/front/up/up~4,K:a=nod/nod/stand/stand~4,K:t=curl|' +
+    'dangle:sh=~,e=wide,l=dangle/flailA/dangle2/flailB~4,C:b=turnL/turnR~f,K:a=airplane,K:t=puff|' +
+    'taskThink:1=bulbOff/bulbOff/bulbOn/bulbOn~4,e=half/half/open/happy~4,C:R=front,K:a=nod/nod/stand/stand~4,K:t=curl|' +
     'taskBook:1=book0/book0/book0/book1~4,e=open/open/half/open~4,C:R=front,K:a=stand/nod~f,K:w=write1,K:t=sway|' +
     'taskScan:1=lensLeft/lensLeft/lensRight/lensRight~4,e=wide/open~f,C:R=up,K:w=upR,K:t=sway/curl~f|' +
     'taskRun:1=console1/console2/console3/console3~4,C:R=front,K:w=write1,K:a=stand/nod~f,K:t=sway|' +
@@ -28,36 +28,31 @@ function createMascotPoses({ min, round, floor, sin, PI, hasOwn, recolorFrame, C
     'taskPermit:1=confirmSign,e=open/half~14-,C:R=up,C:L=front,K:a=stand/nod~c,K:w=upR,K:t=sway|' +
     'taskKeys:l=crouch,1=keysL/keysR~f,C:b=stand/turnR~f,C:L=front,C:R=write1/write2~f,K:a=stand/nod~f,K:w=write1/write2~f,K:t=sway/curl~f|' +
     'taskOops:e=squint/half~c,l=tuck,1=holdHead,y=sweat,C:L=up,C:R=up,K:a=airplane,K:t=curl,K:w=up|' +
-    'write:l=crouch,z=1,1=sheet,2=quill1/quill2~f,C:b=stand/turnR~f,C:R=write1/write2~f,K:a=stand/nod~f,K:w=write1/write2~f,K:t=sway/curl~f|' +
-    'happy:e=happy,C:b=squash/stand~f,C:l=crouch/stand~f,C:L=up,C:R=up,K:a=nod/stand~f,K:w=cheer,K:t=up/puff~f|' +
-    'pet:e=happy,C:b=squash/stand~f,C:l=crouch/stand~f,C:L=up,C:R=up,K:a=nod/stand~f,K:w=cheer,K:t=up/puff~f|' +
-    'jiggle:l=flailA/flailB/flailC~3,e=happy,C:L=up,C:R=up,K:a=stand,K:t=puff|' +
+    'happy:e=happy,C:z=1/0~f,C:l=crouch/stand~f,K:a=nod/stand~f,K:w=cheer,K:t=up/puff~f|' +
+    'jiggle:l=flailA/flailB/flailC~3,e=happy,K:a=stand,K:t=puff|' +
     'peek:z=1,N:l=crouch,e=open/open/open/half~4,C:L=front,C:R=front,K:t=curl,W:e=peekOpen/peekOpen/peekOpen/loafHalf~4,W:w=tuck,W:t=loaf|' +
     'angry:b=squash/stand~f,l=walkA/walkB~f,C:e=squint,K:a=airplane,K:e=wide,K:t=puff|' +
-    'groom:K:a=nod,K:e=shut,K:w=groom1/groom2~f|' +
     'tilt:b=turnL,e=half,K:a=nod,K:t=curl|' +
-    'wow:e=wide,C:b=tall,C:L=up,C:R=up,K:a=stand,K:w=up,K:t=puff|' +
+    'wow:e=wide,C:b=tall,K:a=stand,K:w=up,K:t=puff|' +
     'sulk:b=turnL,e=squint/shut~c,l=tuck,y=vein,C:L=front,C:R=front,K:a=airplane,K:t=curl|' +
     'polish:b=turnR,e=open/open/happy/open~4,1=mug,2=cloth1/cloth2~c,C:R=front,K:a=stand|' +
     'chaseDot:S:a=airplane,S:b=squash/stretch~c,S:e=wide,S:l=walkA/stand~c,S:t=puff,S:1=laser0/laser1/laser2~l,S:y=spark|' +
-    'stretch:e=shut,y=tilde,C:b=tall,C:l=stand,C:L=up,C:R=up,K:a=stand,K:b=stretch,K:t=puff|' +
+    'stretch:e=shut,y=tilde,C:b=tall,C:l=stand,K:a=stand,K:b=stretch,K:t=puff|' +
     'spinHop:b=turnR/stand/turnL/squash~4,e=open/open/open/happy~4,l=tuck/tuck/tuck/crouch~4,K:t=puff|' +
     'cheerSticks:b=squash/stand~f,l=crouch/stand~f,e=happy,1=stickLT/stickUp/stickRT/stickUp~4,2=stickRTM/stickUpM/stickLTM/stickUpM~4,y=note,C:L=up,C:R=up,K:a=stand/nod~c,K:w=up,K:t=puff|' +
-    'chatGreet:b=stand/squash~c,e=happy,y=heart/note~c,C:L=up/stub~c,K:a=nod,K:t=up/puff~c|' +
+    'chatGreet:b=stand/squash~c,e=happy,y=heart/note~c,K:a=nod,K:t=up/puff~c|' +
     'balance:e=wide,C:L=open,C:R=open,K:a=airplane,K:w=cheer,K:t=puff|' +
     'worry:e=half/squint~c,l=tuck,y=sweat,C:L=front,C:R=front,K:a=airplane,K:t=curl|' +
-    'salute:e=happy,y=spark,C:R=up,K:a=stand,K:w=upR,K:t=up|' +
+    'salute:e=happy,y=spark,C:z=1/0~1-3,C:l=crouch/stand~1-3,K:a=stand,K:w=upR,K:t=up|' +
     'carry:C:e=up,C:L=open,C:R=open|' +
     'eat:C:b=stand/squash~23-,K:b=stand/squash~21-,C:l=stand/crouch~23-,K:l=stand/crouch~21-,C:e=half/open~c,C:e=happy/~23-,K:e=happy/half~21-,C:1=bowlEmpty/bowl~21-,K:1=bowlEmpty/bowl~19-,2=chop2/chop1~c,C:2=~/~21-,K:2=~/~19-,C:Y=heart/~23-,K:Y=heart/~21-,K:a=nod|' +
     'eatFish:b=stand/squash~21-,l=stand/crouch~21-,C:e=half,K:e=half/open~c,e=happy/~21-,1=fishBone/fishDish~19-,Y=heart/~21-,K:a=stand/nod~21-,K:t=sway/up~c|' +
     'catStretch:S:a=loaf/nod~18-,S:b=loaf/stretch~18-,S:e=loafHalf/shut~18-,S:l=~/~18-,S:t=loaf/up~18-,S:Y=z1/tilde~18-|' +
-    'dragonFlame:b=turnR,e=happy/happy/happy/happy/squint/squint~l,m=small,1=dragonFlame0/dragonFlame1/dragonFlame2~l,y=fireSpark0/fireSpark1/fireSpark2~l,K:a=airplane,K:w=up/cheer~c,K:t=puff,C:L=up,C:R=front|' +
-    'whaleSpout:b=squash/stand~c,N:l=crouch/stand~c,W:l=~,e=happy,1=whaleSpout0/whaleSpout1/whaleSpout2~l,K:a=nod/stand~c,K:w=cheer/up~c,K:t=puff,C:L=up,C:R=up|' +
     'letter:b=turnR,e=open,e=half/~10-19,e=happy/~19-,1=envS/letter~0-6,1=envSOpen/~6-11,Y=heart/~19-,K:a=nod|' +
-    'rickroll:b=leanR/squash/leanL/stand~4,e=happy/open~c,1=micStand/micSink1~0-31,1=micSink2/~34-,y=note,K:a=stand/nod~c,K:w=cheer,C:L=up/stub~c,C:R=stub/up~c|' +
+    'rickroll:b=leanR/squash/leanL/stand~4,e=happy/open~c,1=micStand/micSink1~0-31,1=micSink2/~34-,y=note,K:a=stand/nod~c,K:w=cheer|' +
     'readAlong:e=open/open/half/half~l,e=open/~0-2,e=open/~14-,z=0/0/1/1~l,z=0/~0-2,z=0/~14-,N:l=stand/stand/crouch/crouch~l,N:l=stand/~0-2,N:l=stand/~14-,C:y=note|' +
-    'yawn:e=half,e=shut/~2-9,m=small/~0-2,m=yawn/~2-9,y=tilde/~4-9,K:a=nod/~0-9,K:t=puff/~2-9,K:t=curl/~9-,C:b=tall/~2-9,C:L=up/~2-9,C:R=up/~2-9|' +
-    'wave:e=happy,K:a=nod,K:w=upR/upR/none/none~l,K:w=none/~12-,K:y=note,C:R=up/up/waveOut/waveOut~l,C:R=stub/~12-,C:y=note/heart~0-12|' +
+    'yawn:e=half,e=shut/~2-9,m=small/~0-2,m=yawn/~2-9,y=tilde/~4-9,K:a=nod/~0-9,K:t=puff/~2-9,K:t=curl/~9-,C:b=tall/~2-9|' +
+    'wave:e=happy,K:a=nod,K:w=upR/upR/none/none~l,K:w=none/~12-,K:y=note,C:z=1/0~3-6,C:l=crouch/stand~3-6,C:y=note/heart~0-12|' +
     'slashPlan:b=turnR,1=blueprint,e=happy/open~14-,z=1/~8-11,l=crouch/~8-11,y=spark/note~14-,K:a=nod,K:w=write1,K:t=sway,C:R=front|' +
     'slashGoal:0=goalFlame1/goalFlame0~c,b=squash/stand~0-8,l=crouch/stand~0-8,e=happy/squint~14-,1=headband,y=spark,K:a=nod/stand~0-8,K:w=cheer/up~0-8,K:t=puff,C:L=front/up~0-8,C:R=front/up~0-8|' +
     'slashBoost:e=wide,1=goggles,2=iceCrystal/iceCrystalSpin/iceCrystalHi/iceCrystalSpin~4,y=spark,K:a=stand,K:w=up,K:t=puff,C:L=up,C:R=up|' +
@@ -133,7 +128,132 @@ function createMascotPoses({ min, round, floor, sin, PI, hasOwn, recolorFrame, C
       }
     };
   }
+  // Wake, poke and theater use the same burst for 1.2–2.4 s. Fit one
+  // breath to that window and hold a single expressive frame in reduced motion.
+  const breathFrame = (lt, opts) => opts.reduced ? 5 : min(11, floor(lt * 12 / (opts.clipTicks || 14)));
+  // Nib coordinates in sprite cells. The paper stays planted at y=8.
+  const PEN_PATH = [[14,6], [14,7], [13,8], [14,8], [15,7], [15,8], [16,8], [17,7], [16,6], [15,6]];
+  const PAW_PATH = [[0,2], [-1,2], [-2,1], [-1,0], [0,-2], [0,-1], [0,1]];
+  const FLAME_TIPS = [0,1,2,2,1,0], SPOUT_TIPS = [0,1,2,1,2,2];
+  // From the mouth to the right cheek, then drift clear of the hat and crystal.
+  const BUBBLE_PATH = [
+    [PROPS.bubbleSeed, 9, 3], [PROPS.bubbleBud, 10, 3], [PROPS.bubbleRing, 12, 2],
+    [PROPS.bubblePearl, 14, 0], [PROPS.bubblePearl, 15, -1], [PROPS.bubblePearl, 16, -3],
+    [PROPS.bubblePearl, 16, -5], [PROPS.bubblePearl, 15, -7], [PROPS.bubblePearl, 15, -8],
+    [PROPS.bubblePop, 15, -8], [PROPS.bubbleMist, 14, -9],
+  ];
   const POSE_RECIPES = {
+    crabBubble(s, { lt, opts, sym, p, isFelineRig }) {
+      if (isFelineRig) return;
+      if (sym === SYMS.spark) s.extraSym = null;
+      const t = opts.reduced ? 8 : floor(lt);
+      const bubble = BUBBLE_PATH[t - 3];
+      if (bubble) s.prop1 = shiftFrame(...bubble);
+      if (t < 2 || t === 14) {
+        s.legs = 'crouch'; s.sink = 1;
+        if (s.shadow) s.shadow = 'w14';
+        s.eyes = t === 0 ? 'half' : 'shut';
+      } else if (t < 6) {
+        s.body = 'turnR'; s.eyes = shiftFrame(p.eyes.shut, 0, -1);
+        s.mouth = p.puff;
+      } else if (t < 12) {
+        s.eyes = t < 8 ? 'openR' : 'upR';
+      } else if (t === 12) {
+        s.eyes = 'wide'; s.body = 'tall';
+      } else if (t === 13) {
+        s.body = 'squash'; s.eyes = shiftFrame(p.eyes.shut, 0, 2);
+        if (s.shadow) s.shadow = 'w14';
+      } else if (t < 17) {
+        s.eyes = 'happy'; s.mouth = p.blush;
+      }
+    },
+    write(s, { tickIdx, opts, isFelineRig }) {
+      const t = opts.reduced ? 3 : floor(tickIdx) % PEN_PATH.length;
+      const [x, y] = PEN_PATH[t];
+      s.legs = 'crouch';
+      s.sink = 1;
+      s.eyes = t === 8 ? 'half' : 'openR';
+      s.prop1 = t < 3 ? 'sheetBlank' : t < 6 ? 'sheet' : 'sheetFull';
+      s.prop2 = shiftFrame(PROPS.quill1, x - 15, y - 5);
+      if (isFelineRig) {
+        s.ears = t >= 2 && t < 7 ? 'nod' : 'stand';
+        s.paws = y === 8 ? 'write2' : 'write1';
+        s.tail = t >= 4 && t < 9 ? 'curl' : 'sway';
+      } else {
+        s.body = t >= 4 && t < 8 ? 'turnR' : 'stand';
+        s.clawR = y === 8 ? 'write1' : 'write2';
+      }
+    },
+    pet(s, { lt, opts, sym, p, isFelineRig, isWhale, isDragon }) {
+      const t = opts.reduced ? 5 : min(10, lt);
+      const side = opts.clipParam < 0 ? -1 : opts.clipParam > 0 ? 1 : 0;
+      const dip = t >= 2 && t < 5, perk = t >= 5 && t < 9;
+      s.eyes = t === 0 ? (side ? (side < 0 ? 'openL' : 'openR') : 'up')
+        : t === 1 || t === 10 ? 'half' : dip ? 'shut' : 'happy';
+      if (dip) {
+        if (s.shadow) s.shadow = 'w14';
+        if (isWhale) s.body = 'squash';
+        else {
+          s.sink = 1; s.legs = 'crouch';
+          if (side) {
+            s.body = side < 0 ? 'leanL' : 'leanR';
+            s.eyes = shiftFrame(p.eyes.shut, side, 0);
+          }
+        }
+      }
+      if (isFelineRig) {
+        s.ears = dip ? 'nod' : t === 1 || t === 7 ? (side < 0 ? 'twitchL' : 'twitchR') : 'stand';
+        s.tail = t < 3 ? 'sway' : t < 6 ? 'curl' : t < 9 ? 'puff' : 'up';
+        if (isWhale) s.paws = dip ? 'tuck' : perk ? 'flap' : 'none';
+        else if (isDragon) s.paws = dip ? 'tuck' : perk ? 'cheer' : 'none';
+        else if (perk) s.paws = 'cheer';
+      } else if (perk) s.mouth = p.blush;
+      const hatClearance = !isFelineRig && opts.winter ? 2 : 0;
+      s.extraSym = shiftFrame(sym || SYMS.heart, side * floor(t / 4), -floor(t / 3) - hatClearance);
+    },
+    groom(s, { lt, opts, p }) {
+      // A short tap gets one face wash. A longer idle wash repeats the stroke.
+      const t = opts.reduced ? 3 : floor(lt) % 8;
+      s.eyes = !t ? 'openR' : t === 7 ? 'happy' : 'shut';
+      s.ears = t < 4 ? 'nod' : t === 5 ? 'twitchR' : 'stand';
+      s.tail = t < 5 ? 'curl' : 'sway';
+      if (t < PAW_PATH.length && p.paws) s.paws = shiftFrame(p.paws.groom1, ...PAW_PATH[t]);
+    },
+    dragonFlame(s, { lt, opts }) {
+      const t = breathFrame(lt, opts);
+      const fire = t >= 3 && t <= 8;
+      s.eyes = t < 2 ? 'openR' : t <= 4 ? 'squint' : t < 11 ? 'happy' : 'open';
+      s.body = t < 2 ? 'leanL' : t < 9 ? 'turnR' : 'stand';
+      s.ears = t < 2 ? 'nod' : fire ? 'airplane' : 'stand';
+      s.tail = t < 3 ? 'curl' : t <= 9 ? 'puff' : 'sway';
+      s.paws = t < 2 ? 'tuck' : t <= 4 ? 'up' : t <= 8 ? 'cheer' : 'none';
+      if (t < 2) { s.sink = 1; s.legs = 'crouch'; }
+      if (fire) {
+        s.mouth = 'small';
+        s.prop1 = 'dragonFlame' + FLAME_TIPS[t - 3];
+      }
+      if (t >= 5 && t <= 10) s.prop2 = shiftFrame(PROPS.embers, 15 + t - 5, 7 - t);
+    },
+    whaleSpout(s, { lt, opts, sym }) {
+      const t = breathFrame(lt, opts);
+      s.eyes = t < 2 ? 'shut' : t < 9 ? 'happy' : t < 11 ? 'up' : 'open';
+      s.tail = t < 2 ? 'curl' : t < 5 ? 'up' : t <= 8 ? 'puff' : 'sway';
+      s.paws = t < 2 ? 'tuck' : t < 6 ? 'cheer' : t < 9 ? 'flap' : 'none';
+      if (t < 2) s.body = 'squash';
+      const cap = opts.winter ? -5 : 0;
+      if (t >= 2 && t <= 7) {
+        const jet = SPOUT_TIPS[t - 2];
+        s.prop1 = shiftFrame(PROPS['whaleSpout' + jet], 0, cap);
+      }
+      // Two drops peel away from the jet, then accelerate down either side.
+      if (t >= 8 && t <= 10) {
+        const d = t - 8;
+        const y = -5 + d * d * 2 + round(cap * (1 - d / 2));
+        s.prop1 = shiftFrame(PROPS.spoutDrop, 3 - d * 2, y);
+        s.prop2 = shiftFrame(PROPS.spoutDrop, 12 + d * 2, y - 1);
+      }
+      if (sym) s.extraSym = shiftFrame(sym, -8, -2);
+    },
     catchPetal:catchProp('petal'), chaseBubble:catchProp('bubble',true),
     catchLeaf:catchProp('maple'), catchSnow:catchProp('flake'),
     weather(s, {lt, opts, isCat, isDragon, isWhale, isFelineRig}) {
@@ -329,9 +449,9 @@ function createMascotPoses({ min, round, floor, sin, PI, hasOwn, recolorFrame, C
     }
 
     if (isFelineRig && s.body === 'squash' && s.ears === 'stand') s.ears = 'nod';
-    if (isDragon && (poseKey === 'happy' || poseKey === 'pet')) s.paws = frameMod ? 'up' : 'cheer';
+    if (isDragon && poseKey === 'happy') s.paws = frameMod ? 'up' : 'cheer';
     if (isDragon && poseKey === 'peek') s.paws = 'tuck';
-    if (isWhale && (poseKey === 'happy' || poseKey === 'pet') && !s.prop1) s.prop1 = frameMod ? 'whaleSpout1' : 'whaleSpout0';
+    if (isWhale && poseKey === 'happy') s.prop1 = frameMod ? 'whaleSpout1' : 'whaleSpout0';
     if (isWhale && poseKey === 'flat') s.tail = 'loaf';
     if (isFelineRig && SLOW_TAIL_POSES.has(poseKey)) {
       s.tail = opts.reduced ? 'up' : floor(tickIdx / 3) % 2 ? 'sway' : 'up';
@@ -343,7 +463,7 @@ function createMascotPoses({ min, round, floor, sin, PI, hasOwn, recolorFrame, C
       } else if (isWhale) {
         if (opts.earTwitch) s.tail = 'puff';
         if (opts.clawSnap) s.paws = 'flap';
-      } else if (opts.clawSnap === 'L' || opts.clawSnap === 'R') s['claw' + opts.clawSnap] = 'open';
+      }
       if (opts.breath) {
         s.sink = 1;
         if (!isWhale) s.legs = 'crouch';
@@ -394,7 +514,9 @@ function createMascotPoses({ min, round, floor, sin, PI, hasOwn, recolorFrame, C
     const ears = resolvePart(p.ears, s.ears), paws = resolvePart(p.paws, s.paws), tail = resolvePart(p.tail, s.tail);
     const costume = opts.winter ? winterDecor.buildWinterLayers({
       kind, poseKey, bodyKey:s.body, body, tickIdx, reduced:!!opts.reduced,
-      hasTopProp:!!(prop1 && prop1.oy < body?.oy || prop2 && prop2.oy < body?.oy),
+      // The jet clears the hat and the embers travel outside the visor.
+      hasTopProp:poseKey !== 'whaleSpout' && poseKey !== 'dragonFlame' &&
+        !!(prop1 && prop1.oy < body?.oy || prop2 && prop2.oy < body?.oy),
     }) : null;
     return [backProp, shadow, sh(tail), legs, sh(body), sh(ears), ...(costume ? costume.map(sh) : []),
       sh(mouth), sh(eyes), sh(paws), prop1, prop2, extraSym].filter(Boolean);

@@ -15,6 +15,10 @@ It is NOT affiliated with, sponsored by, or endorsed by OpenAI LLC, XiGuaOhh, or
 RMvdesi.
 
 Notice of Modification (2026-12-25):
+  - Adapted two-axis petting from RMvdesi/obsidian-prism (76893d27).
+    Added Mac-specific petting, grooming, bubble, fire, water and writing sequences,
+    preserved tap expressions in flight and added animation regression tests.
+    https://github.com/RMvdesi/obsidian-prism (GPL-3.0-only)
   - Adapted the composer overlap handling from XiGuaOhh/codex-prism
     (e37f9245) for Mac grid and floating toolbars, including dual quotas.
   - Adapted split-column effect sizing and prompt contrast from the same

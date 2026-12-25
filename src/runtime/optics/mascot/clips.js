@@ -4,9 +4,15 @@ function createMascotClips({
   isDocHidden, isHostSleeping, timers, actors, miniCrabs, writeChromaSaved, activeMainActors,
   isWorkingActor, leaderActor, prefs, chromaGates, chromaTapTimes, chromaSparks, power, rb,
   recordInteraction, releaseFxCanvas, isMiniEnt, entCx, getTowerMembers, footYOf, spawnChromaBurst,
-  resetHomePositions, playSeq, hopSteps, renderAllFrames, startEntityBallistic, markActivity, floor,
+  resetHomePositions, playSeq, hopSteps, renderAllFrames, startEntityBallistic, markActivity, TICK, floor,
   random, nowMs,
 }) {
+  const tapReactions = {
+    cat:    { pose: 'groom',       chance: 0.45, ms: 750 },
+    clawd:  { pose: 'crabBubble',  chance: 0.55, ms: 1800 },
+    dragon: { pose: 'dragonFlame', chance: 0.55, ms: 1400 },
+    whale:  { pose: 'whaleSpout',  chance: 0.55, ms: 1400 },
+  };
   const startClip = (actor, pose, durationMs, opts = {}) => {
     const now = nowMs();
     actor.overridePose = pose;
@@ -16,6 +22,7 @@ function createMascotClips({
     actor.faceDir = opts.face || null;
     actor.clipParam = opts.param ?? null;
     actor.clipStartTick = timers.tickIdx;
+    actor.clipTicks = Math.round(durationMs / TICK);
     if (opts.sym) {
       actor.sym = opts.sym;
       actor.symUntil = now + (opts.symDurationMs || durationMs);
@@ -134,16 +141,14 @@ function createMascotClips({
     const inTower = getTowerMembers(actor.id).length >= 2;
 
     if (actor.pokeCount === 1) {
-      const firstPose =
-        actor.kind === 'cat' && random() < 0.45
-          ? 'groom'
-          : actor.kind === 'dragon' && random() < 0.55
-            ? 'dragonFlame'
-            : actor.kind === 'whale' && random() < 0.55
-              ? 'whaleSpout'
-              : 'happy';
-      startClip(actor, firstPose, firstPose === 'dragonFlame' || firstPose === 'whaleSpout' ? 1400 : 750, { sym: 'spark' });
-      if (fromPointer && !inTower) startEntityBallistic(actor, 0, -4.4, { anticipate: true });
+      const reaction = tapReactions[actor.kind];
+      // Only the happy hop uses physics. Launching resets the grounded clip.
+      if (reaction && random() < reaction.chance) {
+        startClip(actor, reaction.pose, reaction.ms, { sym: 'spark' });
+      } else {
+        startClip(actor, 'happy', 750, { sym: 'spark' });
+        if (fromPointer && !inTower) startEntityBallistic(actor, 0, -4.4, { anticipate: true, airPose: 'happy' });
+      }
     } else if (actor.pokeCount === 2) {
       // 作废第 1 击可能挂起的 200ms 延迟弹射，防止 jiggle 被滞后弹飞打断
       actor.flying += 1;
@@ -154,7 +159,7 @@ function createMascotClips({
       startClip(actor, 'tilt', 1100, { rot: -9, sym: 'q' });
     } else if (actor.pokeCount === 4) {
       startClip(actor, 'wow', 950, { sym: 'bang' });
-      if (fromPointer && !inTower) startEntityBallistic(actor, 0, -3.2, { anticipate: true });
+      if (fromPointer && !inTower) startEntityBallistic(actor, 0, -3.2, { anticipate: true, airPose: 'wow' });
     } else {
       actor.flying += 1;
       actor.pokeCount = 0;

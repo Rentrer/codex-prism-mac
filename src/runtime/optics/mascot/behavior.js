@@ -9,14 +9,14 @@ function createMascotBehavior({
   // Compact script timeline runner (daily + easter + slash)
   const DAILY_BASE = 'letter,plant,butterfly'.split(',');
   const DAILY_POOL = {
-    clawd: [...'polish,eat,stretch,spinHop,wave,yawn'.split(','), ...DAILY_BASE],
+    clawd: [...'polish,eat,stretch,spinHop,lookNod,yawn,crabBubble'.split(','), ...DAILY_BASE],
     cat: [...'groom,eatFish,chaseDot,catStretch,yawnStretch'.split(','), ...DAILY_BASE],
     dragon: [...'dragonFlame,polish,eat,stretch,spinHop,wave,yawn'.split(','), ...DAILY_BASE],
     whale: [...'whaleSpout,eatFish,spinHop,wave,yawn'.split(','), ...DAILY_BASE],
   };
   const DAILY_WEIGHTS = { wave: 1.3, yawn: 0.6, yawnStretch: 1.1, dragonFlame: 2.2, whaleSpout: 2.2 };
   const NIGHT_BOOST = new Set(['yawn', 'yawnStretch', 'stretch', 'catStretch']);
-  const CLIP_MS = { wave: 1500, yawn: 1300, yawnStretch: 2200, dragonFlame: 2400, whaleSpout: 2400 };
+  const CLIP_MS = { wave: 1500, lookNod: 1500, yawn: 1300, yawnStretch: 2200, crabBubble: 1800, dragonFlame: 2400, whaleSpout: 2400 };
   const isLateNight = () => {
     const h = new Date().getHours();
     return h >= 23 || h < 5;

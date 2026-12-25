@@ -92,6 +92,141 @@ test('stroll poses face the route, plant feet on stop and animate by distance un
   }
 });
 
+function companionArt(){
+  return vm.runInNewContext(runtimeParts(['optics/winter.js',...rigParts])+'\nmascotRig.mascotArt',{window:{},performance});
+}
+
+test('petting follows the last stroke, settles and keeps an independent clip clock',()=>{
+  const art=companionArt();
+  for(const kind of ['cat','clawd','dragon','whale']){
+    const frame=(clipTick,clipParam=1,globalTick=0)=>art.buildClipLayers(kind,'pet',globalTick,{clipTick,clipParam,sym:'heart'});
+    assert.notDeepEqual(frame(0,-1),frame(0,1),kind);
+    assert.deepEqual(frame(3),frame(3,1,87),kind);
+    assert.deepEqual(frame(10),frame(12),kind);
+    assert.ok(frame(9).at(-1).oy<frame(0).at(-1).oy,kind+' heart rises');
+    const frames=Array.from({length:11},(_,t)=>JSON.stringify(frame(t)));
+    assert.ok(new Set(frames).size>=6,kind+' has more than a two-frame cheer');
+  }
+});
+
+test('single breaths build up and shed sparks or falling water before settling, even in short clips',()=>{
+  const art=companionArt(), props=art.PROPS;
+  for(const [kind,pose,tip,trail] of [['dragon','dragonFlame',props.dragonFlame2,props.embers],
+    ['whale','whaleSpout',props.whaleSpout2,props.spoutDrop]]){
+    for(const clipTicks of [12,14,20,22,24]){
+      const frames=Array.from({length:clipTicks},(_,clipTick)=>art.buildClipLayers(kind,pose,0,{clipTick,clipTicks,winter:true}));
+      const at=(f,prop)=>f.find(l=>l.rows===prop.rows);
+      const peak=frames.findIndex(f=>at(f,tip));
+      assert.ok(peak>0 && peak<clipTicks-3,pose+' reaches a peak');
+      const end=frames.map(f=>at(f,trail)).filter(Boolean);
+      assert.ok(end.length>=3);
+      assert.ok(kind==='whale'?end.at(-1).oy>end[0].oy:end.at(-1).oy<end[0].oy);
+      assert.ok(!at(frames.at(-1),tip) && !at(frames.at(-1),trail));
+      const plain=art.buildClipLayers(kind,pose,0,{clipTick:0,clipTicks});
+      const hat=frames[0].find(l=>!plain.includes(l) && l.oy<1);
+      assert.ok(hat && frames.every(f=>f.some(l=>l.rows===hat.rows)),kind+' keeps headwear');
+      if(kind==='whale')assert.ok(at(frames[peak],tip).oy+tip.rows.length<=hat.oy);
+    }
+  }
+});
+
+test('the crab blows one bubble, follows it up, flinches at the pop and settles',()=>{
+  const art=companionArt(), props=art.PROPS;
+  const frame=(clipTick,extra={})=>art.buildClipLayers('clawd','crabBubble',0,{clipTick,sym:'spark',...extra});
+  const bubbleRows=[props.bubbleSeed,props.bubbleBud,props.bubbleRing,props.bubblePearl,props.bubblePop,props.bubbleMist].map(p=>p.rows);
+  const bubble=layers=>layers.find(l=>bubbleRows.includes(l.rows));
+  const bubbles=Array.from({length:18},(_,t)=>bubble(frame(t)));
+  assert.deepEqual(bubbles.filter(Boolean).map(l=>l.rows.length),[3,4,5,7,7,7,7,7,7,7,8]);
+  for(let t=7;t<12;t++)assert.ok(bubbles[t].oy<bubbles[t-1].oy);
+  assert.equal(bubbles[12].rows,props.bubblePop.rows);
+  assert.equal(bubbles[13].rows,props.bubbleMist.rows);
+  assert.ok(frame(13)[2].oy>frame(12)[2].oy);
+  assert.deepEqual(frame(17),art.buildClipLayers('clawd','idle',0));
+  assert.deepEqual(frame(17),frame(32));
+  for(const crystal of [false,true])for(let t=3;t<=13;t++){
+    const layers=frame(t,{winter:true,crystal});
+    const orb=bubble(layers);
+    const hat=layers.find(l=>l.rows.some(row=>row.includes('RR')) && l.oy<1);
+    assert.ok(hat);
+    for(const part of layers){
+      part.rows.forEach((row,y)=>[...row].forEach((ch,x)=>{
+        if(ch!=='o' && (part!==hat || ch==='.'))return;
+        const pixel=orb.rows[part.oy+y-orb.oy]?.[part.ox+x-orb.ox];
+        assert.ok(!pixel || pixel==='.', 'bubble clears eyes, mouth and hat at '+t);
+      }));
+    }
+  }
+});
+
+test('crab touch, greetings and idle actions keep both claws at the sides',()=>{
+  const art=companionArt();
+  const resting=art.buildClipLayers('clawd','idle',0).slice(4,6);
+  for(const pose of ['idle','crabBubble','pet','wave','chatGreet','salute','happy','jiggle','wow','stretch','yawn','rickroll']){
+    for(let t=0;t<18;t++){
+      const layers=art.buildClipLayers('clawd',pose,t,{clawSnap:t%2?'L':'R',clipParam:t%3-1});
+      for(const claw of resting){
+        assert.ok(layers.some(l=>l.ox===claw.ox && l.oy>=claw.oy && l.rows===claw.rows),pose+' at '+t);
+      }
+    }
+  }
+});
+
+test('petting the crab brings a blush and keeps the heart above its winter hat',()=>{
+  const art=companionArt();
+  const frame=(clipParam,t=6,winter=false)=>art.buildClipLayers('clawd','pet',0,{clipTick:t,clipParam,winter,sym:'heart'});
+  for(const side of [-1,0,1]){
+    const blush=layers=>layers.some(l=>l.rows.some(row=>row.includes('pp')));
+    assert.ok(blush(frame(side)));
+    assert.ok(!blush(frame(side,10)));
+  }
+  for(let tick=0;tick<11;tick++){
+    const warm=frame(0,tick,true),heart=warm.at(-1);
+    assert.ok(heart.oy+heart.rows.length<Math.min(...warm.slice(0,-1).map(l=>l.oy)));
+  }
+});
+
+test('touch and work clips stay on the pixel grid, reuse layers and hold still with reduced motion',()=>{
+  const art=companionArt();
+  for(const [kind,special] of [['cat','groom'],['clawd','crabBubble'],['dragon','dragonFlame'],['whale','whaleSpout']]){
+    for(const pose of ['pet','write',special]){
+      const frame=(t,reduced)=>art.buildClipLayers(kind,pose,t,{winter:true,reduced});
+      const still=frame(0,true);
+      for(let t=0;t<18;t++){
+        assert.deepEqual(frame(t,true),still,kind+' '+pose);
+        const layers=frame(t,false), again=frame(t,false);
+        for(const [i,part] of layers.entries()){
+          assert.equal(again[i],part);
+          assert.ok(Number.isInteger(part.ox) && Number.isInteger(part.oy));
+          assert.ok(part.ox>=-8 && part.oy>=-17 && part.oy+part.rows.length<=11,kind+' '+pose);
+          for(const row of part.rows){
+            assert.ok(part.ox+row.length<=24);
+            for(const ch of row)if(ch!=='.' && ch!==' ')assert.ok(art.PALETTES[kind][ch],kind+' '+pose+' '+ch);
+          }
+        }
+      }
+    }
+  }
+});
+
+test('the quill touches the page, leaves ink and lifts before the next stroke',()=>{
+  const art=companionArt();
+  const line=[art.PROPS.sheetBlank,art.PROPS.sheet,art.PROPS.sheetFull];
+  for(const kind of ['cat','clawd','dragon','whale']){
+    const ink=[], contacts=[];
+    for(let i=0;i<10;i++){
+      const layers=art.buildClipLayers(kind,'write',i);
+      const sheet=layers.find(l=>line.includes(l));
+      const pen=layers.find(l=>l.rows===art.PROPS.quill1.rows);
+      const tip=pen.oy+pen.rows.length-1;
+      assert.ok(tip<=sheet.oy && pen.ox>=sheet.ox && pen.ox<sheet.ox+sheet.rows[0].length);
+      if(tip===sheet.oy)contacts.push(pen.ox);
+      ink.push(line.indexOf(sheet));
+    }
+    assert.deepEqual([...new Set(ink)],[0,1,2]);
+    assert.ok(new Set(contacts).size>=3 && contacts.at(-1)>contacts[0]);
+  }
+});
+
 test('workbench tools animate on every species and remain distinct under winter outfits',()=>{
   const files=['winter','rig'].map(f=>f==='rig'?runtimeParts(rigParts):fs.readFileSync(new URL('../../src/runtime/optics/'+f+'.js',import.meta.url),'utf8'));
   const art=vm.runInNewContext(files.join('\n')+'\nmascotRig.mascotArt',{window:{},performance});

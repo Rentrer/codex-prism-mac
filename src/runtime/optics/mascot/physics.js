@@ -160,7 +160,11 @@ function createMascotPhysics({
     let vx = clamp(vx0, -maxVx, maxVx), vy = clamp(vy0, -vLim, vLim), bounces = 0, scattered = false;
     rstEnt(ent, { keepFly: true, keepVel: true, keepBallistic: true });
     ent.ballisticActive = true;
-    if (!mini) { ent.reboundNoBump = !!bopts.reboundNoBump; ent.overridePose = 'dangle'; ent.overrideUntil = nowMs() + 3000; }
+    if (!mini) {
+      ent.reboundNoBump = !!bopts.reboundNoBump;
+      ent.overridePose = bopts.airPose || 'dangle';
+      ent.overrideUntil = nowMs() + 3000;
+    }
     syncDirectMotionDomAttr(ent, mini ? ent.canvas : ent.el);
     let prev = nowMs();
     const step = (now) => {

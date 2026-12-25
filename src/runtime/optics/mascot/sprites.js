@@ -179,6 +179,8 @@ function createMascotSprites({ max, min, round, abs, floor, sin, PI, isFin, isFn
 
   const _A = decodeSpriteAtlas(SPRITE_ATLAS_RAW);
   const CLAWD_PARTS = _A.c;
+  CLAWD_PARTS.blush = F(['pp......pp'], 3, 4);
+  CLAWD_PARTS.puff = F(['pp...o..pp'], 3, 4);
   const CAT_PARTS = { shadow: CLAWD_PARTS.shadow, ..._A.k, mouth: CLAWD_PARTS.mouth, legs: CLAWD_PARTS.legs };
   CAT_PARTS.body.squash = CLAWD_PARTS.body.squash;
   CAT_PARTS.body.flat = CLAWD_PARTS.body.flat;
@@ -214,6 +216,8 @@ function createMascotSprites({ max, min, round, abs, floor, sin, PI, isFin, isFn
   const catFeet = [catStep, CAT_PARTS.legs.stand, mirrorFrame(catStep, 16), CAT_PARTS.legs.stand];
   const PROPS = _A.p;
   // Workbench props share the rig's pixel grid, mirroring and lighting.
+  PROPS.sheetBlank = F(['cccccc','cccccc','gggggg'], 12, 8);
+  PROPS.sheetFull = F(['cccccc','ckkkkc','gggggg'], 12, 8);
   PROPS.terminalA = F(['.vvvvvvv.','vZZZZZZZv','vZGZZZZZv','vZZGZEEZv','vZGZZZZZv','vZZZZZZZv','DbbbbbbbD','.CCCCCCC.'], -7, 1);
   PROPS.terminalB = F(['.vvvvvvv.','vZZZZZZZv','vZGZZZZZv','vZZGZZZZv','vZGZZZZZv','vZZZZZZZv','DbbbbbbbD','.CCCCCCC.'], -7, 1);
   PROPS.safetyGlasses = F(['.CCC....CCC.','CEAACCCCAEEC','CAZAC..CAZAC','.CCC....CCC.'],2,2);
@@ -230,10 +234,18 @@ function createMascotSprites({ max, min, round, abs, floor, sin, PI, isFin, isFn
   }
   PROPS.petal = F(['pp.H','pHHp','.pp.'],0,0);
   PROPS.bubble = F(['.bbb.','bWEAb','b..Ab','b.AAb','.bbb.'],0,0);
+  PROPS.bubbleSeed = F(['.E.','W.B','.A.']);
+  PROPS.bubbleBud = F(['.Ea.','W..B','a..p','.AB.']);
+  PROPS.bubbleRing = F(['.Eab.','bW..B','E...A','a..pB','.ABA.']);
+  PROPS.bubblePearl = F(['..bab..','.WIIIb.','bIW..IB','E....IA','a....pB','.aIIpB.','..ABA..']);
+  PROPS.bubblePop = F(['...a...','.W...b.','.......','B.....A','.......','.A...p.','...b...']);
+  PROPS.bubbleMist = F(['....a....','.W.......','........B','.........','A........','........A','.........','..b...p..']);
   PROPS.maple = F(['..Y..','Y.f.Y','fYfYf','.fff.','..n..'],0,0);
   PROPS.flake = F(['b.b.b','.WWW.','bWEWb','.WWW.','b.b.b'],0,0);
   PROPS.drizzle = F(['..b.','..A.','.b..','.A..'],0,0);
   PROPS.spray = F(['..b..','b...b','.A.A.'],0,0);
+  PROPS.spoutDrop = F(['B','A'], 0, 0);
+  PROPS.embers = F(['..Y','f..'], 0, 0);
   PROPS.glowBug = F(['.y.','yVy','.y.'],0,0);
   PROPS.glowWings = F(['b...b','.yVy.','..y..'],0,0);
   const SYMS = _A.s;

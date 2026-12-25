@@ -86,11 +86,11 @@ function createMascotInteraction({
     const mini = isMiniEnt(ent), domNode = mini ? ent.canvas : ent.el, dragThreshold = mini ? 2.5 : 7;
     let downX = 0, downY = 0, startX = 0, startY = 0, cachedA = 0, cachedB = 680;
     let lastMoveT = 0, moved = false, petTimer = 0, petTriggered = false, pid = null, lastEv = null;
-    let rubX, rubStart, direction, reversals, nextRub = 0;
+    let rubX, rubY, rubStart, axis, direction, reversals, nextRub = 0;
     const resetRub = () => { rubX = undefined; };
-    const pet = () => {
+    const pet = (stroke = 0) => {
       markActivity();
-      startClip(ent, 'pet', 1100, { sym: 'heart' });
+      startClip(ent, 'pet', 1100, { sym: 'heart', param: stroke });
       rb('pet', ent.kind);
       renderAllFrames();
     };
@@ -98,25 +98,31 @@ function createMascotInteraction({
       if (evt.pointerType !== 'mouse' || evt.buttons || lastMoveT || ent.dragging ||
           power.disposed || power.parked || pointerState.sbYield || prefs.yieldMode === 'peek' ||
           isDocHidden() || isHostSleeping()) return resetRub();
-      const now = nowMs(), x = evt.clientX;
+      const now = nowMs(), x = evt.clientX, y = evt.clientY;
       if (now < nextRub) return;
       if (rubX === undefined || now - rubStart > 900) {
-        rubX = x;
+        rubX = x; rubY = y; axis = null;
         rubStart = now;
         direction = reversals = 0;
         return;
       }
-      // Count reversals from the furthest point of each stroke, ignoring small jitter.
-      const dx = x - rubX;
-      if (direction * dx > 0) { rubX = x; return; }
-      if (abs(dx) < 6) return;
+      // Lock to the first deliberate stroke. Measure each reversal from its
+      // extreme so diagonal jitter and slow, short samples do not count twice.
+      if (!axis) {
+        const dx = abs(x - rubX), dy = abs(y - rubY);
+        if (max(dx, dy) < 6) return;
+        axis = dy > dx ? 'y' : 'x';
+      }
+      const delta = axis === 'x' ? x - rubX : y - rubY;
+      if (direction * delta > 0) { rubX = x; rubY = y; return; }
+      if (abs(delta) < 6) return;
       if (direction) reversals++;
-      direction = Math.sign(dx);
-      rubX = x;
+      direction = Math.sign(delta);
+      rubX = x; rubY = y;
       if (reversals < 2) return;
       resetRub();
       nextRub = now + 1200;
-      pet();
+      pet(axis === 'x' ? direction : 0);
     };
     const bad = (e) => pid != null && e?.pointerId != null && e.pointerId !== pid;
     const endP = (p) => {

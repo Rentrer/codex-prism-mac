@@ -144,8 +144,8 @@ function createMascotMotion({
       const tk = timers.tickIdx - a.twitchTick;
       if (tk >= 0 && tk < a.twitchLen) fx.earTwitch = a.twitchSide;
     }
-    if (a.kind === 'clawd' || a.kind === 'dragon' || a.kind === 'whale') {
-      // 单钳开合 / 龙翼微振 / 鲸鳍轻摆：8~12s 一次，开-合-开-合 共 4 拍
+    if (a.kind === 'dragon' || a.kind === 'whale') {
+      // 龙翼微振 / 鲸鳍轻摆：8~12s 一次，开-合-开-合 共 4 拍
       if (timers.tickIdx >= a.nextSnapTick) {
         a.snapTick = timers.tickIdx;
         a.snapSide = random() < 0.5 ? 'L' : 'R';

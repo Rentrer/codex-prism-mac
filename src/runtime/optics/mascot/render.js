@@ -166,8 +166,10 @@ function createMascotRender({
         setOptA(a.el, 'data-work-pose', !!workPose, workPose);
       }
       // Stagger slower props on the shared 100 ms clock. Typing stays brisk.
+      const writing = pose === 'write' && a.overridePose === 'write';
+      const toolTick = writing ? timers.tickIdx - a.clipStartTick : timers.tickIdx;
       const localTick = effects.inspectState ? effects.inspectState.tick
-        : pose === 'write' || pose === 'taskKeys' ? (prefs.streamTier >= 3 ? timers.tickIdx : floor(timers.tickIdx / 2))
+        : pose === 'write' || pose === 'taskKeys' ? (prefs.streamTier >= 3 ? toolTick : floor(toolTick / 2))
         : onDuty ? floor((timers.tickIdx + beatOffset[a.kind]) / (prefs.workbench === 'approval' ? 6 : 3)) : timers.tickIdx;
       const fx = updateIdleFx(a, pose, now);
       a.lastFx = fx;
@@ -209,6 +211,7 @@ function createMascotRender({
         weather: trip?.weather,
         clipTick: trip?.phase === 'weather' ? round((now - trip.reactionAt) * 2 / TICK) / 2
           : effects.inspectState || onDuty ? localTick : max(0, timers.tickIdx - a.clipStartTick),
+        clipTicks: !effects.inspectState && effectivePose === a.overridePose ? a.clipTicks : undefined,
         sym, blinkStage, breath, earTwitch, clawSnap,
         clipParam: a.clipParam, reduced: power.reducedMotion,
         crystal: crystalActive, crystalBob: cBob, eyeScan, noShadow: noSh,

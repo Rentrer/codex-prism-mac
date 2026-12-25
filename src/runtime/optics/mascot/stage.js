@@ -523,7 +523,7 @@ function createMascotStage({
       recordInteraction, releaseFxCanvas, isMiniEnt, entCx, getTowerMembers, footYOf, spawnChromaBurst,
       resetHomePositions, playSeq, hopSteps, renderAllFrames,
       startEntityBallistic: (...args) => startEntityBallistic(...args),
-      markActivity: (...args) => markActivity(...args), floor, random, nowMs,
+      markActivity: (...args) => markActivity(...args), TICK, floor, random, nowMs,
     });
     const { startClip, rstEnt, freezeMotion } = clips;
 

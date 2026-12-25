@@ -5,7 +5,8 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { resolveChromiumLaunchOptions } from './browser-launch.mjs';
-import { compileRuntimeBundle } from '../src/runtime/bundle-compiler.mjs';
+import { compileRuntimeBundle, rigParts } from '../src/runtime/bundle-compiler.mjs';
+import { runtimeParts } from './optics/fixture.mjs';
 import { SPECTRUM } from '../src/config/spectrum.mjs';
 import { transferWallpaper } from '../src/daemon/wallpaper-media.mjs';
 import { normalizeConfig } from '../src/config/schema.mjs';
@@ -1065,6 +1066,10 @@ async function weatherFixture(t,mascot={},settings={}) {
   });
   await hostPatch(page,{onDemand:true,smartVideo:false,...settings,
     mascot:{...workSettings.mascot,weather:'rain',season:'summer',daypart:'noon',...mascot}});
+  // The first mount yields to the editor. Let it finish before advancing
+  // the clock past the idle deadline, including in weather-only tests.
+  await page.locator('.cp-snow-scene').first().waitFor({state:'attached',timeout:900});
+  if(mascot.enabled!==false)await page.locator('[data-mascot-id]').first().waitFor({state:'attached',timeout:900});
   await page.clock.pauseAt(new Date('2026-06-18T16:59:52'));
   await page.clock.runFor(500);
   return page;
@@ -2698,6 +2703,7 @@ async function strollFixture(t,extra={},width) {
   if(width)await page.addStyleTag({content:'#codex-prism-mascot-host { width:'+width+'px }'});
   await page.clock.install({time:new Date('2026-06-18T11:15:00')});
   await hostPatch(page,{smartVideo:false,petWorkbench:false,...extra});
+  await page.locator('[data-mascot-id]').first().waitFor({state:'attached',timeout:900});
   await page.clock.pauseAt(new Date('2026-06-18T11:15:01'));
   return page;
 }
@@ -4932,6 +4938,133 @@ test('Mac regression: transient toolbar, queue and sidebar blur reuse one caret'
   }
   await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
   assert.equal(await page.locator('.cp-smooth-caret').count(),0);
+});
+
+async function companionFixture(t,mascot,chance){
+  const page=await browser.newPage();
+  const errors=[];
+  page.on('pageerror',err=>errors.push(err.message));
+  t.after(async()=>{await page.close();assert.deepEqual(errors,[]);});
+  await page.clock.install({time:new Date('2026-06-18T12:00:00')});
+  await page.clock.pauseAt(new Date('2026-06-18T12:00:01'));
+  await page.setContent('<div id="stage" style="position:relative;width:840px;height:84px"></div>');
+  await page.evaluate(n=>{window.companionRoll=n; Math.random=()=>window.companionRoll;},chance);
+  await page.addScriptTag({content:runtimeParts(['optics/bond.js','optics/winter.js',...rigParts])});
+  await page.evaluate(mascot=>{
+    window.rig=mascotRig.mountDualMascotStage(document.querySelector('#stage'),{mascot,camp:'gemini',streamTier:3});
+  },mascot);
+  return page;
+}
+
+const tapCompanions=page=>page.locator('[data-mascot-id]').evaluateAll(els=>{
+  for(const el of els)for(const type of ['pointerdown','pointerup']){
+    el.dispatchEvent(new PointerEvent(type,{pointerType:'mouse',pointerId:1,button:0,buttons:type==='pointerdown'?1:0,bubbles:true}));
+  }
+});
+
+test('companion writing starts from a clean sheet and continuous typing keeps the pen moving',async t=>{
+  const page=await companionFixture(t,'r:k1',0.5);
+  const type=mark=>page.evaluate(mark=>rig.onUserType(mark),mark);
+  const frame=()=>page.evaluate(()=>rig.getLayoutSnapshot().actors[0].renderCache);
+  await page.clock.runFor(300);
+  await type('a');
+  await page.clock.runFor(100);
+  const first=await frame();
+  assert.equal(first.poseKey,'write');
+  const cycle=[first.frameIdx];
+  for(let i=0;i<10;i++){
+    await type('b');
+    await page.clock.runFor(100);
+    cycle.push((await frame()).frameIdx);
+  }
+  assert.ok(new Set(cycle).size>=8);
+  assert.equal(cycle.at(-1),first.frameIdx);
+  await page.clock.runFor(400);
+  assert.equal((await frame()).poseKey,'write');
+  await type('？');
+  await page.clock.runFor(100);
+  assert.equal((await frame()).poseKey,'tilt');
+  await page.clock.runFor(800);
+  await type('c');
+  await page.clock.runFor(100);
+  assert.equal((await frame()).frameIdx,first.frameIdx);
+});
+
+test('companion taps play the chosen grounded clip, with no delayed launch over the second tap',async t=>{
+  const page=await companionFixture(t,'quad',0.2);
+  const poses=()=>page.evaluate(()=>Object.fromEntries(rig.getLayoutSnapshot().actors.map(a=>[a.id,a.renderCache.poseKey])));
+  await tapCompanions(page);
+  await page.clock.runFor(500);
+  assert.deepEqual(await poses(),{cat:'groom',clawd:'crabBubble',dragon:'dragonFlame',whale:'whaleSpout'});
+  await page.clock.runFor(400);
+  assert.deepEqual(await poses(),{cat:'idle',clawd:'crabBubble',dragon:'dragonFlame',whale:'whaleSpout'});
+  await tapCompanions(page);
+  await page.clock.runFor(300);
+  assert.deepEqual(await poses(),{cat:'jiggle',clawd:'jiggle',dragon:'jiggle',whale:'jiggle'});
+});
+
+test('a solo crab finishes blowing a bubble in winter and can still hop on a later tap',async t=>{
+  const page=await companionFixture(t,'r:c1',0.2);
+  const state=()=>page.evaluate(()=>rig.getLayoutSnapshot().actors[0]);
+  await page.evaluate(()=>rig.setState({winter:true}));
+  await tapCompanions(page);
+  const frames=new Set();
+  for(let tick=0;tick<18;tick++){
+    const actor=await state();
+    assert.equal(actor.renderCache.poseKey,'crabBubble');
+    assert.equal(actor.y,0);
+    frames.add(actor.renderCache.frameIdx);
+    await page.clock.runFor(100);
+  }
+  assert.ok(frames.size>=10);
+  assert.equal((await state()).renderCache.poseKey,'idle');
+  await page.clock.runFor(2800);
+  await page.evaluate(()=>{window.companionRoll=0.9;});
+  await tapCompanions(page);
+  await page.clock.runFor(320);
+  assert.equal((await state()).renderCache.poseKey,'happy');
+  assert.ok((await state()).y<0);
+});
+
+test('companion hops show the tap expression in flight, keep drag poses and allow rapid taps',async t=>{
+  const page=await companionFixture(t,'r:k1',0.9);
+  const state=()=>page.evaluate(()=>rig.getLayoutSnapshot().actors[0]);
+  await tapCompanions(page);
+  await page.clock.runFor(320);
+  assert.equal((await state()).renderCache.poseKey,'happy');
+  assert.ok((await state()).y<0);
+  await page.clock.runFor(900);
+  assert.equal((await state()).y,0);
+  await tapCompanions(page);
+  await tapCompanions(page);
+  await tapCompanions(page);
+  await page.clock.runFor(280);
+  assert.equal((await state()).renderCache.poseKey,'wow');
+  await page.clock.runFor(900);
+  const pet=page.locator('[data-mascot-id]');
+  await pet.dispatchEvent('pointerdown',{pointerType:'mouse',button:0,buttons:1,pointerId:2,clientY:100});
+  await pet.dispatchEvent('pointermove',{pointerType:'mouse',buttons:1,pointerId:2,clientY:64});
+  assert.equal((await state()).renderCache.poseKey,'dangle');
+  await pet.dispatchEvent('pointerup',{pointerType:'mouse',button:0,pointerId:2,clientY:64});
+  await page.clock.runFor(1400);
+  assert.equal((await state()).y,0);
+});
+
+test('companion petting locks one axis and requires two deliberate reversals within the gesture window',async t=>{
+  const page=await companionFixture(t,'r:k1',0.5);
+  const swipe=points=>page.locator('[data-mascot-id]').evaluate((el,points)=>{
+    for(const [x,y] of points)el.dispatchEvent(new PointerEvent('pointermove',
+      {pointerType:'mouse',pointerId:1,clientX:x,clientY:y,buttons:0,bubbles:true}));
+    return rig.getLayoutSnapshot().actors[0].renderCache.poseKey;
+  },points);
+  assert.equal(await swipe([[0,0],[9,1],[10,11],[11,0],[10,11]]),'idle');
+  await page.clock.runFor(1000);
+  assert.equal(await swipe([[0,0],[1,12],[0,0]]),'idle');
+  await page.clock.runFor(1000);
+  assert.equal(await swipe([[0,12],[0,0]]),'idle');
+  assert.equal(await swipe([[1,3],[0,8],[1,12],[0,7],[0,2]]),'pet');
+  await page.clock.runFor(1150);
+  assert.equal(await swipe([[1,0],[1,12],[1,0],[1,12]]),'idle');
 });
 
 test('Mac regression: petting accepts a deliberate rub and a hold, ignores jitter, leave and drags',async t=>{
